@@ -47,7 +47,8 @@
   <a href="#user-content-methodology">Methodology</a> ·
   <a href="#user-content-benchmark">PosterBench</a> ·
   <a href="#user-content-human-evaluation">Human Evaluation</a> ·
-  <a href="#user-content-interfaces">Outputs</a>
+  <a href="#user-content-interfaces">Outputs</a> ·
+  <a href="#user-content-citation">Citation</a>
 </p>
 
 <a id="demos"></a>
@@ -549,6 +550,17 @@ The canonical Python module and installed launcher are `autodesign`. The
 launcher, and `DESIGN_ANYTHING_*` environment variables are deprecated
 compatibility aliases. New configuration and automation should use
 `AUTODESIGN_*`.
+
+## <img src="./assets/readme/icons/file-output.svg" width="26" alt="" align="absmiddle"> Citation
+
+```bibtex
+@article{luo2026autodesign,
+  title={AutoDesign: Meta-Harness Optimization for Long-Horizon Agentic Design},
+  author={Luo, Yaxin and Jiang, Haobin and Zou, Jialv and Huang, Xu and Yan, Wenhao and Li, Haodong and Yue, Zhengrong and Li, Jing and Chen, Xiaofu and Zhao, Xiaohan and Liu, Jiacheng and Cui, Jiacheng and Shen, Zhiqiang and Li, Xiaotong},
+  journal={arXiv preprint arXiv:2608.13560},
+  year={2026}
+}
+```
 
 ## <img src="./assets/readme/icons/users.svg" width="26" alt="" align="absmiddle"> Acknowledgements
 
