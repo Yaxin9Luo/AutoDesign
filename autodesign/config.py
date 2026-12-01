@@ -1336,7 +1336,15 @@ def artifact_author_command_for_harness(
             command.extend(["--target-file", target_file])
         if resolved_model:
             command.extend(["--model", resolved_model])
-        command.append("--dangerously-skip-permissions")
+        if _parse_bool_value(
+            _env_first(
+                "AUTODESIGN_DESIGNER_AUTHOR_OPENCODE_SKIP_PERMISSIONS",
+                "DESIGN_ANYTHING_DESIGNER_AUTHOR_OPENCODE_SKIP_PERMISSIONS",
+                "DESIGN_ANYTHING_PLANNER_AUTHOR_OPENCODE_SKIP_PERMISSIONS",
+            ),
+            default=True,
+        ):
+            command.append("--dangerously-skip-permissions")
         return shlex.join(command)
     return ""
 
