@@ -41,8 +41,16 @@ def _ok(msg: str) -> None:
     print(f"  ok    {msg}")
 
 
+# (index, total) of the check main() is running; None when a check is called directly.
+_STEP: tuple[int, int] | None = None
+
+
+def _step(title: str) -> None:
+    print(f"[{_STEP[0]}/{_STEP[1]}] {title}" if _STEP else title)
+
+
 def check_imports() -> None:
-    print("[1/53] imports")
+    _step("imports")
     from . import chat, cli, config, designer, runner, schema, session  # noqa
     from .agents import CriticAgent, PromptEnhancer  # noqa
     from . import skills  # noqa
@@ -58,7 +66,7 @@ def check_imports() -> None:
 
 
 def check_tool_registry() -> None:
-    print("[2/53] tool registry")
+    _step("tool registry")
     from .tools import TOOL_HANDLERS, TOOL_SCHEMAS
 
     expected = {"switch_artifact_type", "propose_paper_poster_html", "propose_design_spec",
@@ -89,7 +97,7 @@ def check_tool_registry() -> None:
 
 
 def check_paper_memory_retrieval_no_api() -> None:
-    print("[2b/53] paper memory retrieval")
+    _step("paper memory retrieval")
     from types import SimpleNamespace
 
     from .tools import ToolContext
@@ -447,7 +455,7 @@ def check_paper_memory_retrieval_no_api() -> None:
 
 def check_pydantic_roundtrip() -> None:
     """Runtime schema + design-session event roundtrip."""
-    print("[3/53] runtime schema + design events")
+    _step("runtime schema + design events")
     from .config import REPO_ROOT
     from .util.design_events import (
         append_design_event, layer_edit_events, session_events_path,
@@ -583,7 +591,7 @@ def check_pydantic_roundtrip() -> None:
 
 
 def check_runtime_skills_no_api() -> None:
-    print("[3d/53] runtime skills (no API)")
+    _step("runtime skills (no API)")
     from .config import REPO_ROOT, Settings
     from .skills import inject_skill_context, load_builtin_skills, select_skills
     from .util.academic_palette import (
@@ -1005,7 +1013,7 @@ def check_runtime_skills_no_api() -> None:
 
 
 def check_quality_assets_no_api() -> None:
-    print("[3b/53] quality assets (no API)")
+    _step("quality assets (no API)")
     from .quality_assets import (
         DESIGN_REFERENCE_CARDS, VISUAL_PROFILES,
         audit_paper_poster_density, audit_paper_poster_information,
@@ -1508,7 +1516,7 @@ def check_quality_assets_no_api() -> None:
 
 
 def check_design_feedback_harness_no_api() -> None:
-    print("[3c/53] design feedback harness + repair gate (no API)")
+    _step("design feedback harness + repair gate (no API)")
     from .config import Settings
     from .runner import (
         PipelineRunner,
@@ -2074,7 +2082,7 @@ def check_design_feedback_harness_no_api() -> None:
 
 
 def check_designer_owned_authored_css_poster_no_api() -> None:
-    print("[3c2/53] designer-owned authored CSS poster flow (no API)")
+    _step("designer-owned authored CSS poster flow (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.paper_poster_renderer import (
@@ -5903,7 +5911,7 @@ def check_designer_owned_authored_css_poster_no_api() -> None:
 
 
 def check_poster_quality_loop_rollup_no_api() -> None:
-    print("[3d/53] poster quality loop rollup fallback (no API)")
+    _step("poster quality loop rollup fallback (no API)")
     from scripts.poster_quality_eval import _parse_generation_status, compare_candidate
     from scripts.poster_quality_loop import build_issue_rollup, build_owner_diagnosis
 
@@ -6175,7 +6183,7 @@ def check_poster_quality_loop_rollup_no_api() -> None:
 
 
 def check_poster_autopilot_decision_no_api() -> None:
-    print("[3e/53] poster autopilot decision contract (no API)")
+    _step("poster autopilot decision contract (no API)")
     from scripts.poster_autopilot_decision import build_autopilot_decision, load_gold_reference_spec
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -6254,7 +6262,7 @@ def check_poster_autopilot_decision_no_api() -> None:
 
 
 def check_poster_quality_html_reference_no_api() -> None:
-    print("[3f/53] poster quality native HTML reference (no API)")
+    _step("poster quality native HTML reference (no API)")
     from .config import REPO_ROOT
     from scripts.poster_quality_eval import (
         _brief_with_native_reference_prior,
@@ -6696,7 +6704,7 @@ def check_poster_quality_html_reference_no_api() -> None:
 
 
 def check_poster_dense_synthesis_contract_no_api() -> None:
-    print("[3g/53] poster dense synthesis runtime contract (no API)")
+    _step("poster dense synthesis runtime contract (no API)")
     import os
 
     from autodesign.tools.ingest_document import _build_poster_content_brief
@@ -7345,7 +7353,7 @@ def check_poster_dense_synthesis_contract_no_api() -> None:
 
 
 def check_recovery_title_typography_no_api() -> None:
-    print("[3g/53] recovery poster title typography (no API)")
+    _step("recovery poster title typography (no API)")
     from .tools.propose_design_spec import _recovery_title_typography
 
     long_landscape_title = (
@@ -7376,7 +7384,7 @@ def check_recovery_title_typography_no_api() -> None:
 
 
 def check_html_artifact_kernel_no_api() -> None:
-    print("[3h/53] unified HTML artifact kernel (no API)")
+    _step("unified HTML artifact kernel (no API)")
     from .config import REPO_ROOT
     from .schema import DesignSpec, HtmlArtifactSpec
     from .tools.html_artifact_renderer import write_html_artifact
@@ -7696,7 +7704,7 @@ def check_html_artifact_kernel_no_api() -> None:
 
 
 def check_paper_project_page_contract_no_api() -> None:
-    print("[3h2/53] paper project page landing contract (no API)")
+    _step("paper project page landing contract (no API)")
     from .util.html_artifact import audit_html_artifact_contract
 
     good = DesignSpec.model_validate({
@@ -7791,7 +7799,7 @@ def check_paper_project_page_contract_no_api() -> None:
 
 
 def check_paper_resource_discovery_no_api() -> None:
-    print("[3h2a/53] paper resource discovery from source text (no API)")
+    _step("paper resource discovery from source text (no API)")
     from .config import Settings
     from .tools import ToolContext
     from .tools.discover_paper_resources import discover_paper_resources_for_context
@@ -7856,7 +7864,7 @@ def check_paper_resource_discovery_no_api() -> None:
 
 
 def check_paper_project_page_render_profile_no_api() -> None:
-    print("[3h2b/53] paper project page render profile (no API)")
+    _step("paper project page render profile (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.html_renderer import write_landing_html
@@ -7981,7 +7989,7 @@ def check_paper_project_page_render_profile_no_api() -> None:
 
 
 def check_paper_project_page_enhancer_no_api() -> None:
-    print("[3h2c/53] paper project page deterministic enhancer (no API)")
+    _step("paper project page deterministic enhancer (no API)")
     from .config import Settings
     from .tools import ToolContext
     from .util.html_artifact import canonicalize_design_spec
@@ -8084,7 +8092,7 @@ def check_paper_project_page_enhancer_no_api() -> None:
 
 
 def check_paper_project_page_panel_split_no_api() -> None:
-    print("[3h2d/53] paper project page panel split and hero visual repair (no API)")
+    _step("paper project page panel split and hero visual repair (no API)")
     from .config import Settings
     from .tools import ToolContext
     from .util.html_artifact import canonicalize_design_spec
@@ -8171,7 +8179,7 @@ def check_paper_project_page_panel_split_no_api() -> None:
 
 
 def check_paper_project_source_id_hydration_no_api() -> None:
-    print("[3h2e/53] paper project source_id image hydration path (no API)")
+    _step("paper project source_id image hydration path (no API)")
     from .util.html_artifact import canonicalize_design_spec
 
     spec = DesignSpec.model_validate({
@@ -8210,7 +8218,7 @@ def check_paper_project_source_id_hydration_no_api() -> None:
 
 
 def check_paper_page_iteration_review_no_api() -> None:
-    print("[3h2f/53] paper page iteration review packet (no API)")
+    _step("paper page iteration review packet (no API)")
     from .util.paper_page_diagnostics import build_paper_page_iteration_review, write_iteration_review
 
     out_dir = Path("out/smoke_paper_page_iteration_review")
@@ -8256,7 +8264,7 @@ def check_paper_page_iteration_review_no_api() -> None:
 
 
 def check_fonts() -> None:
-    print("[4/53] fonts")
+    _step("fonts")
     from PIL import ImageFont
     from .config import REPO_ROOT
     expected = (
@@ -8284,7 +8292,7 @@ def check_fonts() -> None:
 
 
 def check_poster_plan_contract_no_api() -> None:
-    print("[3f/53] paper poster plan contract audit (no API)")
+    _step("paper poster plan contract audit (no API)")
     from .schema import DesignSpec, FrameLayoutPlan, FrameSlot, HtmlArtifactSpec, HtmlFrame
     from .util.poster_plan_contract import (
         audit_poster_plan_contract,
@@ -8708,7 +8716,7 @@ def check_poster_plan_contract_no_api() -> None:
 
 
 def check_pdf_visual_ingest_audit_no_api() -> None:
-    print("[3f2/53] pdf visual ingest audit metrics (no API)")
+    _step("pdf visual ingest audit metrics (no API)")
     import importlib.util
 
     from .config import REPO_ROOT
@@ -8820,7 +8828,7 @@ def check_pdf_visual_ingest_audit_no_api() -> None:
 
 
 def check_conference_poster_defaults_no_api() -> None:
-    print("[4b/53] canvas planning defaults (no API)")
+    _step("canvas planning defaults (no API)")
     from .config import REPO_ROOT, Settings, resolve_template
     from .runner import _apply_template_prologue, _select_effective_template
     from .tools import ToolContext
@@ -9269,7 +9277,7 @@ def check_conference_poster_defaults_no_api() -> None:
 
 
 def check_web_artifact_type_inference_no_api() -> None:
-    print("[4c/53] web artifact type inference (no API)")
+    _step("web artifact type inference (no API)")
     from scripts.web_server import _coerce_artifact_type
 
     cases = [
@@ -9292,7 +9300,7 @@ def check_composite_no_api() -> None:
     Also exercises switch_artifact_type → propose_design_spec plumbing
     (artifact_type fallback from ctx.state when spec omits it).
     """
-    print("[5/53] composite (no API)")
+    _step("composite (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -9504,7 +9512,7 @@ def check_composite_no_api() -> None:
 
 
 def check_paper_poster_density_composite_fallback_no_api() -> None:
-    print("[5b/53] paper poster density + preview fallback (no API)")
+    _step("paper poster density + preview fallback (no API)")
     import importlib
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
@@ -9745,7 +9753,7 @@ def check_paper_poster_density_composite_fallback_no_api() -> None:
 
 
 def check_poster_typesetting_patch_no_api() -> None:
-    print("[5b/53] poster final typesetting rhythm patch (no API)")
+    _step("poster final typesetting rhythm patch (no API)")
     import shutil
 
     from .agents.external_designer_author import _typesetting_fit_regressed
@@ -9814,7 +9822,7 @@ def check_poster_typesetting_patch_no_api() -> None:
 
 
 def check_identity_header_purity_regression_no_api() -> None:
-    print("[3c3/53] identity-header purity regression (no API)")
+    _step("identity-header purity regression (no API)")
     from bs4 import BeautifulSoup
 
     from .config import Settings
@@ -9875,7 +9883,7 @@ def check_identity_header_purity_regression_no_api() -> None:
 
 
 def check_authored_paper_poster_html_no_api() -> None:
-    print("[5c/53] authored paper poster HTML-first renderer (no API)")
+    _step("authored paper poster HTML-first renderer (no API)")
     import importlib
     import shutil
 
@@ -14503,7 +14511,7 @@ Arizona State University; Georgia State University
 
 
 def check_layout_grounder_no_api() -> None:
-    print("[5c/53] layout grounder (no API)")
+    _step("layout grounder (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -14581,7 +14589,7 @@ def check_layout_grounder_no_api() -> None:
 
 
 def check_svg_text_is_vector() -> None:
-    print("[6/53] SVG + HTML content (vector text, contenteditable, inline fonts)")
+    _step("SVG + HTML content (vector text, contenteditable, inline fonts)")
     from .config import REPO_ROOT
     has_optional_fonts = (REPO_ROOT / "assets" / "fonts").is_dir()
     # v2.1 versioned layout: composite writes to composites/iter_NN/ and
@@ -14673,7 +14681,7 @@ def check_svg_text_is_vector() -> None:
 
 def check_chat_session_roundtrip() -> None:
     """ChatSession pydantic + save/load cycle — no API calls."""
-    print("[7/53] chat session save/load")
+    _step("chat session save/load")
     from .config import REPO_ROOT
     from .session import (
         ChatMessage, ChatSession, ArtifactRef,
@@ -14734,7 +14742,7 @@ def check_chat_session_roundtrip() -> None:
 
 def check_edit_layer_no_api() -> None:
     """edit_layer semantics — subset-merge, delegates re-render, refuses non-text."""
-    print("[8/53] edit_layer (no API)")
+    _step("edit_layer (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.edit_layer import edit_layer
@@ -14859,7 +14867,7 @@ def check_edit_layer_no_api() -> None:
 
 def check_apply_design_ops_no_api() -> None:
     """apply_design_ops semantics — atomic batch + deck/poster repair primitives."""
-    print("[8b/53] apply_design_ops repair primitives (no API)")
+    _step("apply_design_ops repair primitives (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.apply_design_ops import apply_design_ops
@@ -15168,7 +15176,7 @@ def check_apply_design_ops_no_api() -> None:
 
 def check_apply_edits_roundtrip() -> None:
     """HTML → apply-edits → new PSD/SVG/HTML/preview with same semantic content."""
-    print("[9/53] apply-edits round-trip (no API)")
+    _step("apply-edits round-trip (no API)")
     from .apply_edits import apply_edits
     from .config import REPO_ROOT, Settings
     from .schema import ArtifactType, CritiqueReport
@@ -15177,7 +15185,7 @@ def check_apply_edits_roundtrip() -> None:
 
     src_html = REPO_ROOT / "out" / "smoke" / "final" / "poster.html"
     if not src_html.exists():
-        _fail("smoke HTML missing — [5/16] composite step must run first")
+        _fail("smoke HTML missing — the composite check must run first")
 
     # Simulate a user edit: bump font size, adjust typographic controls, and
     # change color on the title. Re-emit with changed data-* attrs so
@@ -15344,7 +15352,7 @@ def check_landing_mode() -> None:
     auto-upgrade. The round-trip must preserve CTA nodes with href + variant
     and citation/BibTeX text blocks.
     """
-    print("[10/53] landing mode (no API)")
+    _step("landing mode (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -15571,7 +15579,7 @@ def check_landing_mode() -> None:
 def check_design_system_styles() -> None:
     """Render a landing in each of the 6 bundled styles, verify the matching
     CSS got inlined and the style-specific signature tokens are present."""
-    print("[11/53] design-system styles (no API)")
+    _step("design-system styles (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -15672,7 +15680,7 @@ def check_landing_with_images() -> None:
     """Landing mode with image children in sections. No NBP call —
     pre-stages a stub PNG in rendered_layers and asserts the renderer
     inlines it + apply-edits round-trips the image layer."""
-    print("[12/53] landing with images (no API)")
+    _step("landing with images (no API)")
     from .apply_edits import apply_edits
     from .config import REPO_ROOT, Settings
     from .schema import ArtifactType
@@ -15795,7 +15803,7 @@ def check_landing_with_images() -> None:
 
 def check_deck_mode() -> None:
     """Deck end-to-end: deck_html spec -> deck.html + PDF + previews."""
-    print("[13/53] deck mode (no API)")
+    _step("deck mode (no API)")
     import fitz
 
     from .config import REPO_ROOT, Settings
@@ -16007,7 +16015,7 @@ def check_deck_mode() -> None:
 
 def check_deck_html_layout_contract() -> None:
     """Deck layout contract catches fixed-template failure modes."""
-    print("[14/53] deck HTML layout contract (no API)")
+    _step("deck HTML layout contract (no API)")
     from .tools.deck_html_renderer import (
         DeckHtmlPlacement,
         DeckHtmlRenderResult,
@@ -16089,7 +16097,7 @@ def check_deck_html_layout_contract() -> None:
 
 def check_provenance_validator() -> None:
     """Verify numeric claim provenance for legacy layer-graph deck content."""
-    print("[24] provenance validator (no API)")
+    _step("provenance validator (no API)")
     from .config import REPO_ROOT, Settings
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .tools import ToolContext
@@ -16194,7 +16202,7 @@ def check_provenance_validator() -> None:
 
 def check_reasoning_step_roundtrip() -> None:
     """Chat revision context is recovered from artifact refs + HTML layers."""
-    print("[14/53] chat context: artifact ref + parsed HTML layers")
+    _step("chat context: artifact ref + parsed HTML layers")
     from .chat import _build_contextual_brief
     from .config import REPO_ROOT
     from .session import ArtifactRef, ChatSession
@@ -16231,7 +16239,7 @@ def check_ingest_document_markdown() -> None:
     """Markdown ingestion: seed a stub .md with a relative image ref, verify
     ingest_document registers the image in rendered_layers + returns the raw
     text. No API — markdown path doesn't call Anthropic."""
-    print("[15/53] ingest_document markdown (no API)")
+    _step("ingest_document markdown (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.ingest_document import ingest_document
@@ -16287,7 +16295,7 @@ def check_ingest_document_markdown() -> None:
 def check_ingest_document_image() -> None:
     """Standalone image ingestion: seed a PNG, verify ingest_document copies
     into layers_dir + registers a passthrough layer with correct shape."""
-    print("[16/53] ingest_document image (no API)")
+    _step("ingest_document image (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.ingest_document import ingest_document
@@ -16374,7 +16382,7 @@ def check_ingest_document_docx() -> None:
     """Docx ingestion (v1.2.5): build a minimal Word doc with headings +
     an inline image, verify ingest_document extracts sections + figures
     without any VLM call."""
-    print("[17/53] ingest_document docx (no API)")
+    _step("ingest_document docx (no API)")
     from docx import Document
     from docx.shared import Inches
     from .config import REPO_ROOT, Settings
@@ -16453,7 +16461,7 @@ def check_ingest_document_pptx() -> None:
     """Pptx ingestion (v1.2.5): build a 2-slide PowerPoint with a title,
     body bullets, and an embedded picture; verify slides become sections
     and the picture becomes an ingest_fig_NN layer."""
-    print("[18/53] ingest_document pptx (no API)")
+    _step("ingest_document pptx (no API)")
     from pptx import Presentation
     from pptx.util import Inches
     from .config import REPO_ROOT, Settings
@@ -16536,7 +16544,7 @@ def check_ingest_document_pdf_structure_fallback() -> None:
     registered as ingest_fig_NN layers. This no-API smoke forces the structure
     extractor to raise and verifies the fallback manifest keeps ingestion ok.
     """
-    print("[18b/53] ingest_document PDF structure fallback (no API)")
+    _step("ingest_document PDF structure fallback (no API)")
     import importlib
     import fitz
     from .config import REPO_ROOT, Settings
@@ -16866,7 +16874,7 @@ def check_ingest_document_pdf_structure_fallback() -> None:
 
 
 def check_ingest_pdf_body_window_no_api() -> None:
-    print("[18c/53] ingest PDF body-window detection (no API)")
+    _step("ingest PDF body-window detection (no API)")
     from types import SimpleNamespace
     import importlib
     from .tools.ingest_document import (
@@ -17153,7 +17161,7 @@ def check_ingest_pdf_body_window_no_api() -> None:
 
 
 def check_pdf_dedup_prefers_clean_major_raster_no_api() -> None:
-    print("[19/53] pdf raster/vector dedup keeps clean major raster (no API)")
+    _step("pdf raster/vector dedup keeps clean major raster (no API)")
     from .util.pdf import PdfFigureCandidate, dedup_raster_vector
 
     broad_vector = PdfFigureCandidate(
@@ -17220,7 +17228,7 @@ def check_pdf_dedup_prefers_clean_major_raster_no_api() -> None:
 
 
 def check_pdf_protected_anchor_contract_no_api() -> None:
-    print("[19a/53] pdf protected anchor storyboard/contract handoff (no API)")
+    _step("pdf protected anchor storyboard/contract handoff (no API)")
     import fitz
 
     from .agents.external_designer_author import _write_author_quick_brief
@@ -17647,7 +17655,7 @@ def check_pdf_protected_anchor_contract_no_api() -> None:
 
 
 def check_pdf_captioned_visual_discovery_no_api() -> None:
-    print("[19a2/53] pdf captioned visual discovery generic behavior (no API)")
+    _step("pdf captioned visual discovery generic behavior (no API)")
     import shutil
 
     import fitz
@@ -17819,7 +17827,7 @@ def check_pdf_captioned_visual_discovery_no_api() -> None:
 
 
 def check_pdf_vector_crop_caption_refinement_no_api() -> None:
-    print("[19b/53] pdf vector crop caption/text refinement (no API)")
+    _step("pdf vector crop caption/text refinement (no API)")
     import fitz
     from .config import REPO_ROOT
     from .tools.ingest_document import (
@@ -18159,7 +18167,7 @@ def check_sub_figure_registration() -> None:
     inspection, but the production registration path must ignore
     `sub_panels` and register only the parent figure.
     """
-    print("[20/53] sub-figure crop suppression (no API)")
+    _step("sub-figure crop suppression (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.ingest_document import _register_candidates
@@ -18240,7 +18248,7 @@ def check_versioning_no_api() -> None:
       - final/ symlinks point at iter_02 (the latest)
       - tool_result.payload exposes relative_path / version / supersedes_*
     """
-    print("[21/53] versioning + revise-loop preservation (no API)")
+    _step("versioning + revise-loop preservation (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -18388,7 +18396,7 @@ def check_section_renumber_policy() -> None:
     a deck whose planner-supplied section_number is non-monotonic and
     rewrites the labels in slide order. Three content slides come back
     as §1 / §2 / §3 (no shared title prefix → no sub-rhythm)."""
-    print("[25/53] section_number policy: renumber (no API)")
+    _step("section_number policy: renumber (no API)")
     from .util.section_renumber import apply_section_policy
 
     slides = [
@@ -18412,7 +18420,7 @@ def check_section_renumber_strip() -> None:
     """v2.7.2 smoke #26 — `apply_section_policy(policy="strip")` clears
     every SlideNode.section_number to None without touching titles or
     speaker notes."""
-    print("[26/53] section_number policy: strip (no API)")
+    _step("section_number policy: strip (no API)")
     from .util.section_renumber import apply_section_policy
 
     slides = [
@@ -18436,7 +18444,7 @@ def check_stable_id_notes_after_reorder() -> None:
     NOT the enumerate index. Build a 4-slide deck, reorder to
     [s4, s1, s3, s2], composite to .pptx, reopen and confirm each
     slide's notes match the source SlideNode it came from."""
-    print("[27/53] speaker_notes follow slide_id after reorder (no API)")
+    _step("speaker_notes follow slide_id after reorder (no API)")
     from pptx import Presentation as _Reopen
 
     from .config import REPO_ROOT, Settings
@@ -18617,7 +18625,7 @@ def _make_smoke_settings(out_root: Path) -> "Settings":  # noqa: F821
 
 
 def check_external_designer_author_no_api() -> None:
-    print("[designer-author] external designer author config + fake command (no API)")
+    _step("designer-author: external designer author config + fake command (no API)")
     import importlib
     import shutil
 
@@ -23173,7 +23181,7 @@ def check_external_designer_author_no_api() -> None:
 
 def check_resume_run_no_api() -> None:
     """Cover --resume-run / --from-run edge cases with fixture directories."""
-    print("[resume-run] --resume-run and --from-run edge cases (no API)")
+    _step("resume-run: --resume-run and --from-run edge cases (no API)")
     import tempfile
     from .runner import _load_resume_state
     from .util.io import sha256_file
@@ -23368,7 +23376,7 @@ def check_resume_run_no_api() -> None:
 
 
 def check_poster_repair_feedback_visualization_no_api() -> None:
-    print("[designer-author-viz] poster repair feedback visualization fixture (no API)")
+    _step("designer-author-viz: poster repair feedback visualization fixture (no API)")
     import importlib.util
     import shutil
 
@@ -23527,7 +23535,7 @@ def _make_smoke_deck_spec(n_slides: int = 3) -> tuple["DesignSpec", list[Path], 
 def check_panel_polish_loop_no_api() -> None:
     """Smoke: panel polish selects problem panels, crops them, and gates
     local acceptance without invoking Codex."""
-    print("[28c/53] paper poster panel polish loop: manifest + acceptance gates")
+    _step("paper poster panel polish loop: manifest + acceptance gates")
     from .config import REPO_ROOT
     from .util.panel_polish import (
         build_panel_polish_context,
@@ -23789,7 +23797,7 @@ def check_critic_subagent_no_trajectory() -> None:
       it must be fetched on-demand via `read_paper_section`
     - the read_slide_render tool result stays a small ack (no base64)
     """
-    print("[28/53] critic sub-agent: on-demand paper, no trace JSONL")
+    _step("critic sub-agent: on-demand paper, no trace JSONL")
     from .agents import CriticAgent
     from .agents.critic_agent import _CRITIC_TOOL_SCHEMAS
     from .schema import ArtifactType, CritiqueReport
@@ -23891,7 +23899,7 @@ def check_critic_subagent_max_turns() -> None:
     """smoke #26: when the mocked LLM never calls `report_verdict`,
     CriticAgent must exhaust max_turns and synthesize a `verdict='fail'`
     CritiqueReport rather than recurse forever."""
-    print("[29/53] critic sub-agent: max_turns failsafe → fail verdict")
+    _step("critic sub-agent: max_turns failsafe → fail verdict")
     from .agents import CriticAgent
     from .schema import ArtifactType
 
@@ -23937,7 +23945,7 @@ def check_critic_planner_consumption() -> None:
       revise  → state.critique_results carries verdict='revise'
       fail    → state.critique_results carries verdict='fail'
     """
-    print("[30/53] planner consumption: pass/revise/fail routing")
+    _step("planner consumption: pass/revise/fail routing")
     from .agents import CriticAgent
     from .config import REPO_ROOT
     from .schema import ArtifactType, CompositionArtifacts, DesignSpec, LayerNode
@@ -24040,7 +24048,7 @@ def check_critic_planner_consumption() -> None:
 def check_critic_feedback_contract_no_api() -> None:
     """Critic v2 feedback contract: actionable issues, design_feedback input,
     and runner pass gate semantics."""
-    print("[30b/53] critic actionable feedback + runner pass gate")
+    _step("critic actionable feedback + runner pass gate")
     import os
 
     from .agents import CriticAgent
@@ -24348,7 +24356,7 @@ def check_critic_subagent_png_throughput() -> None:
       replayed as plain text (the bug that broke longcat-next dogfood
       on 2026-04-26)
     - the per-turn image cap defers surplus calls to a later turn"""
-    print("[31/53] critic sub-agent: per-turn image cap + vision-message delivery")
+    _step("critic sub-agent: per-turn image cap + vision-message delivery")
     from .agents import CriticAgent
     from .schema import ArtifactType
 
@@ -24477,7 +24485,7 @@ def check_critic_openai_compat_strict_format() -> None:
          (multi-block content), never a chain of N adjacent user
          messages.
     """
-    print("[45/53] critic message format: OpenAI strict-compat invariants")
+    _step("critic message format: OpenAI strict-compat invariants")
     from .agents import CriticAgent
     from .llm_backend import OpenAICompatBackend, ToolCall, TurnResponse
     from .schema import ArtifactType
@@ -24654,7 +24662,7 @@ def _deepcopy_msg(m):
 
 
 def check_openai_compat_5xx_retry_no_api() -> None:
-    print("[45b/53] llm backend: 5xx errors are retryable")
+    _step("llm backend: 5xx errors are retryable")
     from types import SimpleNamespace
 
     from . import llm_backend
@@ -24700,7 +24708,7 @@ def check_openai_compat_5xx_retry_no_api() -> None:
 
 
 def check_openai_compat_timeout_no_retry_no_api() -> None:
-    print("[45c/53] llm backend: explicit non-retryable timeouts are not retried")
+    _step("llm backend: explicit non-retryable timeouts are not retried")
     from . import llm_backend
 
     calls = 0
@@ -24828,7 +24836,7 @@ def _shape_max_pt(shape: "Any") -> int:  # noqa: F821
 
 
 def check_harness_matrix_no_api() -> None:
-    print("[harness-matrix] capability map + outcome taxonomy (no API)")
+    _step("harness-matrix: capability map + outcome taxonomy (no API)")
     import shutil
 
     from .config import REPO_ROOT
@@ -24965,7 +24973,7 @@ def check_archetype_cover_editorial() -> None:
     (title + subtitle + author strip), all backed by TextFrames. When
     the slide carries a `section_number`, the title text picks up the
     `§N · ` prefix from v2.7.2's `_with_section_prefix`."""
-    print("[37/53] archetype cover_editorial: ≥3 textframes + section prefix")
+    _step("archetype cover_editorial: ≥3 textframes + section prefix")
     from .tools.pptx_renderer import _render_slide
 
     title = LayerNode(
@@ -25012,7 +25020,7 @@ def check_archetype_cover_editorial() -> None:
 def check_archetype_evidence_snapshot() -> None:
     """v2.8.1 smoke #38 — `evidence_snapshot` renders one giant number
     (≥200 pt source ⇒ ≥150 pt rendered) plus a footnote textframe."""
-    print("[38/53] archetype evidence_snapshot: huge number + footnote")
+    _step("archetype evidence_snapshot: huge number + footnote")
     from .tools.pptx_renderer import _render_slide
 
     big = LayerNode(
@@ -25053,7 +25061,7 @@ def check_archetype_takeaway_list() -> None:
     """v2.8.1 smoke #39 — `takeaway_list` renders 3 bullet groups
     (marker + body shapes per row), giving ≥6 textframes plus the
     title."""
-    print("[39/53] archetype takeaway_list: 3 bullet groups")
+    _step("archetype takeaway_list: 3 bullet groups")
     from .tools.pptx_renderer import _render_slide
 
     title = LayerNode(
@@ -25099,7 +25107,7 @@ def check_archetype_takeaway_list() -> None:
 def check_archetype_thanks_qa() -> None:
     """v2.8.1 smoke #40 — `thanks_qa` renders a thanks/Q&A headline,
     a contact row, and an optional code link."""
-    print("[40/53] archetype thanks_qa: headline + contact row")
+    _step("archetype thanks_qa: headline + contact row")
     from .tools.pptx_renderer import _render_slide
 
     title = LayerNode(
@@ -25143,7 +25151,7 @@ def check_archetype_fallback_default() -> None:
     the dispatcher falls through to the original default render. Same
     for any Phase 2/3 placeholder. No exceptions; output matches the
     pre-v2.8.1 inline path."""
-    print("[41/53] archetype fallback: default + Phase 2/3 placeholder")
+    _step("archetype fallback: default + Phase 2/3 placeholder")
     from .tools.pptx_renderer import _render_slide
 
     # Case A: default archetype, ordinary slide (no big number, no
@@ -25194,7 +25202,7 @@ def check_archetype_determinism() -> None:
     byte-identical slide XML. Guards against accidental nondeterminism
     (time-based ids, random shape positions) creeping into archetype
     renderers."""
-    print("[42/53] archetype determinism: two renders → identical XML")
+    _step("archetype determinism: two renders → identical XML")
     from xml.etree import ElementTree as ET
     from .tools.pptx_renderer import _render_slide
 
@@ -25267,7 +25275,7 @@ def check_claim_graph_extractor_no_trajectory() -> None:
     """smoke #32: spawn ClaimGraphExtractor with a mock LLMBackend that
     calls report_claim_graph on turn 1. Verify the resulting ClaimGraph has
     the expected fields and does not write training trace JSONL."""
-    print("[32/53] claim_graph extractor: scripted report_claim_graph, no trace JSONL")
+    _step("claim_graph extractor: scripted report_claim_graph, no trace JSONL")
     from .agents import ClaimGraphExtractor
     from .config import REPO_ROOT
     from .schema import ClaimGraph
@@ -25433,7 +25441,7 @@ def check_claim_graph_extractor_no_trajectory() -> None:
 def check_claim_graph_validator_rejects_fabricated_quote() -> None:
     """smoke #33: validate_claim_graph must REJECT an EvidenceNode whose
     raw_quote does not appear in paper_raw_text."""
-    print("[33/53] claim_graph validator: rejects fabricated raw_quote")
+    _step("claim_graph validator: rejects fabricated raw_quote")
     from .schema import (
         ClaimGraph, EvidenceNode, ImplicationNode, MechanismNode, TensionNode,
     )
@@ -25501,7 +25509,7 @@ def check_planner_covers_population() -> None:
     populates `slide.covers` with valid ClaimGraph node ids; the union
     matches the graph's id catalog (i.e. every tension/mechanism/evidence
     is covered by at least one slide)."""
-    print("[34/53] planner: SlideNode.covers populated against claim_graph ids")
+    _step("planner: SlideNode.covers populated against claim_graph ids")
     from .schema import (
         ArtifactType, ClaimGraph, DesignSpec, EvidenceNode,
         ImplicationNode, LayerNode, MechanismNode, TensionNode,
@@ -25939,7 +25947,7 @@ def check_critic_claim_coverage_issue() -> None:
     detects an uncovered tension. Mock the LLM to read the user message,
     then emit a claim_coverage issue. Verify the issue surfaces correctly
     in the CritiqueReport."""
-    print("[35/53] critic: claim_coverage issue when tension uncovered")
+    _step("critic: claim_coverage issue when tension uncovered")
     from .agents import CriticAgent
     from .schema import (
         ArtifactType, ClaimGraph, DesignSpec, LayerNode, MechanismNode,
@@ -26027,7 +26035,7 @@ def check_no_claim_graph_pipeline_degrades() -> None:
     attachment), `_run_claim_graph_extractor` returns None cleanly without
     spawning the extractor, and the runner stores None in
     `ctx.state["claim_graph"]` so the planner degrades to v2.7.3 behavior."""
-    print("[36/53] --no-claim-graph degrades to v2.7.3 cleanly (no errors)")
+    _step("--no-claim-graph degrades to v2.7.3 cleanly (no errors)")
     from .config import REPO_ROOT
     from .runner import _run_claim_graph_extractor
 
@@ -26086,7 +26094,7 @@ def check_claim_graph_lookup_whitespace_tolerance() -> None:
     full max_turns budget on `lookup_paper_section` calls because the
     literal substring search couldn't see content that the validator
     would happily accept once normalized."""
-    print("[43/53] claim_graph lookup: whitespace-tolerant (PDF line-wrap proof)")
+    _step("claim_graph lookup: whitespace-tolerant (PDF line-wrap proof)")
     from .agents.claim_graph_extractor import _extract_paper_excerpt
 
     paper = (
@@ -26140,7 +26148,7 @@ def check_claim_graph_kimi_template_leak_retry() -> None:
     the extractor injects a corrective user reminder and retries instead
     of giving up immediately. Verifies the loop survives one retry and
     can still call report_claim_graph on the next turn."""
-    print("[44/53] claim_graph: Kimi template-leak triggers one retry")
+    _step("claim_graph: Kimi template-leak triggers one retry")
     from .agents import ClaimGraphExtractor
     from .config import REPO_ROOT
     from .llm_backend import ToolCall, TurnResponse
@@ -26285,7 +26293,7 @@ def check_image_backend_fallback_chain() -> None:
     clean ImageResult so the tool emits `obs_ok` exactly as if the
     primary had worked.
     """
-    print("[48/53] image fallback chain: provider_unavailable → fallback fires + non-PA errors propagate")
+    _step("image fallback chain: provider_unavailable → fallback fires + non-PA errors propagate")
     from .image_backend import (
         FallbackImageBackend,
         ImageGenerationError,
@@ -26458,7 +26466,7 @@ def check_image_backend_fallback_chain() -> None:
 def check_image_backend_reference_images_no_api() -> None:
     """Reference-image payload helpers preserve text-only behavior and encode
     image-conditioned requests for all image providers without network calls."""
-    print("[48b/53] image backend reference-image payloads")
+    _step("image backend reference-image payloads")
     from .image_backend import (
         ReferenceImage,
         _gemini_contents,
@@ -26499,7 +26507,7 @@ def check_image_backend_reference_images_no_api() -> None:
 def check_visual_reference_tool_no_api() -> None:
     """generate_visual_reference persists references + state with stubbed image
     generation and vision interpretation for poster, landing, and deck."""
-    print("[48c/53] visual reference tool (stubbed no API)")
+    _step("visual reference tool (stubbed no API)")
     from types import SimpleNamespace
     import importlib
 
@@ -26765,7 +26773,7 @@ def check_export_sanitizer() -> None:
     (empty ``callout_05_a``) defects from the 2026-04-26 longcat-next
     dogfood.
     """
-    print("[49/53] export sanitizer drops placeholders + debug-named empty shapes")
+    _step("export sanitizer drops placeholders + debug-named empty shapes")
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .util.export_sanitizer import sanitize_design_spec
 
@@ -26845,7 +26853,7 @@ def check_slide_alignment_validator() -> None:
       3. Stopword-only title ("Results"): no extractable noun phrases →
          score defaults to 1.0 → no warning.
     """
-    print("[50/53] slide alignment validator scores title vs body (no API)")
+    _step("slide alignment validator scores title vs body (no API)")
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .util.slide_alignment import (
         detect_alignment_warnings,
@@ -26964,7 +26972,7 @@ def check_closing_stub_detector() -> None:
     only — no auto-fix; the planner reads the warning from the tool_result
     payload and fixes on the next iteration.
     """
-    print("[51/53] closing stub detector flags thin last slide")
+    _step("closing stub detector flags thin last slide")
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .tools.composite import _detect_closing_stub
 
@@ -27043,7 +27051,7 @@ def check_closing_stub_detector() -> None:
 
 def check_vlm_transport_image_downsample_no_api() -> None:
     """smoke: ingest VLM payloads compress oversized rasters before upload."""
-    print("[49/53] ingest VLM image transport downsample: oversized PNG → bounded JPEG payload")
+    _step("ingest VLM image transport downsample: oversized PNG → bounded JPEG payload")
     from .util.vlm import VlmImage, _prepare_images_for_transport
 
     noisy = Image.effect_noise((2600, 1800), 96).convert("RGB")
@@ -27080,7 +27088,7 @@ def check_poster_quality_rubric_no_api() -> None:
     """Poster benchmark scoring plumbing — deterministic pre-pass + fake judge
     scores + aggregator, all offline on a tiny PNG fixture.
     """
-    print("poster benchmark scoring plumbing (no API)")
+    _step("poster benchmark scoring plumbing (no API)")
     from PIL import Image, ImageDraw
 
     from .config import REPO_ROOT
@@ -27141,113 +27149,114 @@ def check_poster_quality_rubric_no_api() -> None:
 
 
 def main() -> int:
-    check_imports()
-    check_tool_registry()
-    check_paper_memory_retrieval_no_api()
-    check_pydantic_roundtrip()
-    check_runtime_skills_no_api()
-    check_quality_assets_no_api()
-    check_design_feedback_harness_no_api()
-    check_designer_owned_authored_css_poster_no_api()
-    check_poster_quality_loop_rollup_no_api()
-    check_poster_autopilot_decision_no_api()
-    check_poster_quality_html_reference_no_api()
-    check_poster_dense_synthesis_contract_no_api()
-    check_recovery_title_typography_no_api()
-    check_html_artifact_kernel_no_api()
-    check_paper_project_page_contract_no_api()
-    check_paper_resource_discovery_no_api()
-    check_paper_project_page_render_profile_no_api()
-    check_paper_project_page_enhancer_no_api()
-    check_paper_project_page_panel_split_no_api()
-    check_paper_project_source_id_hydration_no_api()
-    check_paper_page_iteration_review_no_api()
-    check_external_designer_author_no_api()
-    check_resume_run_no_api()
-    check_harness_matrix_no_api()
-    check_poster_repair_feedback_visualization_no_api()
-    check_poster_plan_contract_no_api()
-    check_pdf_visual_ingest_audit_no_api()
-    check_fonts()
-    check_conference_poster_defaults_no_api()
-    check_web_artifact_type_inference_no_api()
-    check_composite_no_api()
-    check_paper_poster_density_composite_fallback_no_api()
-    check_poster_typesetting_patch_no_api()
-    check_identity_header_purity_regression_no_api()
-    check_authored_paper_poster_html_no_api()
-    check_layout_grounder_no_api()
-    check_svg_text_is_vector()
-    check_chat_session_roundtrip()
-    check_edit_layer_no_api()
-    check_apply_design_ops_no_api()
-    check_apply_edits_roundtrip()
-    check_landing_mode()
-    check_design_system_styles()
-    check_landing_with_images()
-    check_deck_mode()
-    check_deck_html_layout_contract()
-    check_reasoning_step_roundtrip()
-    check_ingest_document_markdown()
-    check_ingest_document_image()
-    check_ingest_document_docx()
-    check_ingest_document_pptx()
-    check_ingest_document_pdf_structure_fallback()
-    check_ingest_pdf_body_window_no_api()
-    check_pdf_dedup_prefers_clean_major_raster_no_api()
-    check_pdf_protected_anchor_contract_no_api()
-    check_pdf_captioned_visual_discovery_no_api()
-    check_pdf_vector_crop_caption_refinement_no_api()
-    check_sub_figure_registration()
-    check_versioning_no_api()
-    check_provenance_validator()
-    check_section_renumber_policy()
-    check_section_renumber_strip()
-    check_stable_id_notes_after_reorder()
-    check_critic_subagent_no_trajectory()
-    check_critic_subagent_max_turns()
-    check_critic_planner_consumption()
-    check_panel_polish_loop_no_api()
-    check_critic_feedback_contract_no_api()
-    check_critic_subagent_png_throughput()
-    check_critic_openai_compat_strict_format()
-    check_openai_compat_5xx_retry_no_api()
-    check_openai_compat_timeout_no_retry_no_api()
-    check_archetype_cover_editorial()
-    check_archetype_evidence_snapshot()
-    check_archetype_takeaway_list()
-    check_archetype_thanks_qa()
-    check_archetype_fallback_default()
-    check_archetype_determinism()
-
-
-    check_claim_graph_extractor_no_trajectory()
-    check_claim_graph_validator_rejects_fabricated_quote()
-    check_planner_covers_population()
-    check_critic_claim_coverage_issue()
-    check_no_claim_graph_pipeline_degrades()
-    check_claim_graph_lookup_whitespace_tolerance()
-    check_claim_graph_kimi_template_leak_retry()
-    check_export_sanitizer()
-    check_slide_alignment_validator()
-
-
-    check_closing_stub_detector()
-    check_vlm_transport_image_downsample_no_api()
-
-
-    check_image_backend_reference_images_no_api()
-    check_visual_reference_tool_no_api()
-    check_image_backend_fallback_chain()
-    check_poster_quality_rubric_no_api()
+    global _STEP
+    checks = (
+        check_imports,
+        check_tool_registry,
+        check_paper_memory_retrieval_no_api,
+        check_pydantic_roundtrip,
+        check_runtime_skills_no_api,
+        check_quality_assets_no_api,
+        check_design_feedback_harness_no_api,
+        check_designer_owned_authored_css_poster_no_api,
+        check_poster_quality_loop_rollup_no_api,
+        check_poster_autopilot_decision_no_api,
+        check_poster_quality_html_reference_no_api,
+        check_poster_dense_synthesis_contract_no_api,
+        check_recovery_title_typography_no_api,
+        check_html_artifact_kernel_no_api,
+        check_paper_project_page_contract_no_api,
+        check_paper_resource_discovery_no_api,
+        check_paper_project_page_render_profile_no_api,
+        check_paper_project_page_enhancer_no_api,
+        check_paper_project_page_panel_split_no_api,
+        check_paper_project_source_id_hydration_no_api,
+        check_paper_page_iteration_review_no_api,
+        check_external_designer_author_no_api,
+        check_resume_run_no_api,
+        check_harness_matrix_no_api,
+        check_poster_repair_feedback_visualization_no_api,
+        check_poster_plan_contract_no_api,
+        check_pdf_visual_ingest_audit_no_api,
+        check_fonts,
+        check_conference_poster_defaults_no_api,
+        check_web_artifact_type_inference_no_api,
+        check_composite_no_api,
+        check_paper_poster_density_composite_fallback_no_api,
+        check_poster_typesetting_patch_no_api,
+        check_identity_header_purity_regression_no_api,
+        check_authored_paper_poster_html_no_api,
+        check_layout_grounder_no_api,
+        check_svg_text_is_vector,
+        check_chat_session_roundtrip,
+        check_edit_layer_no_api,
+        check_apply_design_ops_no_api,
+        check_apply_edits_roundtrip,
+        check_landing_mode,
+        check_design_system_styles,
+        check_landing_with_images,
+        check_deck_mode,
+        check_deck_html_layout_contract,
+        check_reasoning_step_roundtrip,
+        check_ingest_document_markdown,
+        check_ingest_document_image,
+        check_ingest_document_docx,
+        check_ingest_document_pptx,
+        check_ingest_document_pdf_structure_fallback,
+        check_ingest_pdf_body_window_no_api,
+        check_pdf_dedup_prefers_clean_major_raster_no_api,
+        check_pdf_protected_anchor_contract_no_api,
+        check_pdf_captioned_visual_discovery_no_api,
+        check_pdf_vector_crop_caption_refinement_no_api,
+        check_sub_figure_registration,
+        check_versioning_no_api,
+        check_provenance_validator,
+        check_section_renumber_policy,
+        check_section_renumber_strip,
+        check_stable_id_notes_after_reorder,
+        check_critic_subagent_no_trajectory,
+        check_critic_subagent_max_turns,
+        check_critic_planner_consumption,
+        check_panel_polish_loop_no_api,
+        check_critic_feedback_contract_no_api,
+        check_critic_subagent_png_throughput,
+        check_critic_openai_compat_strict_format,
+        check_openai_compat_5xx_retry_no_api,
+        check_openai_compat_timeout_no_retry_no_api,
+        check_archetype_cover_editorial,
+        check_archetype_evidence_snapshot,
+        check_archetype_takeaway_list,
+        check_archetype_thanks_qa,
+        check_archetype_fallback_default,
+        check_archetype_determinism,
+        check_claim_graph_extractor_no_trajectory,
+        check_claim_graph_validator_rejects_fabricated_quote,
+        check_planner_covers_population,
+        check_critic_claim_coverage_issue,
+        check_no_claim_graph_pipeline_degrades,
+        check_claim_graph_lookup_whitespace_tolerance,
+        check_claim_graph_kimi_template_leak_retry,
+        check_export_sanitizer,
+        check_slide_alignment_validator,
+        check_closing_stub_detector,
+        check_vlm_transport_image_downsample_no_api,
+        check_image_backend_reference_images_no_api,
+        check_visual_reference_tool_no_api,
+        check_image_backend_fallback_chain,
+        check_poster_quality_rubric_no_api,
+    )
+    for index, check in enumerate(checks, start=1):
+        _STEP = (index, len(checks))
+        check()
+    _STEP = None
     print("\n  smoke test passed.")
     print("  artifacts in: out/smoke/, out/smoke_edit/, out/smoke_apply/, "
           "out/smoke_grounder/, out/smoke_landing/, out/smoke_styles/, out/smoke_landing_img/, "
           "out/smoke_deck/, out/smoke_ingest_md/, out/smoke_ingest_image/, "
-          "out/smoke_ingest_docx/, out/smoke_ingest_identity_resolver/, "
+          "out/smoke_ingest_docx/, "
           "out/smoke_ingest_pptx/, "
           "out/smoke_ingest_pdf_fallback/, out/smoke_sub_figs/, "
-          "out/smoke_section_notes/, out/smoke_identity_search/, "
+          "out/smoke_section_notes/, "
           "out/smoke_critic_subagent/, out/smoke_critic_consume/, "
           "out/smoke_claim_graph/, out/smoke_no_claim_graph/, "
           "out/smoke_claim_graph_kimi_leak/")
