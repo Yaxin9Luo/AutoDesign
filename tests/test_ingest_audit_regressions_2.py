@@ -195,5 +195,54 @@ class ReferencesAfterPageTextCapTests(_IngestTestBase):
         self.assertEqual(windows[0]["body_page_count"], 4)
 
 
+class CaptionRecoveryPageTextReuseTests(_IngestTestBase):
+    def _paper(self) -> Path:
+        doc = fitz.open()
+        for page_num in range(1, 4):
+            page = doc.new_page(width=612, height=792)
+            page.insert_text((72, 40), "Scalable Methods for Something Important Under Review", fontsize=8)
+            if page_num == 2:
+                page.insert_textbox(fitz.Rect(72, 70, 540, 90), "Table 1: Results on benchmarks.", fontsize=9)
+                for row in range(6):
+                    for col, value in enumerate(("Model", "71.1", "42.3", "33.4")):
+                        page.insert_text((80 + col * 115, 110 + row * 16), value, fontsize=8)
+                page.draw_line((72, 96), (540, 96))
+                page.draw_line((72, 200), (540, 200))
+            else:
+                for i in range(10):
+                    page.draw_rect(
+                        fitz.Rect(90 + i * 40, 280 - 15 * (i + 1), 115 + i * 40, 280),
+                        color=(0, 0, 1), fill=(0.3, 0.5, 0.9),
+                    )
+                page.insert_textbox(
+                    fitz.Rect(72, 290, 540, 320), f"Figure {page_num}: Vector bar chart comparing methods.", fontsize=9,
+                )
+            page.insert_textbox(fitz.Rect(72, 340, 540, 700), "We report results on standard benchmarks. " * 30, fontsize=9)
+        path = self.root / "paper.pdf"
+        doc.save(path)
+        doc.close()
+        return path
+
+    def test_caption_recovery_extracts_each_page_text_view_once(self) -> None:
+        from autodesign.util import pdf as pdf_util
+
+        calls: dict[tuple[int, str], int] = {}
+        real_get_text = fitz.Page.get_text
+
+        def counting_get_text(page, option="text", *args, **kwargs):
+            key = (page.number, option)
+            calls[key] = calls.get(key, 0) + 1
+            return real_get_text(page, option, *args, **kwargs)
+
+        with fitz.open(self._paper()) as doc, patch.object(fitz.Page, "get_text", counting_get_text):
+            figures, tables = pdf_util.recover_caption_anchored_visuals(
+                doc, self.layers_dir, manifest={}, figures=[], tables=[], max_page=len(doc),
+            )
+
+        self.assertTrue(figures or tables)
+        repeated = {key: n for key, n in calls.items() if key[1] in {"blocks", "dict"} and n > 1}
+        self.assertEqual(repeated, {})
+
+
 if __name__ == "__main__":
     unittest.main()

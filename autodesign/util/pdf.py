@@ -18,6 +18,9 @@ fake-figure filtering — not for localization.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 import re
@@ -605,6 +608,38 @@ _ANCHOR_PRIORITY_KEYWORDS = (
 )
 
 
+# Caption recovery asks the same few pages for "blocks"/"dict" text hundreds
+# of times. Inside `_cached_page_text()` each (document, page, option) is
+# extracted once; outside it `_page_text` is a plain `page.get_text` call.
+# Callers only read the results, and pages are never edited here.
+_PAGE_TEXT_CACHE: ContextVar[dict[tuple[int, int, str], Any] | None] = ContextVar(
+    "_PAGE_TEXT_CACHE", default=None,
+)
+
+
+@contextmanager
+def _cached_page_text() -> Iterator[None]:
+    if _PAGE_TEXT_CACHE.get() is not None:
+        yield
+        return
+    token = _PAGE_TEXT_CACHE.set({})
+    try:
+        yield
+    finally:
+        _PAGE_TEXT_CACHE.reset(token)
+
+
+def _page_text(page: fitz.Page, option: str) -> Any:
+    cache = _PAGE_TEXT_CACHE.get()
+    if cache is None:
+        return page.get_text(option)
+    key = (id(page.parent), page.number, option)
+    if key not in cache:
+        cache[key] = page.get_text(option)
+    return cache[key]
+
+
+@_cached_page_text()
 def discover_captioned_visual_groups(
     doc: fitz.Document,
     *,
@@ -625,7 +660,7 @@ def discover_captioned_visual_groups(
     page_limit = min(len(doc), max_page or len(doc))
     for page_num in range(1, page_limit + 1):
         page = doc[page_num - 1]
-        for block in page.get_text("blocks"):
+        for block in _page_text(page, "blocks"):
             rect = fitz.Rect(block[:4])
             text = " ".join(str(block[4] or "").split())
             for kind, label, caption_text, caption_rect in _caption_segments_from_block(page, rect, text):
@@ -829,6 +864,7 @@ def recover_caption_anchored_visuals(
     )
 
 
+@_cached_page_text()
 def recover_captioned_visual_groups(
     doc: fitz.Document,
     out_dir: Path,
@@ -1258,7 +1294,7 @@ def _boundary_aware_figure_padding(
     padded = fitz.Rect(bbox.x0 - pad, bbox.y0 - pad, bbox.x1 + pad, bbox.y1 + pad) & page.rect
     collided = False
     boundaries: list[fitz.Rect] = [fitz.Rect(caption_rect)]
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if rect.intersects(caption_rect):
             continue
@@ -1342,7 +1378,7 @@ def _caption_figure_side_search_regions(
 
 
 def _has_peer_figure_caption_on_same_row(page: fitz.Page, caption_rect: fitz.Rect) -> bool:
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         block_rect = fitz.Rect(block[:4])
         text = " ".join(str(block[4] or "").split())
         for kind, _label, _caption, peer_rect in _caption_segments_from_block(page, block_rect, text):
@@ -1644,7 +1680,7 @@ def _table_component_rects_in_bbox(page: fitz.Page, bbox: fitz.Rect) -> list[fit
         if rect.is_empty or not _looks_like_table_rule_rect(rect):
             continue
         components.append(rect)
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block.get("lines") or []:
@@ -1766,7 +1802,7 @@ def pdf_table_crop_quality_flags(
     prose_blocks = 0
     foreign_caption_blocks = 0
     crop_area_frac = (bbox.width * bbox.height) / max(1.0, page.rect.width * page.rect.height)
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if not rect.intersects(bbox):
             continue
@@ -1847,7 +1883,7 @@ def _captioned_crop_text_quality_flags(
     header_band_blocks = 0
     foreign_caption_blocks = 0
     own_caption_blocks = 0
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         clipped = rect & bbox
         if clipped.is_empty:
@@ -2123,7 +2159,7 @@ def _looks_like_internal_figure_label_text(text: str) -> bool:
 
 def _text_line_rects_in_bbox(page: fitz.Page, bbox: fitz.Rect) -> list[tuple[fitz.Rect, str]]:
     lines: list[tuple[fitz.Rect, str]] = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block.get("lines") or []:
@@ -2142,7 +2178,7 @@ def _text_line_rects_in_bbox(page: fitz.Page, bbox: fitz.Rect) -> list[tuple[fit
 def _crop_visual_component_rects(page: fitz.Page, bbox: fitz.Rect) -> list[fitz.Rect]:
     rects: list[fitz.Rect] = []
     page_rect = page.rect
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 1:
             continue
         try:
@@ -2197,7 +2233,7 @@ def _table_crop_signal_counts(
         else:
             counts["thin_rules"] += 1
 
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block.get("lines") or []:
@@ -2472,7 +2508,7 @@ def _table_boundary_blocks_in_region(
     caption_rect: fitz.Rect,
 ) -> list[tuple[fitz.Rect, str]]:
     boundaries: list[tuple[fitz.Rect, str]] = []
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if rect.intersects(caption_rect):
             continue
@@ -2604,7 +2640,7 @@ def _score_captioned_table_bbox(page: fitz.Page, bbox: fitz.Rect, caption_rect: 
     numeric_lines = 0
     prose_blocks = 0
     other_caption_blocks = 0
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if not rect.intersects(bbox) or _horizontal_overlap(bbox, rect) < 0.15:
             continue
@@ -2734,7 +2770,7 @@ def _table_hint_for_group(
 
 def _visual_rects_in_region(page: fitz.Page, region: fitz.Rect) -> list[fitz.Rect]:
     rects: list[fitz.Rect] = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 1:
             continue
         try:
@@ -2836,7 +2872,7 @@ def _looks_like_table_horizontal_rule_rect(rect: fitz.Rect, region: fitz.Rect) -
 
 def _table_line_rects_in_region(page: fitz.Page, region: fitz.Rect) -> list[fitz.Rect]:
     rects: list[fitz.Rect] = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block.get("lines") or []:
@@ -2876,7 +2912,7 @@ def _looks_like_table_line(text: str) -> bool:
 
 def _table_cell_line_rects_in_region(page: fitz.Page, region: fitz.Rect) -> list[fitz.Rect]:
     rects: list[fitz.Rect] = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block.get("lines") or []:
@@ -2947,7 +2983,7 @@ def _table_lines_have_enough_signal(page: fitz.Page, rects: list[fitz.Rect]) -> 
     if region is None:
         return False
     texts: list[str] = []
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if rect.intersects(region):
             texts.append(str(block[4] or ""))
@@ -2990,7 +3026,7 @@ def _trim_caption_or_body_from_figure_bbox(
         return out
     min_boundary_y = out.y0 + max(42.0, out.height * 0.48)
     trim_y: float | None = None
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if not rect.intersects(out) or _horizontal_overlap(out, rect) < 0.18:
             continue
@@ -3037,13 +3073,13 @@ def _is_likely_page_furniture_rect(rect: fitz.Rect, page_rect: fitz.Rect) -> boo
 def _page_furniture_rects(page: fitz.Page, caption_rect: fitz.Rect | None = None) -> list[fitz.Rect]:
     rects: list[fitz.Rect] = []
     page_rect = page.rect
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4])
         if caption_rect is not None and rect.intersects(caption_rect):
             continue
         if _is_likely_page_furniture_rect(rect, page_rect):
             rects.append(rect)
-    for block in page.get_text("dict").get("blocks", []):
+    for block in _page_text(page, "dict").get("blocks", []):
         if block.get("type") != 1:
             continue
         try:
@@ -3108,7 +3144,7 @@ def _group_crop_name(group: CaptionedVisualGroup, prefix: str) -> str:
 def _include_nearby_label_text(page: fitz.Page, bbox: fitz.Rect, region: fitz.Rect) -> fitz.Rect:
     expanded = fitz.Rect(bbox.x0 - 28.0, bbox.y0 - 28.0, bbox.x1 + 28.0, bbox.y1 + 28.0)
     out = fitz.Rect(bbox)
-    for block in page.get_text("blocks"):
+    for block in _page_text(page, "blocks"):
         rect = fitz.Rect(block[:4]) & region
         if rect.is_empty or not rect.intersects(expanded):
             continue
