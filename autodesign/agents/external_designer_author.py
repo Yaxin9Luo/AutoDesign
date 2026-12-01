@@ -3220,10 +3220,10 @@ def _best_available_artifact_fallback_acceptance(
     score = _safe_int(candidate.get("candidate_score"), default=0)
     payload = candidate.get("payload") if isinstance(candidate.get("payload"), dict) else {}
     primary_issue_id = str(payload.get("primary_blocking_issue_id") or payload.get("issue_id") or "")
-    hard_issue_ids: list[str] = []
     if (
         _reference_style_contract(ctx)
-        and "paper_poster_html_reference_style_contract_failed" in hard_issue_ids
+        and "paper_poster_html_reference_style_contract_failed"
+        in _fallback_hard_issue_ids(candidate, last_feedback)
     ):
         return {
             "accepted": False,
@@ -3236,7 +3236,7 @@ def _best_available_artifact_fallback_acceptance(
         "candidate_score": score,
         "issue_id": primary_issue_id,
         "remaining_issue_ids": _fallback_remaining_issue_ids(candidate, last_feedback),
-        "remaining_hard_issue_ids": hard_issue_ids,
+        "remaining_hard_issue_ids": [],
         "quality_status": delivery_assessment.safety_state,
         "quality_diagnostics": [
             issue.issue_id

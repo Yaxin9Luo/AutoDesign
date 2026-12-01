@@ -9,6 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autodesign.agents.critic_agent import CriticAgent
+from autodesign.agents.external_designer_author import (
+    _best_available_artifact_fallback_acceptance,
+)
 from autodesign.agents.external_landing_author import (
     _stage_runtime_skills as landing_stage_runtime_skills,
 )
@@ -179,6 +182,76 @@ class StagedRuntimeSkillsCleanupTests(unittest.TestCase):
                 # The demo TTL cleanup removes run directories this way.
                 shutil.rmtree(run_dir, ignore_errors=True)
                 self.assertFalse(run_dir.exists())
+
+
+def _reference_fallback_candidate(root: Path) -> dict:
+    html = "<!doctype html><html><body><main class='paper-poster'>Poster</main></body></html>"
+    paths = {
+        "measure_html": root / "measure.html",
+        "body_html": root / "body.html",
+        "style_css": root / "style.css",
+        "preview_png": root / "preview.png",
+        "measurement_json": root / "measurement.json",
+    }
+    paths["measure_html"].write_text(html, encoding="utf-8")
+    paths["body_html"].write_text(html, encoding="utf-8")
+    paths["style_css"].write_text(".paper-poster{width:3072px}", encoding="utf-8")
+    paths["preview_png"].write_bytes(b"png")
+    paths["measurement_json"].write_text("{}", encoding="utf-8")
+    return {
+        "status": "accepted",
+        "candidate_score": 1200,
+        **{f"_{key}_abs": str(path) for key, path in paths.items()},
+    }
+
+
+class BestAvailableReferenceStyleGateTests(unittest.TestCase):
+    def _ctx(self, root: Path) -> SimpleNamespace:
+        return SimpleNamespace(
+            run_dir=root,
+            settings=SimpleNamespace(repo_root=root),
+            state={
+                "reference_poster": {"path": "reference.png"},
+                "reference_style_contract": {
+                    "version": 4,
+                    "transfer_mode": "reference_first_reconstruction",
+                    "style_reference_id": "reference_test",
+                    "style_tokens": {},
+                },
+            },
+        )
+
+    def test_reference_style_hard_issue_blocks_best_available_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feedback = {
+                "payload": {
+                    "issue_id": "paper_poster_html_reference_style_contract_failed",
+                    "primary_blocking_issue_id": "paper_poster_html_reference_style_contract_failed",
+                    "severity": "hard",
+                    "blocks_soft_accept": True,
+                }
+            }
+            acceptance = _best_available_artifact_fallback_acceptance(
+                self._ctx(root), _reference_fallback_candidate(root), feedback,
+            )
+        self.assertFalse(acceptance["accepted"])
+        self.assertEqual(acceptance["reason"], "current_reference_style_hard_issue")
+
+    def test_quality_only_issue_is_still_accepted_without_hard_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feedback = {
+                "payload": {
+                    "issue_id": "paper_poster_html_typography_contract_failed",
+                    "primary_blocking_issue_id": "paper_poster_html_typography_contract_failed",
+                }
+            }
+            acceptance = _best_available_artifact_fallback_acceptance(
+                self._ctx(root), _reference_fallback_candidate(root), feedback,
+            )
+        self.assertTrue(acceptance["accepted"])
+        self.assertEqual(acceptance["remaining_hard_issue_ids"], [])
 
 
 if __name__ == "__main__":
