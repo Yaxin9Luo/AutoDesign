@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import {
   createJSONStorage,
   persist,
@@ -684,6 +685,10 @@ function hasActivePptxOperation(conversationId: string, conversation?: Conversat
     )));
 }
 
+/** A conversation has one run slot (`pending` + `run_id`). Export, retry,
+ *  resume and OpenResearch must not take it from a run that is still live. */
+const RUN_SLOT_BUSY_ERROR = "Another run is already running in this conversation. Wait for it to finish.";
+
 function acquirePptxOperation(conversationId: string, conversation: Conversation): () => void {
   if (hasActivePptxOperation(conversationId, conversation)) {
     throw new Error("A PowerPoint export is already running for this conversation.");
@@ -866,7 +871,7 @@ function resolveRecoverableTask(
 // These live outside Zustand because they are transient request guards.
 // Edits accumulate in `pending_edits`; only the toolbar Save button or
 // Cmd+S sends them through /api/edits/apply.
-let _autosave_in_flight = false;
+let _autosave_in_flight: Promise<void> | null = null;
 let _autosave_dirty_after_save = false;
 
 const isStructuredPendingEdits = (edits: PendingEditsPayload | undefined): edits is PendingArtifactEdits => {
@@ -886,6 +891,33 @@ export const hasPendingEditsPayload = (edits: PendingEditsPayload | undefined): 
   if (!edits) return false;
   if (!isStructuredPendingEdits(edits)) return Object.keys(edits).length > 0;
   return Object.keys(edits.layers ?? {}).length > 0 || (edits.layout ?? []).length > 0;
+};
+
+/** Edits in `current` that the `saved` snapshot did not already carry: the
+ *  user's changes made while that snapshot was being saved. */
+const pendingEditsAddedSince = (
+  saved: PendingEditsPayload,
+  current: PendingEditsPayload | undefined,
+): PendingArtifactEdits => {
+  const savedLayers = pendingLayerEdits(saved);
+  const layers: Record<string, Partial<Layer>> = {};
+  for (const [layerId, patch] of Object.entries(pendingLayerEdits(current))) {
+    const prior = (savedLayers[layerId] ?? {}) as Record<string, unknown>;
+    const added = Object.fromEntries(
+      Object.entries(patch).filter(([key, value]) => (
+        JSON.stringify(value) !== JSON.stringify(prior[key])
+      )),
+    ) as Partial<Layer>;
+    if (Object.keys(added).length) layers[layerId] = added;
+  }
+  const savedLayout = (isStructuredPendingEdits(saved) ? saved.layout ?? [] : [])
+    .map((patch) => JSON.stringify(patch));
+  const layout = (isStructuredPendingEdits(current) ? current.layout ?? [] : [])
+    .filter((patch) => !savedLayout.includes(JSON.stringify(patch)));
+  return {
+    ...(Object.keys(layers).length ? { layers } : {}),
+    ...(layout.length ? { layout } : {}),
+  };
 };
 
 const mergeLayerEdit = (
@@ -1155,6 +1187,9 @@ interface AppStore {
   conversations: Record<string, Conversation>;
   current_conversation_id: string;
   history_user_scope: string | null;
+  /** Conversations the user deleted. Server history re-imports runs from
+   *  disk on every load, so these ids are filtered out of it. Persisted. */
+  deleted_conversation_ids: string[];
 
   // boot
   loadBackendInfo: () => Promise<void>;
@@ -1459,6 +1494,7 @@ const MAX_PERSISTED_CONVERSATIONS = 60;
 const MAX_PERSISTED_MESSAGES = 120;
 const MAX_HISTORY_SIDEBAR_ITEMS = 40;
 const SERVER_HISTORY_IMPORT_LIMIT = 25;
+const MAX_DELETED_CONVERSATION_IDS = 500;
 const MAX_INLINE_SRC_CHARS = 2048;
 const AREA_REVISION_MAX_ITEMS = 6;
 const AREA_REVISION_MAX_HTML_CHARS = 1000;
@@ -2157,6 +2193,7 @@ const normalizePersistedShape = (
       conversations: { [fresh.id]: fresh },
       current_conversation_id: fresh.id,
       history_user_scope: currentScope,
+      deleted_conversation_ids: [],
       ui_language: isSupportedLanguage(raw.ui_language) ? raw.ui_language : "en",
     };
   }
@@ -2174,6 +2211,9 @@ const normalizePersistedShape = (
     conversations: convKeys.length ? conversations : fallback.conversations,
     current_conversation_id: current,
     history_user_scope: persistedScope,
+    deleted_conversation_ids: Array.isArray(raw.deleted_conversation_ids)
+      ? raw.deleted_conversation_ids.filter((id): id is string => typeof id === "string")
+      : [],
     ui_language: isSupportedLanguage(raw.ui_language) ? raw.ui_language : "en",
   };
 };
@@ -2845,6 +2885,7 @@ type PersistedShape = Pick<AppStore,
   | "conversations"
   | "current_conversation_id"
   | "history_user_scope"
+  | "deleted_conversation_ids"
   | "history_sidebar_open"
   | "properties_sidebar_open"
   | "design_focus_mode"
@@ -2873,6 +2914,7 @@ const persistOptions: PersistOptions<AppStore, PersistedShape> = {
     conversations: compactConversationsForStorage(s.conversations),
     current_conversation_id: s.current_conversation_id,
     history_user_scope: s.history_user_scope,
+    deleted_conversation_ids: s.deleted_conversation_ids,
     history_sidebar_open: s.history_sidebar_open,
     properties_sidebar_open: s.properties_sidebar_open,
     design_focus_mode: s.design_focus_mode,
@@ -5321,6 +5363,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     conversations: { [initialConversation.id]: initialConversation },
     current_conversation_id: initialConversation.id,
     history_user_scope: null,
+    deleted_conversation_ids: [],
 
     // ---- boot ----
 
@@ -5965,7 +6008,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           const history = await fetchServerHistory({
             limit: SERVER_HISTORY_IMPORT_LIMIT,
           });
+          // The server rebuilds history from run directories, so a
+          // conversation deleted here comes back unless it is skipped.
+          const deletedIds = new Set(get().deleted_conversation_ids);
           const incoming = Object.values(history.conversations)
+            .filter((summary) => !deletedIds.has(summary.id))
             .map(conversationFromServerHistorySummary);
           const incomingConversationIds = new Set(incoming.map((conversation) => conversation.id));
           const currentScope = currentDemoUserScope();
@@ -6461,8 +6508,10 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         set((state) => {
           if (currentDemoUserScope() !== requestScope) return state;
           const conversations = { ...state.conversations };
+          const deletedIds = new Set(state.deleted_conversation_ids);
           for (const job of jobs) {
             if (job.owner_id !== backendOwnerId) continue;
+            if (deletedIds.has(job.conversation_id)) continue;
             const existingParent = conversations[job.conversation_id];
             const currentBundle = existingParent?.paper_bundle?.kind === "parent"
               ? existingParent.paper_bundle
@@ -7503,9 +7552,14 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             nextActive = fresh.id;
           }
         }
+	        const deleted = new Set([id, ...childIds]);
 	        return {
 	          conversations: next,
 	          current_conversation_id: nextActive,
+	          deleted_conversation_ids: [
+	            ...s.deleted_conversation_ids.filter((deletedId) => !deleted.has(deletedId)),
+	            ...deleted,
+	          ].slice(-MAX_DELETED_CONVERSATION_IDS),
 	          mode: "chat",
 	          selected_layer_id: null,
 	          selected_layer_ids: [],
@@ -9738,6 +9792,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       ) {
         throw new Error("Wait for Paper All-in-One to finish before exporting PowerPoint.");
       }
+      if (conv.pending) throw new Error(RUN_SLOT_BUSY_ERROR);
       const releasePptxOperation = acquirePptxOperation(convId, conv);
 
       try {
@@ -9954,6 +10009,9 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         }
       }
       if (!convId || !oldMsg) return;
+      // A conversation has one run slot. Taking it from a live run leaves
+      // that run's message streaming forever.
+      if (oldConversation?.pending) throw new Error(RUN_SLOT_BUSY_ERROR);
       const old_run_id = runIdFromMessage(oldMsg);
 
       // Replace the FailureCard with a streaming placeholder so the
@@ -10228,6 +10286,8 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         }
 	      }
 	      if (!convId || !conv || failedIndex < 0 || !failedMsg) return;
+	      // Same single run slot as retryRun: never take it from a live run.
+	      if (conv.pending) throw new Error(RUN_SLOT_BUSY_ERROR);
 
 	      const recoverable = resolveRecoverableTask(conv, failedIndex, failedMsg);
 	      if (!recoverable) return;
@@ -11656,6 +11716,14 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           };
         });
       };
+      if (conv.pending) {
+        setOpenResearch({
+          status: "error",
+          job_id: art.openresearch?.job_id || "",
+          error: RUN_SLOT_BUSY_ERROR,
+        });
+        return;
+      }
 
       try {
         const ack = await startOpenResearchProject({
@@ -11976,7 +12044,10 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     },
 
     flushAutoSave: async () => {
-      if (_autosave_in_flight) return;
+      // Callers (Save, Cmd+S, export) rely on the save being finished when
+      // this resolves, so wait for an in-flight save and then save whatever
+      // the user changed while it ran.
+      while (_autosave_in_flight) await _autosave_in_flight;
       const convId = get().current_conversation_id;
       const conv = get().conversations[convId];
       const artId = conv?.active_artifact_id;
@@ -11998,8 +12069,10 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         ? conv.poster_palette_id?.trim() || undefined
         : undefined;
 
-      _autosave_in_flight = true;
+      let finishSave!: () => void;
+      _autosave_in_flight = new Promise<void>((resolve) => { finishSave = resolve; });
       _autosave_dirty_after_save = false;
+      let carriedEdits = false;
       set({ autosave_state: "saving", autosave_error: null });
 
       try {
@@ -12023,6 +12096,27 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           const cleared_edits = { ...(c.pending_edits ?? {}) };
           delete cleared_edits[artId];
           const savedArtifactId = res.artifact.artifact_id;
+          // Edits made while this save was in flight are not in the saved
+          // run. Move them onto the saved artifact instead of dropping them.
+          const latest = c.pending_edits?.[artId];
+          const residual = latest && latest !== editsPayload
+            ? pendingEditsAddedSince(editsPayload, latest)
+            : undefined;
+          let savedArtifact = res.artifact;
+          if (residual && hasPendingEditsPayload(residual)) {
+            carriedEdits = true;
+            cleared_edits[savedArtifactId] = residual;
+            const layerPatches = residual.layers ?? {};
+            savedArtifact = {
+              ...savedArtifact,
+              layers: savedArtifact.layers.map((layer) => {
+                const patch = layerPatches[layer.layer_id];
+                return patch
+                  ? { ...layer, ...patch, effects: { ...layer.effects, ...(patch.effects ?? {}) } }
+                  : layer;
+              }),
+            };
+          }
           return {
             ...c,
             messages: c.messages.map((m) =>
@@ -12036,7 +12130,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             ),
             artifacts: {
               ...c.artifacts,
-              [savedArtifactId]: res.artifact,
+              [savedArtifactId]: savedArtifact,
             },
             active_artifact_id: savedArtifactId,
             pending_edits: cleared_edits,
@@ -12102,7 +12196,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           });
         }
         set({
-          autosave_state: "saved",
+          autosave_state: carriedEdits ? "editing" : "saved",
           autosave_last_saved_at: Date.now(),
           autosave_error: null,
         });
@@ -12110,7 +12204,8 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         const msg = err instanceof Error ? err.message : "save failed";
         set({ autosave_state: "error", autosave_error: msg });
       } finally {
-        _autosave_in_flight = false;
+        _autosave_in_flight = null;
+        finishSave();
         if (_autosave_dirty_after_save) {
           _autosave_dirty_after_save = false;
           set({ autosave_state: "editing" });
@@ -12148,9 +12243,11 @@ export const useSelectedLayer = (): Layer | null => {
 
 /** Conversations sorted most-recent first, for the history sidebar. */
 export const useConversationList = (): Conversation[] =>
-  useApp((s) =>
+  // useShallow keeps the previous array while its items are unchanged, so
+  // the sidebar does not re-render on every unrelated store update.
+  useApp(useShallow((s) =>
     Object.values(s.conversations)
       .filter((conversation) => conversation.paper_bundle?.kind !== "child")
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, MAX_HISTORY_SIDEBAR_ITEMS)
-  );
+  ));
