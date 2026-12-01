@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import type { PaperBundleCreateRequest } from "./api.ts";
+import { createServer } from "vite";
+
+import type { PaperBundleCreateRequest } from "../src/lib/api.ts";
 
 const storage = new Map<string, string>();
 Object.assign(globalThis, {
@@ -15,6 +18,12 @@ Object.assign(globalThis, {
   },
 });
 
+// api.ts uses extensionless imports, which only Vite resolves.
+const vite = await createServer({
+  root: fileURLToPath(new URL("..", import.meta.url)),
+  server: { middlewareMode: true },
+  appType: "custom",
+});
 const {
   cancelPaperBundleRequest,
   createPaperBundle,
@@ -23,7 +32,8 @@ const {
   preparePaperBundleInput,
   startReservedRun,
   uploadReservedRunInput,
-} = await import("./api.ts");
+} = await vite.ssrLoadModule("/src/lib/api.ts") as typeof import("../src/lib/api.ts");
+await vite.close();
 
 const DIGEST = "a".repeat(64);
 const ARTIFACT_TYPES = ["poster", "deck", "landing", "video"] as const;

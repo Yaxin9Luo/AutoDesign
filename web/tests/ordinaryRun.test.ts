@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Artifact } from "./types.ts";
+import { fileURLToPath } from "node:url";
+
+import { createServer } from "vite";
+
+import type { Artifact } from "../src/lib/types.ts";
 
 const memoryStorage = (() => {
   const values = new Map<string, string>();
@@ -23,9 +27,17 @@ Object.assign(globalThis, {
   },
 });
 
-const api = await import("./api.ts");
-const { applyEvent, initialProgress } = await import("./progress.ts");
-const { useApp } = await import("./store.ts");
+// The app modules use extensionless imports, which only Vite resolves.
+const vite = await createServer({
+  root: fileURLToPath(new URL("..", import.meta.url)),
+  server: { middlewareMode: true },
+  appType: "custom",
+});
+const api = await vite.ssrLoadModule("/src/lib/api.ts") as typeof import("../src/lib/api.ts");
+const { applyEvent, initialProgress } = await vite.ssrLoadModule("/src/lib/progress.ts") as
+  typeof import("../src/lib/progress.ts");
+const { useApp } = await vite.ssrLoadModule("/src/lib/store.ts") as typeof import("../src/lib/store.ts");
+await vite.close();
 
 const jsonResponse = (body: unknown, status = 200): Response => new Response(
   JSON.stringify(body),
@@ -299,8 +311,10 @@ test("Workbench exposes a text-only reservation instead of using legacy generate
     readyState = 1;
     onmessage: ((event: MessageEvent<string>) => void) | null = null;
     onerror: (() => void) | null = null;
+    readonly url: string;
 
-    constructor(readonly url: string) {
+    constructor(url: string) {
+      this.url = url;
       FakeEventSource.instances.push(this);
     }
 

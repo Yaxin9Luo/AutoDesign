@@ -6,7 +6,7 @@ import {
   readAuthoringBudgets,
   saveAuthoringBudgets,
   setAuthoringBudget,
-} from "./authoring_budget.ts";
+} from "../src/lib/authoring_budget.ts";
 
 class MemoryStorage implements Pick<Storage, "getItem" | "setItem"> {
   private readonly values = new Map<string, string>();
