@@ -117,5 +117,53 @@ class MergedPaperMemoryChunkIdTests(unittest.TestCase):
             self.assertEqual(chunk["chunk_id"], f"paper:{chunk['id']}")
 
 
+class ReferencesAfterPageTextCapTests(_IngestTestBase):
+    def _paper_with_late_references_heading(self) -> Path:
+        body_line = "Our method improves accuracy on the benchmark while reducing compute cost overall."
+        entry = "[{n}] A. Author, B. Writer, and C. Person. A paper title. In Proc. CVPR, 2020."
+        doc = fitz.open()
+        for page_num in range(1, 7):
+            page = doc.new_page(width=612, height=792)
+            y = 40.0
+            if page_num < 6:
+                for _ in range(64 if page_num == 5 else 20):
+                    page.insert_text((40, y), body_line, fontsize=5)
+                    y += 6
+            if page_num == 5:
+                y += 10
+                page.insert_text((40, y), "References", fontsize=9)
+                y += 12
+            if page_num >= 5:
+                for n in range(1, 30):
+                    page.insert_text((40, y), entry.format(n=n), fontsize=5)
+                    y += 6
+        path = self.root / "late_refs.pdf"
+        doc.save(path)
+        doc.close()
+        return path
+
+    def test_references_heading_past_the_prompt_cap_still_ends_the_body(self) -> None:
+        pdf_path = self._paper_with_late_references_heading()
+        with fitz.open(pdf_path) as doc:
+            self.assertGreater(doc[4].get_text("text").index("References"), 4000)
+
+        windows: list[dict] = []
+
+        class _Stop(Exception):
+            pass
+
+        def record_window(page_texts):
+            windows.append(real_window(page_texts))
+            raise _Stop
+
+        real_window = ingest_document._paper_body_page_window
+        with patch.object(ingest_document, "_paper_body_page_window", side_effect=record_window):
+            with self.assertRaises(_Stop):
+                ingest_document._ingest_pdf(pdf_path, self._context())
+
+        self.assertEqual(windows[0]["references_start_page"], 5)
+        self.assertEqual(windows[0]["body_page_count"], 4)
+
+
 if __name__ == "__main__":
     unittest.main()

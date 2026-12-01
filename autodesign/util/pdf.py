@@ -3374,24 +3374,28 @@ def dedup_tables_against_figures(
 
 def extract_page_text(
     doc: fitz.Document,
-    max_chars_per_page: int = 4000,
+    max_chars_per_page: int | None = 4000,
     *,
     max_page: int | None = None,
 ) -> list[str]:
     """Extract text per page as a list of strings (1-indexed: index 0
     is page 1). Truncates each page to `max_chars_per_page` to keep
     downstream prompts bounded for very dense pages. Lossless for
-    anything under the cap.
+    anything under the cap; `None` disables the cap.
     """
     out: list[str] = []
     for page_num, page in enumerate(doc, start=1):
         if max_page is not None and page_num > max_page:
             break
-        txt = page.get_text("text") or ""
-        if len(txt) > max_chars_per_page:
-            txt = txt[:max_chars_per_page] + "\n[…page truncated…]"
-        out.append(txt)
+        out.append(truncate_page_text(page.get_text("text") or "", max_chars_per_page))
     return out
+
+
+def truncate_page_text(txt: str, max_chars_per_page: int | None = 4000) -> str:
+    """Apply `extract_page_text`'s per-page cap to already extracted text."""
+    if max_chars_per_page is not None and len(txt) > max_chars_per_page:
+        return txt[:max_chars_per_page] + "\n[…page truncated…]"
+    return txt
 
 
 def detect_scanned_pdf(doc: fitz.Document) -> bool:

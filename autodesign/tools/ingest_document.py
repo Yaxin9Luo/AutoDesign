@@ -93,6 +93,7 @@ from ..util.pdf import (
     pdf_table_crop_quality_flags,
     recover_caption_anchored_visuals,
     render_page_png,
+    truncate_page_text,
 )
 from ..util.paper_visual_storyboard import build_paper_visual_storyboard
 from ..util.source_visual_eligibility import (
@@ -2621,9 +2622,12 @@ def _ingest_pdf(fp: Path, ctx: ToolContext) -> dict[str, Any]:
             # 0. Page text is cheap and lets us stop before appendix,
             # supplement, and references before rendering/caption matching.
             _raise_if_ingest_cancelled(ctx, "ingest.pdf.before_page_text")
-            all_page_texts = extract_page_text(doc)
+            # Find the References/appendix cut on full page text: a heading
+            # past the per-page prompt cap would otherwise be missed.
+            full_page_texts = extract_page_text(doc, max_chars_per_page=None)
+            all_page_texts = [truncate_page_text(text) for text in full_page_texts]
             _raise_if_ingest_cancelled(ctx, "ingest.pdf.after_page_text")
-            page_window = _paper_body_page_window(all_page_texts)
+            page_window = _paper_body_page_window(full_page_texts)
             _enforce_pdf_page_cap(page_window)
             identity_text = _identity_metadata_snippets(all_page_texts, page_window)
             body_page_count = int(page_window["body_page_count"] or len(all_page_texts))
