@@ -47,7 +47,8 @@
   <a href="#user-content-methodology">방법론</a> ·
   <a href="#user-content-benchmark">PosterBench</a> ·
   <a href="#user-content-human-evaluation">인간 평가</a> ·
-  <a href="#user-content-interfaces">출력</a>
+  <a href="#user-content-interfaces">출력</a> ·
+  <a href="#user-content-citation">인용</a>
 </p>
 
 <a id="demos"></a>
@@ -124,6 +125,8 @@ autodesign start
 
 요구 사항: Python 3.12+, [`uv`](https://docs.astral.sh/uv/), Node.js 22+,
 npm, Video 생성을 위한 `ffmpeg`/`ffprobe`.
+
+AutoDesign은 저장소 체크아웃에서 실행하세요. 프롬프트, 스킬, 에셋을 저장소에서 읽고 실행 결과를 저장소의 `out/`에 쓰므로, editable이 아닌 `pip install .`은 지원하지 않습니다.
 
 #### 1. 설치
 
@@ -270,7 +273,7 @@ production poster 품질을 더 높일 수 있습니다.
   <img src="./assets/readme/research/meta-harness-overview.webp" width="100%" alt="Rollout 근거, 다섯 하니스 구성 요소, Optimizer 역할, 선택적 사람 지침, 학습 개발 acceptance gate를 포함한 AutoDesign 메타 하니스 방법">
 </p>
 
-Human-in-the-loop 지침은 선택 사항입니다. 사용자는 planner에 관찰이나 상위 수준의 방향을 제공해 정체된 탐색을 전환할 수 있고, 체계적인 평가기 편향을 수정하려면 명시적인 사람의 입력이 필요합니다. 지침이 없으면 외부 루프는 자율적으로 실행됩니다.
+Human-in-the-loop 지침은 선택 사항입니다. 사용자는 planner에 관찰이나 상위 수준의 방향을 제공해 정체된 탐색을 전환할 수 있고, 명시적인 사람의 입력으로 체계적인 평가기 편향을 수정할 수도 있습니다. 지침이 없으면 외부 루프는 자율적으로 실행됩니다.
 
 ### <img src="./assets/readme/icons/blocks.svg" width="20" alt="" align="absmiddle"> 디자인 하니스의 다섯 구성 요소
 
@@ -459,7 +462,20 @@ uv --cache-dir .uv-cache run python -m autodesign
 
 단일 실행 출력은 `out/runs/<run_id>/`에, EvaData 배치 출력은 `out/eva_poster_batches/<batch_id>/`에 저장됩니다. 두 위치 모두 Git에서 제외됩니다.
 
-Python 모듈과 설치 런처는 `autodesign`입니다. `designanything` 런처와 `DESIGN_ANYTHING_*` 환경 변수는 더 이상 권장되지 않는 호환성 별칭입니다. 새로운 설정과 자동화에서는 `AUTODESIGN_*`를 사용하세요.
+`autodesign`이라는 이름의 명령은 두 가지입니다. 설치 런처(`scripts/autodesign`, `~/.local/bin`에 링크됨)는 `start`, `setup`, `doctor`, `path`를 제공하고 그 밖의 명령은 Python CLI에 넘깁니다. Python CLI(`python -m autodesign`, 프로젝트 환경 안의 `autodesign` console script)에는 `chat`, `run`, `apply-edits`만 있습니다. `designanything` 런처와 `DESIGN_ANYTHING_*` 환경 변수는 더 이상 권장되지 않는 호환성 별칭입니다. 새로운 설정과 자동화에서는 `AUTODESIGN_*`를 사용하세요.
+
+<a id="citation"></a>
+
+## <img src="./assets/readme/icons/file-output.svg" width="26" alt="" align="absmiddle"> 인용
+
+```bibtex
+@article{luo2026autodesign,
+  title={AutoDesign: Meta-Harness Optimization for Long-Horizon Agentic Design},
+  author={Luo, Yaxin and Jiang, Haobin and Zou, Jialv and Huang, Xu and Yan, Wenhao and Li, Haodong and Yue, Zhengrong and Li, Jing and Chen, Xiaofu and Zhao, Xiaohan and Liu, Jiacheng and Cui, Jiacheng and Shen, Zhiqiang and Li, Xiaotong},
+  journal={arXiv preprint arXiv:2608.13560},
+  year={2026}
+}
+```
 
 ## <img src="./assets/readme/icons/users.svg" width="26" alt="" align="absmiddle"> 감사의 말
 

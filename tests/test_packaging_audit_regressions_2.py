@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -124,6 +125,20 @@ class ReleaseBundleContentsTest(unittest.TestCase):
         # pyproject.toml names README.md, so `uv sync` needs it in the bundle.
         self.assertIn("AutoDesign/README.md", files)
         self.assertIn("AutoDesign/assets/vendor/katex/katex.min.js", files)
+
+
+class ReadmeNavigationTest(unittest.TestCase):
+    def test_every_nav_link_has_an_anchor_in_every_language(self) -> None:
+        english_links = None
+        for name in ("README.md", "README.zh-CN.md", "README.ko.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            links = re.findall(r'href="#user-content-([\w-]+)"', text)
+            anchors = set(re.findall(r'<a id="([\w-]+)"></a>', text))
+            with self.subTest(readme=name):
+                self.assertEqual(sorted(set(links) - anchors), [])
+                if english_links is None:
+                    english_links = links
+                self.assertEqual(links, english_links)
 
 
 if __name__ == "__main__":

@@ -130,6 +130,10 @@ hosted endpoint is unavailable, use the source setup below.
 Requirements: Python 3.12+, [`uv`](https://docs.astral.sh/uv/), Node.js 22+,
 npm, and `ffmpeg`/`ffprobe` for Video.
 
+Run AutoDesign from this checkout. Prompts, skills, and assets are read from
+the repository and runs are written to its `out/`, so a non-editable
+`pip install .` is not supported.
+
 #### 1. Install
 
 ```bash
@@ -546,10 +550,16 @@ uv --cache-dir .uv-cache run python -m autodesign
 Single-run output lives under `out/runs/<run_id>/`; EvaData batch output lives
 under `out/eva_poster_batches/<batch_id>/`. Both locations are ignored by Git.
 
-The Python module and installed launcher are `autodesign`. The
+Two commands are called `autodesign`. The installed launcher
+(`scripts/autodesign`, linked into `~/.local/bin`) adds `start`, `setup`,
+`doctor`, and `path` and passes every other command to the Python CLI. The
+Python CLI (`python -m autodesign`, also the `autodesign` console script inside
+the project environment) has only `chat`, `run`, and `apply-edits`. The
 `designanything` launcher and `DESIGN_ANYTHING_*` environment variables are
 deprecated compatibility aliases. New configuration and automation should use
 `AUTODESIGN_*`.
+
+<a id="citation"></a>
 
 ## <img src="./assets/readme/icons/file-output.svg" width="26" alt="" align="absmiddle"> Citation
 

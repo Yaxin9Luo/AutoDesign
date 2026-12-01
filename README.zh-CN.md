@@ -47,7 +47,8 @@
   <a href="#user-content-methodology">方法</a> ·
   <a href="#user-content-benchmark">PosterBench</a> ·
   <a href="#user-content-human-evaluation">人类评测</a> ·
-  <a href="#user-content-interfaces">输出</a>
+  <a href="#user-content-interfaces">输出</a> ·
+  <a href="#user-content-citation">引用</a>
 </p>
 
 <a id="demos"></a>
@@ -121,6 +122,8 @@ autodesign start
 
 环境要求：Python 3.12+、[`uv`](https://docs.astral.sh/uv/)、Node.js 22+、
 npm，以及视频生成所需的 `ffmpeg`/`ffprobe`。
+
+请在仓库检出目录中运行 AutoDesign：prompts、skills 和素材都从仓库读取，运行结果写入仓库的 `out/`，因此不支持非可编辑的 `pip install .`。
 
 #### 1. 安装
 
@@ -265,7 +268,7 @@ DesignHarness。自主优化进入平台期后，可选 Human-in-the-loop 指引
   <img src="./assets/readme/research/meta-harness-overview.webp" width="100%" alt="AutoDesign 元支架方法：运行证据、五类支架组件、优化器角色、可选人工指导与训练开发集验收门">
 </p>
 
-Human-in-the-loop 指导是可选的。用户可以向 planner 提供观察或高层方向，让停滞的搜索转向；当评估器存在系统性偏差时，也只能通过显式人工输入进行修正。没有人工指导时，外层循环会自主运行。
+Human-in-the-loop 指导是可选的。用户可以向 planner 提供观察或高层方向，让停滞的搜索转向；当评估器存在系统性偏差时，也可以通过显式人工输入进行修正。没有人工指导时，外层循环会自主运行。
 
 ### <img src="./assets/readme/icons/blocks.svg" width="20" alt="" align="absmiddle"> 设计支架的五类组件
 
@@ -453,7 +456,20 @@ uv --cache-dir .uv-cache run python -m autodesign
 
 单次运行输出位于 `out/runs/<run_id>/`；EvaData 批处理输出位于 `out/eva_poster_batches/<batch_id>/`。这两个位置都被 Git 忽略。
 
-Python 模块和安装后启动器名称是 `autodesign`。`designanything` 启动器和 `DESIGN_ANYTHING_*` 环境变量是已弃用的兼容别名。新配置和自动化应使用 `AUTODESIGN_*`。
+有两个名为 `autodesign` 的命令。安装后的启动器（`scripts/autodesign`，链接到 `~/.local/bin`）提供 `start`、`setup`、`doctor` 和 `path`，其他命令都转交给 Python CLI。Python CLI（`python -m autodesign`，也是项目环境中的 `autodesign` console script）只有 `chat`、`run` 和 `apply-edits`。`designanything` 启动器和 `DESIGN_ANYTHING_*` 环境变量是已弃用的兼容别名。新配置和自动化应使用 `AUTODESIGN_*`。
+
+<a id="citation"></a>
+
+## <img src="./assets/readme/icons/file-output.svg" width="26" alt="" align="absmiddle"> 引用
+
+```bibtex
+@article{luo2026autodesign,
+  title={AutoDesign: Meta-Harness Optimization for Long-Horizon Agentic Design},
+  author={Luo, Yaxin and Jiang, Haobin and Zou, Jialv and Huang, Xu and Yan, Wenhao and Li, Haodong and Yue, Zhengrong and Li, Jing and Chen, Xiaofu and Zhao, Xiaohan and Liu, Jiacheng and Cui, Jiacheng and Shen, Zhiqiang and Li, Xiaotong},
+  journal={arXiv preprint arXiv:2608.13560},
+  year={2026}
+}
+```
 
 ## <img src="./assets/readme/icons/users.svg" width="26" alt="" align="absmiddle"> 致谢
 
