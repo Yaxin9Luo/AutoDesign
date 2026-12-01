@@ -197,5 +197,27 @@ class EventLogTests(unittest.TestCase):
             self.assertEqual(decode.call_count, 0)
             self.assertEqual(len(event_log.read_jsonl_events(path)), 51)
 
+
+class EditableHtmlOrderTests(unittest.TestCase):
+    def test_text_ids_follow_document_order(self) -> None:
+        html = (
+            "<html><body><main><section><div><span>Loose A</span></div>"
+            "<h2>Title</h2><p>Para</p><svg><text>skip</text></svg>"
+            "<ul><li>One</li><li>Two</li></ul></section></main></body></html>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "index.html"
+            path.write_text(html, encoding="utf-8")
+            result = ensure_editable_html_contract(path, "landing")
+            out = path.read_text(encoding="utf-8")
+        self.assertEqual(result.text_layer_count, 5)
+        order = [out.index(text) for text in ("Loose A", "Title", "Para", "One", "Two")]
+        ids = [out.rfind('data-layer-id="html_text_', 0, pos) for pos in order]
+        self.assertEqual(ids, sorted(ids))
+        for n, text in enumerate(("Loose A", "Title", "Para", "One", "Two"), start=1):
+            tag_start = out.rfind("<", 0, out.index(text))
+            self.assertIn(f'data-layer-id="html_text_{n:04d}"', out[tag_start:out.index(text)])
+
+
 if __name__ == "__main__":
     unittest.main()
