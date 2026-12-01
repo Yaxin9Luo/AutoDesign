@@ -249,11 +249,14 @@ from unittest.mock import patch
 from autodesign.agents.openresearch_gui_submitter import submit_openresearch_gui
 
 captured = {}
-def fake_run(*args, **kwargs):
-    captured.update(kwargs["env"])
-    return subprocess.CompletedProcess(args=args[0], returncode=0, stdout="", stderr="")
+class FakePopen:
+    returncode = 0
+    def __init__(self, *args, **kwargs):
+        captured.update(kwargs["env"])
+    def communicate(self, *args, **kwargs):
+        return "", ""
 
-with tempfile.TemporaryDirectory() as tmp, patch("autodesign.agents.openresearch_gui_submitter.subprocess.run", side_effect=fake_run):
+with tempfile.TemporaryDirectory() as tmp, patch("autodesign.agents.openresearch_gui_submitter.subprocess.Popen", FakePopen):
     submit_openresearch_gui(
         settings=SimpleNamespace(
             openresearch_submitter_mode="custom",

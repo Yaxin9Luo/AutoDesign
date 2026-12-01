@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +22,7 @@ from autodesign.agents.external_slides_author import (
     _stage_runtime_skills as slides_stage_runtime_skills,
 )
 from autodesign.agents.hyperframes_composer import validate_authored_video_html
+from autodesign.agents.openresearch_gui_submitter import submit_openresearch_gui
 from autodesign.llm_backend import TurnResponse
 from autodesign.schema import VideoDeliveryContract, VideoSceneContract
 
@@ -252,6 +256,69 @@ class BestAvailableReferenceStyleGateTests(unittest.TestCase):
             )
         self.assertTrue(acceptance["accepted"])
         self.assertEqual(acceptance["remaining_hard_issue_ids"], [])
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A zombie still answers signal 0; ps shows it as state Z.
+    state = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "state="], capture_output=True, text=True, check=False,
+    ).stdout.strip()
+    return bool(state) and not state.upper().startswith("Z")
+
+
+@unittest.skipUnless(os.name == "posix", "process groups are POSIX-only")
+class OpenResearchSubmitterTimeoutTests(unittest.TestCase):
+    def test_timeout_terminates_the_submitter_and_its_children(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pid_file = root / "grandchild.pid"
+            fake = root / "fake_submitter.py"
+            fake.write_text(
+                "import pathlib, subprocess, sys, time\n"
+                "sys.stdin.read()\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+                "time.sleep(60)\n",
+                encoding="utf-8",
+            )
+            settings = SimpleNamespace(
+                openresearch_submitter_mode="custom",
+                openresearch_submitter_cmd=f"{sys.executable} {fake}",
+                openresearch_submitter_timeout_s=1,
+            )
+            grandchild_pid = None
+            try:
+                started = time.monotonic()
+                result = submit_openresearch_gui(
+                    settings=settings,
+                    job_dir=root / "job",
+                    project_url="https://openresearch.example/orgs/o/projects",
+                    agent_prompt="Reproduce the paper.",
+                    project_id=None,
+                    org_id=None,
+                    paper_id=None,
+                    repo_full_name=None,
+                    source_run_id="run_fake",
+                    artifact_id="art_fake",
+                )
+                elapsed = time.monotonic() - started
+                grandchild_pid = int(pid_file.read_text(encoding="utf-8"))
+                self.assertEqual(result.status, "error")
+                self.assertIn("timed out", result.error or "")
+                self.assertLess(elapsed, 30)
+                deadline = time.monotonic() + 5
+                while _pid_alive(grandchild_pid) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(_pid_alive(grandchild_pid))
+            finally:
+                if grandchild_pid is not None and _pid_alive(grandchild_pid):
+                    os.kill(grandchild_pid, 9)
 
 
 if __name__ == "__main__":
