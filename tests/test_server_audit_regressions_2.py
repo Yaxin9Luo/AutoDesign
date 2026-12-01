@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+
+from fastapi import UploadFile
+from starlette.requests import Request
 
 from autodesign.config import Settings
 from autodesign.runner import (
@@ -16,7 +22,9 @@ from autodesign.runner import (
     _load_resume_state,
 )
 from autodesign.schema import RunResult
+from autodesign.llm_backend import make_backend
 from autodesign.util.io import sha256_file
+from scripts import web_server
 
 
 def _settings(out_dir: Path) -> Settings:
@@ -227,6 +235,110 @@ class PassedSupervisedRunResumeTests(unittest.TestCase):
             run_dir = Path(raw) / "failed"
             self._passed_supervised_run(run_dir, "fail")
             self.assertIsInstance(_load_resume_state(run_dir), dict)
+
+
+def _header_request(headers: dict[str, str]) -> Request:
+    return Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/api/generate",
+        "headers": [
+            (name.lower().encode("latin-1"), value.encode("latin-1"))
+            for name, value in headers.items()
+        ],
+        "query_string": b"",
+        "client": ("127.0.0.1", 0),
+    })
+
+
+class _StopAfterSettings(Exception):
+    pass
+
+
+class KimiAutoSwitchTests(unittest.IsolatedAsyncioTestCase):
+    """Finding: the paper-poster Kimi -> Opus auto-switch in /api/generate
+    rebuilt settings from the process environment and dropped every
+    request override (keys, base URLs, per-agent models)."""
+
+    _KIMI = "moonshotai/kimi-k2.6"
+    _REQUEST_HEADERS = {
+        "x-openrouter-key": "sk-or-v1-request-key",
+        "x-model-critic": "request/critic-model",
+        "x-custom-openai-base": "https://compat.example.test/v1",
+    }
+
+    async def test_auto_switch_keeps_request_overrides(self) -> None:
+        request = _header_request(self._REQUEST_HEADERS)
+        with patch.dict(os.environ, {
+            "DESIGNER_MODEL": self._KIMI,
+            "OPENROUTER_API_KEY": "sk-or-v1-process-env-key",
+        }):
+            request_settings = web_server._settings_for_request(request)
+        self.assertEqual(request_settings.designer_model, self._KIMI)
+        captured: dict[str, Any] = {}
+
+        def stop(settings: Any, *_args: Any, **_kwargs: Any) -> None:
+            captured["settings"] = settings
+            raise _StopAfterSettings
+
+        with tempfile.TemporaryDirectory() as raw:
+            with (
+                patch.dict(os.environ, {
+                    "DESIGNER_MODEL": self._KIMI,
+                    "OPENROUTER_API_KEY": "sk-or-v1-process-env-key",
+                }),
+                patch.object(web_server, "UPLOADS_DIR", Path(raw)),
+                patch.object(web_server, "_DEMO_MODE", False),
+                patch.object(web_server, "_settings_for_request", return_value=request_settings),
+                patch.object(web_server, "_require_artifact_runtime"),
+                patch.object(web_server, "_web_paper_poster_settings", side_effect=lambda value: value),
+                patch.object(
+                    web_server,
+                    "_paper_poster_author_cmd_resolution",
+                    return_value={"available": True, "message": "", "source": "test"},
+                ),
+                patch("autodesign.util.paper_source_sanity.assert_valid_paper_source_pdf"),
+                patch.object(web_server, "_append_event", side_effect=stop),
+            ):
+                with self.assertRaises(_StopAfterSettings):
+                    await web_server.generate(
+                        request,
+                        brief="Make a poster for this paper",
+                        artifact_type="poster",
+                        palette_id="plum_sage",
+                        baseline_artifact=None,
+                        conversation_history=None,
+                        prior_artifacts=None,
+                        attachment_refs=None,
+                        reference_poster_ref=None,
+                        conversation_id=None,
+                        template=None,
+                        canvas_preset_id=None,
+                        authoring_max_attempts=None,
+                        files=[UploadFile(filename="paper.pdf", file=io.BytesIO(b"%PDF-1.4"))],
+                        reference_poster=None,
+                    )
+
+        switched = captured["settings"]
+        self.assertEqual(switched.designer_model, web_server._OPUS_FALLBACK)
+        self.assertEqual(switched.anthropic_api_key, "sk-or-v1-request-key")
+        self.assertEqual(switched.critic_model, "request/critic-model")
+        self.assertEqual(switched.openai_compat_base_url, "https://compat.example.test/v1")
+
+    def test_switched_settings_route_like_a_fresh_resolution(self) -> None:
+        """`replace(designer_model=...)` must equal resolving the request again
+        with the switched model, so provider routing cannot drift."""
+        request = _header_request(self._REQUEST_HEADERS)
+        with patch.dict(os.environ, {"DESIGNER_MODEL": self._KIMI}):
+            kimi_settings = web_server._settings_for_request(request)
+        with patch.dict(os.environ, {"DESIGNER_MODEL": web_server._OPUS_FALLBACK}):
+            fresh = web_server._settings_for_request(request)
+        switched = replace(kimi_settings, designer_model=web_server._OPUS_FALLBACK)
+        self.assertEqual(switched, fresh)
+        switched_backend = make_backend(switched, switched.designer_model, role="designer")
+        fresh_backend = make_backend(fresh, fresh.designer_model, role="designer")
+        self.assertIs(type(switched_backend), type(fresh_backend))
+        self.assertEqual(type(switched_backend).__name__, "AnthropicBackend")
 
 
 if __name__ == "__main__":

@@ -7317,10 +7317,8 @@ async def generate(
     # Kimi on purpose are respected.
     has_pdf_attachment = any(p.suffix.lower() == ".pdf" for p in attach_paths)
     effective_template = requested_template
-    web_paper_poster_profile_applied = False
     if a_type == "poster" and has_pdf_attachment:
         req_settings = _web_paper_poster_settings(req_settings)
-        web_paper_poster_profile_applied = True
         author_cmd = _paper_poster_author_cmd_resolution(req_settings)
         if not author_cmd["available"]:
             raise HTTPException(
@@ -7351,31 +7349,11 @@ async def generate(
             from_model=req_settings.designer_model,
             to_model=_OPUS_FALLBACK,
             reason="paper_poster_kimi_stall")
-        # Re-resolve settings under the lock with DESIGNER_MODEL pinned.
-        # MUST save+restore inside the lock — `_settings_for_request`
-        # already returned and restored its own overrides; if we
-        # mutated env here without restoring, the override would leak
-        # across subsequent requests.
-        with _SETTINGS_LOCK:
-            saved = os.environ.get("DESIGNER_MODEL")
-            try:
-                os.environ["DESIGNER_MODEL"] = _OPUS_FALLBACK
-                req_settings = load_settings()
-                if web_paper_poster_profile_applied:
-                    req_settings = _web_paper_poster_settings(req_settings)
-                req_settings = _settings_with_authoring_max_attempts(
-                    req_settings,
-                    a_type,
-                    resolved_authoring_max_attempts,
-                )
-            except RuntimeError:
-                log("designer.auto_switch.failed",
-                    reason="load_settings raised — keeping Kimi designer")
-            finally:
-                if saved is None:
-                    os.environ.pop("DESIGNER_MODEL", None)
-                else:
-                    os.environ["DESIGNER_MODEL"] = saved
+        # Swap only the designer model. Provider routing is derived from the
+        # model id at call time, so the request's own keys, base URLs and
+        # per-agent overrides must be kept rather than re-read from the
+        # process environment.
+        req_settings = replace(req_settings, designer_model=_OPUS_FALLBACK)
 
     # Build the layered prologue: type → conversation context → user brief.
     # Type prologue tells planner WHAT to make; conversation prologue tells
