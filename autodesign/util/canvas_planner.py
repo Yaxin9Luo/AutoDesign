@@ -57,11 +57,19 @@ class CanvasIntentError(ValueError):
         self.code = code
 
 
-def parse_canvas_intent(brief: str) -> dict[str, Any] | None:
-    """Parse compatible canvas directives from the current user request only."""
+def parse_canvas_intent(
+    brief: str,
+    *,
+    artifact_type: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse compatible canvas directives from the current user request only.
+
+    ``artifact_type`` is the caller's known artifact type; when given it is
+    used instead of inferring the type from the request text.
+    """
     text = _current_request_text((brief or "").lower())
     pixels = _explicit_canvas_pixel_values(text)
-    templates = _explicit_template_ids(text)
+    templates = _explicit_template_ids(text, artifact_type=artifact_type)
     ratios = _explicit_ratio_values(text)
     orientations = _explicit_orientations(text)
 
@@ -617,7 +625,11 @@ def _explicit_canvas_pixel_values(text: str) -> list[tuple[int, int]]:
     return values
 
 
-def _explicit_template_ids(text: str) -> list[str]:
+def _explicit_template_ids(
+    text: str,
+    *,
+    artifact_type: str | None = None,
+) -> list[str]:
     values: list[str] = []
     explicit_pattern = re.compile(
         r"(?:template|preset|模板|预设)\s*[:：=]\s*([a-z0-9][a-z0-9_.-]*)",
@@ -641,7 +653,7 @@ def _explicit_template_ids(text: str) -> list[str]:
         or (
             not values
             and _CVPR_POSTER_RE.search(text)
-            and _infer_artifact_type(text) == "poster"
+            and (artifact_type or _infer_artifact_type(text)) == "poster"
             and "portrait" not in _explicit_orientations(text)
         )
     ):

@@ -4339,7 +4339,7 @@ def _validated_web_canvas_selection(
 
 def _validated_canvas_prompt(brief: str, artifact_type: str) -> None:
     try:
-        intent = parse_canvas_intent(brief)
+        intent = parse_canvas_intent(brief, artifact_type=artifact_type)
         if (
             artifact_type != "poster"
             and intent is not None

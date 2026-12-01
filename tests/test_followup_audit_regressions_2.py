@@ -104,5 +104,28 @@ class SecretNamePatternTests(unittest.TestCase):
                 self.assertFalse(run_worker._environment_value_is_sensitive(name, "x"))
 
 
+class CanvasIntentKnownArtifactTypeTests(unittest.TestCase):
+    BRIEF = "Summarise our CVPR poster for a 10 minute talk"
+
+    def test_known_artifact_type_replaces_text_inference(self) -> None:
+        from autodesign.util.canvas_planner import parse_canvas_intent
+
+        self.assertIsNone(parse_canvas_intent(self.BRIEF, artifact_type="deck"))
+        self.assertEqual(
+            parse_canvas_intent(self.BRIEF, artifact_type="poster")["template_id"],
+            "cvpr-landscape",
+        )
+        # Without a known type the text inference still applies.
+        self.assertEqual(parse_canvas_intent(self.BRIEF)["template_id"], "cvpr-landscape")
+
+    def test_web_deck_brief_naming_cvpr_poster_is_not_rejected(self) -> None:
+        from scripts import web_server
+
+        web_server._validated_canvas_prompt(self.BRIEF, "deck")
+        with self.assertRaises(web_server.HTTPException) as raised:
+            web_server._validated_canvas_prompt("Use template: cvpr-landscape", "deck")
+        self.assertEqual(raised.exception.status_code, 422)
+
+
 if __name__ == "__main__":
     unittest.main()
