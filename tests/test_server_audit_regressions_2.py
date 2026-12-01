@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -14,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 from fastapi import UploadFile
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from autodesign.config import Settings
@@ -24,6 +26,7 @@ from autodesign.runner import (
 )
 from autodesign.schema import RunResult
 from autodesign.llm_backend import make_backend
+from autodesign.run_control import RunControlStore
 from autodesign.util.io import sha256_file
 from scripts import web_server
 
@@ -381,6 +384,73 @@ class HealthEnvironmentProfileCacheTests(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": os.environ.get("PATH", "") + os.pathsep + "/x"}):
             self._health()
         self.assertEqual(self.builds, 3)
+
+
+class ApplyEditsOffEventLoopTests(unittest.TestCase):
+    """Finding: /api/edits/apply parsed and patched the HTML inline on the
+    event loop (28 s for 620 text nodes), stalling every other request."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.out_dir = Path(self._tmp.name) / "out"
+        self.runs_dir = self.out_dir / "runs"
+        self.runs_dir.mkdir(parents=True)
+        settings = replace(_settings(self.out_dir), anthropic_api_key="test-key")
+        for current in (
+            patch.object(web_server, "RUNS_DIR", self.runs_dir),
+            patch.object(web_server, "_BOOT_OUT_DIR", self.out_dir),
+            patch.object(web_server, "SETTINGS", settings),
+            patch.object(web_server, "_RUN_ACCESS_CONTROL", False),
+        ):
+            current.start()
+            self.addCleanup(current.stop)
+        web_server._reset_web_run_runtime_for_tests()
+        self.addCleanup(web_server._reset_web_run_runtime_for_tests)
+        client_context = TestClient(web_server.app)
+        self.client = client_context.__enter__()
+        self.addCleanup(client_context.__exit__, None, None, None)
+
+    def test_html_patch_runs_off_the_event_loop(self) -> None:
+        source_run_id = "apply-edits-loop-source"
+        store = RunControlStore(self.runs_dir)
+        source = store.reserve(source_run_id, "landing")
+        source = store.transition(source_run_id, source, "queued")
+        source = store.transition(source_run_id, source, "running")
+        source = store.transition(source_run_id, source, "completing")
+        store.transition(source_run_id, source, "completed", publishable=True)
+        source_html = self.runs_dir / source_run_id / "final" / "index.html"
+        source_html.parent.mkdir(parents=True)
+        source_html.write_text(
+            """<!doctype html><main data-autodesign-artifact-root="landing">
+            <div class="layer" data-layer-id="title" data-kind="text">Title</div>
+            </main>""",
+            encoding="utf-8",
+        )
+        observed: dict[str, bool] = {}
+
+        def patch_probe(*_args: Any, **_kwargs: Any) -> None:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                observed["on_event_loop"] = False
+            else:
+                observed["on_event_loop"] = True
+            raise ValueError("stop after the patch step")
+
+        with patch.object(web_server, "_patch_html_for_apply_edits", side_effect=patch_probe):
+            response = self.client.post(
+                "/api/edits/apply",
+                data={
+                    "run_id": source_run_id,
+                    "artifact_type": "landing",
+                    "edits_json": "{}",
+                },
+            )
+
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("failed to patch HTML", response.text)
+        self.assertEqual(observed, {"on_event_loop": False})
 
 
 if __name__ == "__main__":

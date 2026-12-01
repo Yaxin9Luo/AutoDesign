@@ -12819,6 +12819,60 @@ async def run_artifact(run_id: str, request: Request) -> GenerateResponse:
 
 # ---------- /api/edits/apply ----------
 
+
+def _stage_apply_edits_input(
+    *,
+    src_path: Path,
+    staged_html: Path,
+    input_path: Path,
+    edits: dict[str, Any],
+    source_run_id: str,
+    artifact_type: str,
+    required_color_system: dict[str, Any] | None,
+    source_candidate_lineage: Any,
+) -> tuple[list[Any], list[Any]]:
+    """Patch the source HTML into the child run and write the worker input.
+
+    Returns the layers before and after the patch.
+    """
+    input_path.parent.mkdir(parents=True, exist_ok=True)
+    before_layers = parse_html_layers(src_path)
+    try:
+        _patch_html_for_apply_edits(
+            src_path,
+            staged_html,
+            edits,
+            source_run_id=source_run_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            400,
+            detail=f"failed to patch HTML: {exc}",
+        ) from exc
+    if artifact_type == "poster" and required_color_system:
+        _validate_required_poster_palette_html(
+            staged_html,
+            required_color_system,
+        )
+    after_layers = parse_html_layers(staged_html)
+    candidate_lineage_input = (
+        source_candidate_lineage
+        if isinstance(source_candidate_lineage, dict)
+        and source_candidate_lineage.get("status") in {"draft", "published"}
+        else {}
+    )
+    durable_replace_json(input_path, {
+        "version": 1,
+        "artifact_type": artifact_type,
+        "source_relative_path": _run_relative_path(src_path),
+        "edited_html_relative_path": _run_relative_path(staged_html),
+        "edits": edits,
+        "required_color_system": required_color_system or {},
+        "candidate_lineage": candidate_lineage_input,
+    })
+    return before_layers, after_layers
+
+
 # This is the no-LLM round-trip: the user tweaks a few text-layer fields in
 # the right-rail Sidebar, hits Apply, and we re-run the existing
 # `apply_edits` pipeline against a copy of the poster/landing HTML with
@@ -12978,41 +13032,19 @@ async def edits_apply(
             _require_derived_ancestors_not_cancelled(run_id)
             _require_derived_source_ready(run_id, "artifact_edit")
             _web_run_runtime().control_store.assert_writable(new_run_id_str)
-            input_path.parent.mkdir(parents=True, exist_ok=True)
-            before_layers = parse_html_layers(src_path)
-            try:
-                _patch_html_for_apply_edits(
-                    src_path,
-                    staged_html,
-                    edits,
-                    source_run_id=run_id,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise HTTPException(
-                    400,
-                    detail=f"failed to patch HTML: {exc}",
-                ) from exc
-            if a_type == "poster" and required_color_system:
-                _validate_required_poster_palette_html(
-                    staged_html,
-                    required_color_system,
-                )
-            after_layers = parse_html_layers(staged_html)
-            candidate_lineage_input = (
-                source_candidate_lineage
-                if isinstance(source_candidate_lineage, dict)
-                and source_candidate_lineage.get("status") in {"draft", "published"}
-                else {}
+            # Parsing and patching large HTML is CPU-bound (seconds on big
+            # posters); keep it off the event loop.
+            before_layers, after_layers = await asyncio.to_thread(
+                _stage_apply_edits_input,
+                src_path=src_path,
+                staged_html=staged_html,
+                input_path=input_path,
+                edits=edits,
+                source_run_id=run_id,
+                artifact_type=a_type,
+                required_color_system=required_color_system,
+                source_candidate_lineage=source_candidate_lineage,
             )
-            durable_replace_json(input_path, {
-                "version": 1,
-                "artifact_type": a_type,
-                "source_relative_path": _run_relative_path(src_path),
-                "edited_html_relative_path": _run_relative_path(staged_html),
-                "edits": edits,
-                "required_color_system": required_color_system or {},
-                "candidate_lineage": candidate_lineage_input,
-            })
             _require_derived_ancestors_not_cancelled(run_id)
             _web_run_runtime().control_store.assert_writable(new_run_id_str)
             await _start_reserved_derived_job(
