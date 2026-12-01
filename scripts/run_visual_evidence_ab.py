@@ -11,7 +11,7 @@ Run:
     uv run python scripts/run_visual_evidence_ab.py
 """
 from __future__ import annotations
-import json, sys, tempfile
+import argparse, json, sys, tempfile
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -19,7 +19,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from autodesign.evaluator.quality_rubric import compute_deterministic_report  # noqa: E402
-from autodesign.evaluator.tools import tool_vlm_judge  # noqa: E402
+from autodesign.evaluator.tools import DEFAULT_BENCHMARK_JUDGE_MODEL, tool_vlm_judge  # noqa: E402
 
 PICKS = [
     ("radiotherapy", "2005-radiotherapy-plus-concomitant", "CV false-empty (has curve+table)"),
@@ -33,10 +33,14 @@ PICKS = [
 
 def judge(prev: Path, grounding):
     out = tool_vlm_judge(dimension="visual_evidence_use", image=prev, paper_brief={}, grounding=grounding)
+    if str(out.get("status") or "ok") != "ok":
+        # A failed judgment has no score: it must not enter the delta statistics.
+        return None, f"judge failed ({out.get('status')}): {out.get('error') or ''}"[:400]
     return out.get("score_0_10"), str(out.get("rationale") or "")[:400]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args(argv)
     results = []
     for tag, frag, note in PICKS:
         cand = [p for p in (_REPO / "DesignAnything_Poster").rglob("preview.png") if frag in str(p)]
@@ -58,7 +62,9 @@ def main() -> int:
               f"with={with_s}  without={without_s}  delta={delta}  ({note})", flush=True)
     Path("/tmp/ve_ab.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
     deltas = [r["delta"] for r in results if r["delta"] is not None]
-    print(f"\n=== mean |delta| = {round(sum(abs(d) for d in deltas)/len(deltas),2) if deltas else 'n/a'} ; "
+    print(f"\n=== judge model {DEFAULT_BENCHMARK_JUDGE_MODEL}; pairs scored {len(deltas)}/{len(results)} "
+          f"(incomplete {len(results) - len(deltas)}) ===", flush=True)
+    print(f"=== mean |delta| = {round(sum(abs(d) for d in deltas)/len(deltas),2) if deltas else 'n/a'} ; "
           f"radiotherapy (false-empty) delta = {next((r['delta'] for r in results if r['tag']=='radiotherapy'), 'n/a')} ===", flush=True)
     print("saved /tmp/ve_ab.json", flush=True)
     return 0
