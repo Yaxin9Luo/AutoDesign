@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import subprocess
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,6 +82,49 @@ class DogfoodBestPosterRollbackTests(unittest.TestCase):
             # The next spec revision must commit against the rewound state.
             _commit(ctx, _poster_spec("Repair after rollback"))
             self.assertEqual(ctx.state["spec_revision_count"], persisted["revision"] + 1)
+
+
+@unittest.skipUnless(os.name == "posix", "process groups are POSIX-only")
+class VideoProcessTimeoutTests(unittest.TestCase):
+    def test_timeout_kills_grandchildren_holding_the_output_pipes(self) -> None:
+        export_video = importlib.import_module("autodesign.tools.export_video")
+        # The shell's background child inherits stdout/stderr; killing only the
+        # shell leaves communicate() waiting for that grandchild to exit.
+        command = ["/bin/sh", "-c", "sleep 8 & wait"]
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            export_video._run_video_process(command, role="test", timeout=0.5)
+        self.assertLess(time.monotonic() - started, 5.0)
+
+
+class VideoProbeTests(unittest.TestCase):
+    def test_probe_counts_packets_instead_of_decoding_every_frame(self) -> None:
+        export_video = importlib.import_module("autodesign.tools.export_video")
+        raw_probe = {
+            "streams": [
+                {
+                    "codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p",
+                    "width": 1920, "height": 1080,
+                    "avg_frame_rate": "30/1", "r_frame_rate": "30/1",
+                    "duration": "600.0", "nb_read_packets": "18000",
+                },
+                {"codec_type": "audio", "codec_name": "aac", "duration": "600.0"},
+            ],
+            "format": {"duration": "600.0"},
+        }
+        commands: list[list[str]] = []
+
+        def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0, json.dumps(raw_probe), "")
+
+        with mock.patch.object(export_video, "_run_video_process", side_effect=fake_run):
+            probe, error = export_video._probe_video(Path("video.mp4"))
+
+        self.assertIsNone(error)
+        self.assertEqual(probe.video_frame_count, 18000)
+        self.assertIn("-count_packets", commands[0])
+        self.assertNotIn("-count_frames", commands[0])
 
 
 if __name__ == "__main__":
