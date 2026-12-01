@@ -71,6 +71,12 @@ mkdir -p "${BUNDLE_DIR}"
 } | while IFS= read -r -d '' release_path; do
   # A tracked file that was deleted but not staged is still in the index.
   [ -e "${release_path}" ] || [ -L "${release_path}" ] || continue
+  # README media is for the repository page; the installed app never reads it.
+  # Keep the notice that THIRD_PARTY_NOTICES.md points to.
+  case "${release_path}" in
+    assets/readme/demo/artifacts/NOTICE.md) ;;
+    assets/readme/*) continue ;;
+  esac
   release_name="${release_path##*/}"
   case "${release_name}" in
     .env.example) ;;

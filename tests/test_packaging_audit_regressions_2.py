@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -79,6 +80,50 @@ class LauncherRelativePathTest(unittest.TestCase):
             args[args.index("-m") + 1 : args.index("-m") + 5],
             ["autodesign", "run", "brief", "--from-file"],
         )
+
+
+class ReleaseBundleContentsTest(unittest.TestCase):
+    @unittest.skipUnless(
+        (ROOT / "web" / "dist" / "index.html").is_file(),
+        "packaging needs a built web/dist",
+    )
+    def test_release_bundle_omits_readme_media(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["AUTODESIGN_RELEASE_DIR"] = str(Path(tmp) / "release")
+            env["GIT_INDEX_FILE"] = str(Path(tmp) / "git-index")
+            indexed = subprocess.run(
+                ["git", "read-tree", "HEAD"],
+                cwd=ROOT,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(indexed.returncode, 0, indexed.stderr)
+            completed = subprocess.run(
+                [str(ROOT / "scripts" / "package_local_release.sh")],
+                cwd=ROOT,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            archive = Path(tmp) / "release" / "designanything-local.tar.gz"
+            with tarfile.open(archive, "r:gz") as bundle:
+                files = {m.name for m in bundle.getmembers() if m.isfile()}
+
+        readme_files = sorted(
+            name for name in files if name.startswith("AutoDesign/assets/readme/")
+        )
+        self.assertEqual(
+            readme_files, ["AutoDesign/assets/readme/demo/artifacts/NOTICE.md"]
+        )
+        # pyproject.toml names README.md, so `uv sync` needs it in the bundle.
+        self.assertIn("AutoDesign/README.md", files)
+        self.assertIn("AutoDesign/assets/vendor/katex/katex.min.js", files)
 
 
 if __name__ == "__main__":
