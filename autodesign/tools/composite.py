@@ -565,6 +565,7 @@ def _effective_text_extent(
     *,
     role: str | None = None,
     ctx: ToolContext | None = None,
+    measure_cache: dict[tuple[Any, ...], int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """Return (x, y, w, h_effective) — the glyph-inclusive vertical footprint
     of a `kind: "text"` layer, or None if bbox/font_size missing.
@@ -619,21 +620,59 @@ def _effective_text_extent(
     descender_h = int(fs * _TEXT_DESCENDER_MULTIPLIER) if fs > 0 else 0
     measured_h = 0
     if ctx is not None and isinstance(layer, dict) and fs > 0 and bw > 0:
-        try:
-            measured_h = measure_text_height(
-                layer.get("text") or "",
-                layer.get("font_family"),
-                fs,
-                bw,
-                ctx,
-                line_height=layer.get("line_height"),
-                letter_spacing=layer.get("letter_spacing"),
-                text_transform=layer.get("text_transform"),
-                font_weight=layer.get("font_weight"),
-            )
-        except Exception:
-            measured_h = 0
+        measured_h = _measure_text_layer_height(layer, fs, bw, ctx, measure_cache)
     return bx, by, bw, max(bh, descender_h, measured_h)
+
+
+def _measure_text_layer_height(
+    layer: dict[str, Any],
+    font_size: int,
+    width: int,
+    ctx: ToolContext,
+    cache: dict[tuple[Any, ...], int] | None = None,
+) -> int:
+    """Wrapped text height for a poster text layer; 0 when it cannot be measured.
+
+    The height depends only on the text, font knobs and width (not on x/y),
+    so callers that re-measure the same layers while moving them pass a
+    shared ``cache``.
+    """
+    key: tuple[Any, ...] | None = None
+    if cache is not None:
+        key = (
+            layer.get("text") or "",
+            layer.get("font_family"),
+            font_size,
+            width,
+            layer.get("line_height"),
+            layer.get("letter_spacing"),
+            layer.get("text_transform"),
+            layer.get("font_weight"),
+        )
+        try:
+            cached = cache.get(key)
+        except TypeError:  # unhashable style value: measure without caching
+            key = None
+            cached = None
+        if cached is not None:
+            return cached
+    try:
+        measured_h = measure_text_height(
+            layer.get("text") or "",
+            layer.get("font_family"),
+            font_size,
+            width,
+            ctx,
+            line_height=layer.get("line_height"),
+            letter_spacing=layer.get("letter_spacing"),
+            text_transform=layer.get("text_transform"),
+            font_weight=layer.get("font_weight"),
+        )
+    except Exception:
+        measured_h = 0
+    if cache is not None and key is not None:
+        cache[key] = measured_h
+    return measured_h
 
 
 def _rects_overlap(a: tuple[int, int, int, int],
@@ -885,6 +924,7 @@ def _repair_poster_text_layout(
 
     repairs: list[dict[str, Any]] = []
     changed: set[str] = set()
+    measure_cache: dict[tuple[Any, ...], int] = {}
 
     for L in text_layers:
         bbox = L.get("bbox") or {}
@@ -893,20 +933,7 @@ def _repair_poster_text_layout(
         bw = _safe_int(bbox.get("w"), 0)
         if fs <= 0 or bw <= 0:
             continue
-        try:
-            measured_h = measure_text_height(
-                L.get("text") or "",
-                L.get("font_family"),
-                fs,
-                bw,
-                ctx,
-                line_height=L.get("line_height"),
-                letter_spacing=L.get("letter_spacing"),
-                text_transform=L.get("text_transform"),
-                font_weight=L.get("font_weight"),
-            )
-        except Exception:
-            measured_h = 0
+        measured_h = _measure_text_layer_height(L, fs, bw, ctx, measure_cache)
         min_h = max(
             _safe_int(bbox.get("h"), 0),
             int(math.ceil(fs * _TEXT_DESCENDER_MULTIPLIER)),
@@ -938,9 +965,9 @@ def _repair_poster_text_layout(
             bbox = L.get("bbox") or {}
             old = dict(bbox)
             target_y = _safe_int(bbox.get("y"), 0)
+            cur_ext = _effective_text_extent(L, ctx=ctx, measure_cache=measure_cache)
             for prev in placed:
-                prev_ext = _effective_text_extent(prev, ctx=ctx)
-                cur_ext = _effective_text_extent(L, ctx=ctx)
+                prev_ext = _effective_text_extent(prev, ctx=ctx, measure_cache=measure_cache)
                 if prev_ext is None or cur_ext is None:
                     continue
                 x_ov = _horizontal_overlap(prev_ext, cur_ext)

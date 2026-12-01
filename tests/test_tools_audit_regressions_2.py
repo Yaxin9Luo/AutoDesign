@@ -284,5 +284,33 @@ class FeedbackOverlapRepairTests(unittest.TestCase):
             self.assertEqual(ctx.state["composition"], {"identity": "current"})
 
 
+class PosterTextRepairMeasureTests(unittest.TestCase):
+    def test_overlap_repair_measures_each_text_layer_once(self) -> None:
+        layers = [
+            {
+                "layer_id": f"t{i:02d}", "kind": "text", "text": f"Paragraph {i} " * 20,
+                "font_family": "Inter", "font_size_px": 28, "z_index": i,
+                "bbox": {"x": 100 + (i % 3) * 40, "y": 100 + i * 20, "w": 900, "h": 60},
+            }
+            for i in range(12)
+        ]
+        calls: list[str] = []
+
+        def fake_measure(text: str, *_args: object, **_kwargs: object) -> int:
+            calls.append(text)
+            return 120
+
+        ctx = SimpleNamespace()
+        with mock.patch.object(composite, "measure_text_height", side_effect=fake_measure), \
+                mock.patch.object(composite, "_rerender_poster_text_layer"):
+            repairs = composite._repair_poster_text_layout(layers, 3000, 40000, ctx)
+
+        self.assertTrue(repairs)
+        self.assertEqual(len(calls), len(layers))
+        ordered = sorted(layers, key=lambda layer: layer["bbox"]["y"])
+        for upper, lower in zip(ordered, ordered[1:]):
+            self.assertGreaterEqual(lower["bbox"]["y"], upper["bbox"]["y"] + 120)
+
+
 if __name__ == "__main__":
     unittest.main()
