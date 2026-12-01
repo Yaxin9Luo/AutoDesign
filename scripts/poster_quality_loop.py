@@ -172,7 +172,10 @@ def main(argv: list[str] | None = None) -> int:
         rollup = build_issue_rollup(metrics, ingest_curation=ingest_curation)
         diagnosis = build_owner_diagnosis(rollup)
         previous_rollup = (
-            build_issue_rollup(previous_metrics)
+            build_issue_rollup(
+                previous_metrics,
+                ingest_curation=_previous_ingest_curation(previous_metrics, iter_dir=iter_dir),
+            )
             if isinstance(previous_metrics, dict) and previous_metrics else None
         )
         before_after = build_before_after(
@@ -2459,6 +2462,19 @@ def _read_progress(path: Path) -> dict[str, Any]:
         payload["iterations"] = list(payload.get("iterations") or [])
         return payload
     return {"version": 1, "iterations": []}
+
+
+def _previous_ingest_curation(previous_metrics: dict[str, Any], *, iter_dir: Path) -> dict[str, Any]:
+    """Ingest curation for the "before" rollup, so it counts the same issue sources
+    as the "after" rollup: the report saved with those metrics, else rebuilt."""
+    saved_path = str(previous_metrics.get("ingest_curation_report_path") or "").strip()
+    if saved_path:
+        saved = _read_json(Path(saved_path).expanduser())
+        if isinstance(saved, dict):
+            return saved
+    rebuilt = build_ingest_curation_report(previous_metrics, iter_dir=iter_dir)
+    rebuilt["path"] = ""
+    return rebuilt
 
 
 def _previous_progress_metrics(progress: dict[str, Any]) -> dict[str, Any] | None:
