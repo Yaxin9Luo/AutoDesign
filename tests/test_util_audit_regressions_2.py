@@ -149,6 +149,42 @@ class RunTelemetryTests(unittest.TestCase):
         self.assertEqual(summary["model_usage"]["m"]["input_tokens"], 100)
 
 
+class QualityAssetsTests(unittest.TestCase):
+    def test_newlines_separate_information_segments(self) -> None:
+        segments = quality_assets._information_segments(
+            "Encoder maps frames to tokens\nDecoder predicts the next frame",
+        )
+        self.assertEqual(len(segments), 2)
+
+    def test_percent_metric_counts_as_evidence(self) -> None:
+        layers = [{"kind": "text", "text": "Our model gains 12% on the hard split"}]
+        with mock.patch.object(quality_assets, "_paper_visible_texts", return_value=[layers[0]["text"]]):
+            self.assertEqual(quality_assets._evidence_bullet_count(layers), 1)
+
+    def test_token_block_in_a_body_class_is_still_linted(self) -> None:
+        html = "<style>.card-body{--gap:4px;color:#4f46e5}</style><div class='card-body'>x</div>"
+        ids = [finding["id"] for finding in quality_assets.lint_html_quality(html)]
+        self.assertIn("ai-default-indigo", ids)
+
+    def test_global_token_blocks_are_still_exempt(self) -> None:
+        for css in (":root{--accent:#4f46e5}", "html, body{--accent:#4f46e5}",
+                    '[data-theme="dark"]{--accent:#4f46e5}'):
+            with self.subTest(css=css):
+                ids = [f["id"] for f in quality_assets.lint_html_quality(f"<style>{css}</style><p>x</p>")]
+                self.assertNotIn("ai-default-indigo", ids)
+
+    def test_lint_is_linear_on_long_markup(self) -> None:
+        body = "".join(
+            f'<div class="paper-poster card"><p>Paragraph {i} about results and methods.</p></div>'
+            for i in range(800)
+        )
+        html = "<html><head><style>.paper-poster{--poster-bg:#FFFFFF}</style></head><body>" + body + "</body></html>"
+        start = time.perf_counter()
+        quality_assets.lint_html_quality(html)
+        # Took about 28 s with the quadratic selector regexes; about 0.02 s now.
+        self.assertLess(time.perf_counter() - start, 5.0)
+
+
 class EventLogTests(unittest.TestCase):
     GOLDEN = (
         '{"event": "a", "ts": "t", "path": "/x", "event_id": "e1", "seq": 1}\n'
