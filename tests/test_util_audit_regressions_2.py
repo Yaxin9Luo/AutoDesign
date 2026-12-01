@@ -124,5 +124,29 @@ class ExportSanitizerTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(_is_placeholder_text(text))
 
+
+class RunTelemetryTests(unittest.TestCase):
+    def test_supervised_run_token_totals_come_from_pipeline_finished(self) -> None:
+        events = [
+            {"event": "run.start", "ts_epoch_ms": 1000},
+            {
+                "event": "pipeline.finished", "ts_epoch_ms": 2000, "wall_s": 1.0,
+                "terminal_status": "pass", "designer_model": "m",
+                "total_input_tokens": 100, "total_output_tokens": 20,
+                "total_cache_read_tokens": 5, "total_cache_create_tokens": 3,
+            },
+            # The supervisor's terminal event carries no totals.
+            {"event": "run.done", "ts_epoch_ms": 3000},
+        ]
+
+        summary = build_run_telemetry_summary(events)
+
+        self.assertEqual(summary["run_token_totals"], {
+            "input_tokens": 100, "output_tokens": 20,
+            "cache_read_tokens": 5, "cache_create_tokens": 3,
+        })
+        self.assertEqual(summary["terminal_status"], "pass")
+        self.assertEqual(summary["model_usage"]["m"]["input_tokens"], 100)
+
 if __name__ == "__main__":
     unittest.main()

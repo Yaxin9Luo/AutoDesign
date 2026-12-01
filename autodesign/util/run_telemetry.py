@@ -64,7 +64,7 @@ def build_run_telemetry_summary(events: list[dict[str, Any]]) -> dict[str, Any]:
         end = _safe_int(stats.get("last_ts_epoch_ms"))
         stats["observed_wall_s"] = round(max(0, end - start) / 1000.0, 3)
 
-    run_done = _last_event(events, "run.done") or {}
+    run_done = _final_pipeline_event(events)
     run_token_totals = {
         "input_tokens": _safe_int(run_done.get("total_input_tokens")),
         "output_tokens": _safe_int(run_done.get("total_output_tokens")),
@@ -104,11 +104,19 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
     return events
 
 
-def _last_event(events: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
-    for event in reversed(events):
-        if event.get("event") == name:
+def _final_pipeline_event(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the runner's final summary event.
+
+    Unsupervised runs log it as ``run.done``; supervised (web) runs log it as
+    ``pipeline.finished`` and the supervisor later appends a bare ``run.done``
+    without token totals, so prefer the last event that carries the totals.
+    """
+    names = {"run.done", "pipeline.finished"}
+    finals = [event for event in events if event.get("event") in names]
+    for event in reversed(finals):
+        if "total_input_tokens" in event:
             return event
-    return None
+    return finals[-1] if finals else {}
 
 
 def _model_usage(
