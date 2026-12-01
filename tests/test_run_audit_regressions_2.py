@@ -19,7 +19,7 @@ from autodesign.attempt_selection import (
     request_attempt_selection,
     transition_selection,
 )
-from autodesign.run_control import RunCancelled
+from autodesign.run_control import RunCancelled, RunControlError, RunControlStore
 from autodesign.tools._contract import ToolContext
 from autodesign.tools.finalize import finalize
 from tests.test_video_runner_finalize import _context, _install_passed_delivery
@@ -160,6 +160,26 @@ class InterruptedPromotionTests(unittest.TestCase):
 
             self.assertEqual(outcome, "in_progress")
             self.assertEqual(calls, [])
+
+
+class RunControlUnknownRunTests(unittest.TestCase):
+    def test_operations_on_unknown_run_do_not_create_its_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            runs_dir = Path(raw)
+            store = RunControlStore(runs_dir)
+
+            for operation in (
+                lambda: store.read("unknown-run"),
+                lambda: store.request_cancel("unknown-run"),
+                lambda: store.assert_writable("unknown-run"),
+                lambda: store.transition("unknown-run", ("queued", 0), "running"),
+            ):
+                with self.assertRaisesRegex(RunControlError, "does not exist"):
+                    operation()
+
+            self.assertEqual(list(runs_dir.iterdir()), [])
+            reserved = store.reserve("unknown-run", "poster")
+            self.assertEqual(store.read("unknown-run"), reserved)
 
 
 if __name__ == "__main__":

@@ -369,7 +369,7 @@ class RunControlStore:
         if initial_state not in {"reserved", "queued"}:
             raise ValueError("initial_state must be 'reserved' or 'queued'")
         control_path = self._control_path(run_id)
-        with self._record_lock(control_path):
+        with self._record_lock(control_path, create=True):
             if control_path.exists():
                 raise InvalidRunTransition(f"run {run_id!r} is already reserved")
             now = time.time()
@@ -681,14 +681,28 @@ class RunControlStore:
         return self._run_dir(run_id) / "run_control.json"
 
     @contextmanager
-    def _record_lock(self, control_path: Path) -> Iterator[None]:
-        control_path.parent.mkdir(parents=True, exist_ok=True)
+    def _record_lock(
+        self,
+        control_path: Path,
+        *,
+        create: bool = False,
+    ) -> Iterator[None]:
+        # Only reserve() may create a run directory; every other operation
+        # needs an existing record, so a missing directory means no record.
+        if create:
+            control_path.parent.mkdir(parents=True, exist_ok=True)
         key = str(control_path.resolve())
         with _LOCKS_GUARD:
             local_lock = _LOCKS.setdefault(key, threading.RLock())
         lock_path = control_path.with_name(".run_control.lock")
         with local_lock:
-            with lock_path.open("a+b") as handle:
+            try:
+                handle = lock_path.open("a+b")
+            except FileNotFoundError as exc:
+                raise RunControlError(
+                    f"run control does not exist: {control_path.parent.name!r}",
+                ) from exc
+            with handle:
                 _lock_record_file(handle)
                 try:
                     yield
