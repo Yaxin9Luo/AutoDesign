@@ -362,6 +362,31 @@ def apply_design_ops(args: dict[str, Any], *, ctx: ToolContext) -> ToolResultRec
             )
         log_deck_plan_validation(deck_plan_validation, ctx.state.get("deck_plan"))
 
+    if (
+        not using_draft_design_spec
+        and all(
+            isinstance(op, dict)
+            and str(op.get("op") or "").strip() == "html_auto_repair_feedback"
+            for op in ops
+        )
+        and design_spec_sha256(new_spec) == design_spec_sha256(spec)
+    ):
+        # The marker op only triggers the deterministic repair passes; when
+        # they change nothing (e.g. POSTER_DETERMINISTIC_DESIGN_FEEDBACK_REPAIR
+        # is off), report it so callers do not recomposite an unchanged spec.
+        return obs_error(
+            "apply_design_ops: html_auto_repair_feedback found no deterministic "
+            "repair to apply; the DesignSpec is unchanged",
+            category="validation",
+            payload={
+                **_error_payload(ctx, failed_op_index=-1, failed_op={}),
+                "no_op": True,
+                "deterministic_feedback_repair_enabled": (
+                    _deterministic_design_feedback_repair_enabled()
+                ),
+            },
+        )
+
     render_state = _snapshot_mutable_state(ctx)
     re_rendered_layer_ids: list[str] = []
     try:
@@ -814,6 +839,16 @@ def _apply_design_feedback_auto_repair_pass(
         if "paper-poster-text-overlap" in issue_id or "authored-html-text-bbox-overlap" in issue_id:
             op = _auto_overlap_separation_op(spec_data, finding)
             if op is not None:
+                try:
+                    _op_html_set_block_bbox(spec_data, op, index=-1)
+                except _DesignOpError as exc:
+                    log(
+                        "design_ops.feedback_auto_repair_failed",
+                        op=str(op.get("op") or ""),
+                        block_id=str(op.get("block_id") or ""),
+                        error=exc.message,
+                    )
+                    continue
                 op["source"] = source or "design_feedback"
                 op["auto_repair"] = True
                 op["reason"] = "design_feedback_deterministic_repair"

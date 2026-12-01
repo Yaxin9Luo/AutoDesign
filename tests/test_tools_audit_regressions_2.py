@@ -218,5 +218,71 @@ class PptxArchetypeTextTests(unittest.TestCase):
                     )
 
 
+class FeedbackOverlapRepairTests(unittest.TestCase):
+    def test_overlap_repair_moves_the_block_it_reports(self) -> None:
+        apply_design_ops = importlib.import_module("autodesign.tools.apply_design_ops")
+        spec_data = {
+            "canvas": {"w_px": 2000, "h_px": 1400},
+            "html_artifact": {
+                "frames": [{
+                    "frame_id": "poster",
+                    "blocks": [
+                        {"block_id": "a", "kind": "text", "text": "Alpha",
+                         "bbox": {"x": 100, "y": 100, "w": 600, "h": 300}},
+                        {"block_id": "b", "kind": "text", "text": "Beta",
+                         "bbox": {"x": 150, "y": 150, "w": 600, "h": 300}},
+                    ],
+                }],
+            },
+        }
+        finding = {
+            "id": "authored-html-text-bbox-overlap",
+            "source": "authored_html_sanitizer",
+            "severity": "blocker",
+            "artifact_type": "poster",
+            "message": "text blocks overlap",
+            "evidence": {"left_block_id": "a", "right_block_id": "b"},
+        }
+        feedback = {"artifact_type": "poster", "findings": [finding]}
+        ctx = SimpleNamespace(state={"last_design_feedback": feedback})
+
+        with mock.patch.dict("os.environ", {"POSTER_DETERMINISTIC_DESIGN_FEEDBACK_REPAIR": "1"}):
+            applied = apply_design_ops._apply_design_feedback_auto_repair_pass(spec_data, ctx)
+
+        self.assertEqual(len(applied), 1)
+        blocks = {b["block_id"]: b for b in spec_data["html_artifact"]["frames"][0]["blocks"]}
+        moved = blocks[applied[0]["block_id"]]
+        self.assertEqual(moved["bbox"], applied[0]["bbox"])
+        self.assertEqual(
+            apply_design_ops._bbox_overlap_area(blocks["a"]["bbox"], blocks["b"]["bbox"]), 0,
+        )
+
+
+    def test_feedback_repair_marker_that_changes_nothing_is_not_a_new_revision(self) -> None:
+        from autodesign.tools.apply_design_ops import apply_design_ops
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "layers").mkdir()
+            ctx = ToolContext(
+                settings=SimpleNamespace(poster_harness_mode="cheap"),
+                run_dir=root,
+                layers_dir=root / "layers",
+                run_id="feedback-noop-test",
+            )
+            _commit(ctx, _poster_spec("Poster"))
+            ctx.state["composition"] = {"identity": "current"}
+
+            with mock.patch.dict("os.environ", {"POSTER_DETERMINISTIC_DESIGN_FEEDBACK_REPAIR": ""}):
+                result = apply_design_ops(
+                    {"ops": [{"op": "html_auto_repair_feedback", "finding_id": "terminal"}]},
+                    ctx=ctx,
+                )
+
+            self.assertEqual(result.status, "error")
+            self.assertTrue(result.payload.get("no_op"))
+            self.assertEqual(ctx.state["composition"], {"identity": "current"})
+
+
 if __name__ == "__main__":
     unittest.main()
