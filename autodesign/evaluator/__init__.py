@@ -1,6 +1,5 @@
 """Deterministic artifact evaluator primitives."""
 
-from .runner import evaluate_artifact
 from .schema import (
     ArtifactType,
     ArtifactSnapshot,
@@ -22,6 +21,5 @@ __all__ = [
     "PosterCandidate",
     "PosterQualityReport",
     "RubricDimensionScore",
-    "evaluate_artifact",
     "run_poster_benchmark",
 ]

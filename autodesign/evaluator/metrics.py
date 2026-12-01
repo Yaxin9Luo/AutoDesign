@@ -11,8 +11,6 @@ from urllib.parse import unquote, urlparse
 import fitz
 from PIL import Image, ImageFilter, ImageStat
 
-from autodesign.quality_assets import lint_html_quality
-
 from .schema import ArtifactSnapshot, EvaluationFinding, MetricBundle
 
 
@@ -988,60 +986,6 @@ def _median_float(values: list[float]) -> float:
     return ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
-def paper_integrity_metrics(paper: Path | None) -> tuple[MetricBundle, list[EvaluationFinding]]:
-    metrics = {
-        "provided": paper is not None,
-        "path": str(paper) if paper else None,
-        "exists": paper.exists() if paper else None,
-        "size_bytes": paper.stat().st_size if paper and paper.exists() and paper.is_file() else None,
-    }
-    findings: list[EvaluationFinding] = []
-    if paper is not None and not paper.exists():
-        findings.append(EvaluationFinding(
-            "paper-missing",
-            "P1",
-            "Source paper path was provided but does not exist.",
-            "paper_integrity",
-            "source_grounding",
-            {"paper_path": str(paper)},
-        ))
-    elif paper is not None and metrics["size_bytes"] == 0:
-        findings.append(EvaluationFinding(
-            "paper-empty",
-            "P1",
-            "Source paper file is empty.",
-            "paper_integrity",
-            "source_grounding",
-            {"paper_path": str(paper)},
-        ))
-    return MetricBundle("paper_integrity", metrics, "ok" if not findings else "error", findings_count=len(findings)), findings
-
-
-def html_quality_metrics(snapshot: ArtifactSnapshot) -> tuple[MetricBundle, list[EvaluationFinding]]:
-    if not snapshot.html:
-        return MetricBundle("html_quality", {"available": False}, "skipped"), []
-    lint_findings = lint_html_quality(snapshot.html)
-    findings = [
-        EvaluationFinding(
-            id=str(item.get("id") or "html-quality"),
-            severity=_map_lint_severity(str(item.get("severity") or "P2")),
-            message=str(item.get("message") or item.get("summary") or "HTML quality lint finding."),
-            metric="html_quality",
-            category="aesthetic_lint",
-            details=dict(item),
-        )
-        for item in lint_findings
-    ]
-    metrics = {
-        "available": True,
-        "finding_count": len(lint_findings),
-        "p0_count": sum(1 for item in lint_findings if item.get("severity") == "P0"),
-        "p1_count": sum(1 for item in lint_findings if item.get("severity") == "P1"),
-        "p2_count": sum(1 for item in lint_findings if item.get("severity") == "P2"),
-    }
-    return MetricBundle("html_quality", metrics, _status_from_findings(findings), findings_count=len(findings)), findings
-
-
 def html_structure_metrics(snapshot: ArtifactSnapshot) -> tuple[MetricBundle, list[EvaluationFinding]]:
     if not snapshot.html:
         return MetricBundle("html_structure", {"available": False}, "skipped"), []
@@ -1140,7 +1084,6 @@ def numeric_token_metrics(
             "error",
             findings_count=1,
         ), [finding]
-
     if not paper_text.strip():
         # A scanned/image-only paper has no text layer: nothing can be checked, so
         # no poster number may be counted as fabricated against it.
@@ -1483,14 +1426,6 @@ def _extract_paper_text(path: Path) -> str:
         with fitz.open(path) as doc:
             return "\n".join(page.get_text("text") for page in doc)
     return path.read_text(encoding="utf-8", errors="replace")
-
-
-def _map_lint_severity(severity: str) -> str:
-    if severity == "P0":
-        return "P0"
-    if severity == "P1":
-        return "P1"
-    return "P2"
 
 
 def _status_from_findings(findings: list[EvaluationFinding]) -> str:
