@@ -64,23 +64,12 @@ _HARNESS_BINARY: dict[str, tuple[str, Path | None]] = {
     "zcode": ("zcode", None),
 }
 
-_PI_DESIGNER_AUTHOR_BINARY_ENV_KEYS: tuple[str, ...] = (
-    "AUTODESIGN_DESIGNER_AUTHOR_PI_BIN",
-    "DESIGN_ANYTHING_DESIGNER_AUTHOR_PI_BIN",
-    "DESIGN_ANYTHING_PLANNER_AUTHOR_PI_BIN",
-)
-
-_PI_CODE_EDITOR_BINARY_ENV_KEYS: tuple[str, ...] = (
-    "AUTODESIGN_CODE_EDITOR_PI_BIN",
-    "DESIGN_ANYTHING_CODE_EDITOR_PI_BIN",
-)
-
-_DEEPSEEK_BINARY_ENV_KEYS: tuple[str, ...] = (
-    "AUTODESIGN_DESIGNER_AUTHOR_DEEPSEEK_BIN",
-    "DESIGN_ANYTHING_DESIGNER_AUTHOR_DEEPSEEK_BIN",
-    "DESIGN_ANYTHING_PLANNER_AUTHOR_DEEPSEEK_BIN",
-    "AUTODESIGN_CODE_EDITOR_DEEPSEEK_BIN",
-    "DESIGN_ANYTHING_CODE_EDITOR_DEEPSEEK_BIN",
+_HARNESS_BINARY_ENV_PREFIXES: tuple[str, ...] = (
+    "AUTODESIGN_DESIGNER_AUTHOR",
+    "DESIGN_ANYTHING_DESIGNER_AUTHOR",
+    "DESIGN_ANYTHING_PLANNER_AUTHOR",
+    "AUTODESIGN_CODE_EDITOR",
+    "DESIGN_ANYTHING_CODE_EDITOR",
 )
 
 _TERMINAL_ROW_STATUSES = {"completed", "cancelled", "error"}
@@ -175,14 +164,9 @@ def build_coding_harness_capabilities(settings: Settings | None = None) -> dict[
 
 
 def _configured_harness_binary(harness: str) -> str:
-    if harness == "pi":
-        env_keys = (*_PI_DESIGNER_AUTHOR_BINARY_ENV_KEYS, *_PI_CODE_EDITOR_BINARY_ENV_KEYS)
-    elif harness == "deepseek":
-        env_keys = _DEEPSEEK_BINARY_ENV_KEYS
-    else:
-        return ""
-    for env_key in env_keys:
-        value = str(os.environ.get(env_key) or "").strip()
+    # Same `<prefix>_<HARNESS>_BIN` keys the command builders in config.py read.
+    for prefix in _HARNESS_BINARY_ENV_PREFIXES:
+        value = str(os.environ.get(f"{prefix}_{harness.upper()}_BIN") or "").strip()
         if value:
             return value
     return ""
