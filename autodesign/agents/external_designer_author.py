@@ -46,7 +46,6 @@ from ..util.css_declaration_transform import (
     transform_declaration_list_values,
     transform_stylesheet_declaration_values,
 )
-from ..util.design_feedback import blocking_design_findings
 from ..util.io import atomic_write_json, sha256_file
 from ..util.logging import log
 from ..attempt_candidates import (
@@ -7722,61 +7721,6 @@ def _validation_feedback(
     }
 
 
-def _post_composite_feedback(
-    *,
-    ctx: ToolContext,
-    tool_name: str,
-    result: ToolResultRecord,
-    attempt_index: int,
-    attempt_dir: Path,
-) -> dict[str, Any] | None:
-    payload = dict(result.payload or {})
-    blocking = _post_composite_blocking_findings(ctx, payload)
-    if not blocking:
-        return None
-    hint = (
-        "Composite/finalize found blocking design feedback. Use previous_poster.html as a read-only "
-        "baseline when present, write the revised candidate to poster.html, and repair only the named "
-        "panels/assets before re-running."
-    )
-    payload.update({
-        "issue_id": "designer_author_post_composite_blockers",
-        "repair_route": "repair_authored_poster_design_feedback",
-        "hint": hint,
-        "issues": blocking[:8],
-        "blocking_findings": blocking[:12],
-        "feedback_tool": tool_name,
-    })
-    summary = {
-        "issue_id": "designer_author_post_composite_blockers",
-        "repair_route": "repair_authored_poster_design_feedback",
-        "hint": hint,
-        "issues": blocking[:8],
-        "blocking_findings": blocking[:8],
-        "feedback_tool": tool_name,
-    }
-    return {
-        "version": 1,
-        "tool": tool_name,
-        "attempt": attempt_index,
-        "attempt_dir": str(attempt_dir),
-        "status": result.status,
-        "error_message": result.error_message or "",
-        "error_category": result.error_category or "",
-        "summary": summary,
-        "payload": payload,
-    }
-
-
-def _post_composite_blocking_findings(ctx: ToolContext, payload: dict[str, Any]) -> list[dict[str, Any]]:
-    del ctx
-    explicit = payload.get("blocking_findings")
-    if isinstance(explicit, list) and explicit:
-        return [item for item in explicit if isinstance(item, dict)]
-    feedback = payload.get("design_feedback")
-    return blocking_design_findings(feedback)
-
-
 def _active_feedback_for_repair(feedback: dict[str, Any] | None) -> dict[str, Any]:
     current = feedback if isinstance(feedback, dict) else {}
     seen: set[int] = set()
@@ -10351,20 +10295,6 @@ def _safe_float(value: Any, *, default: float = 0.0) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
-
-
-def _should_retry_import_error(result: ToolResultRecord) -> bool:
-    if result.status != "error":
-        return False
-    category = (result.error_category or "").strip().lower()
-    payload = result.payload or {}
-    return category in {"validation", "contract", "tool"} or bool(
-        payload.get("issue_id")
-        or payload.get("repair_route")
-        or payload.get("issues")
-        or payload.get("hint")
-        or payload.get("local_repair_hint")
-    )
 
 
 def _format_repair_prompt_block(

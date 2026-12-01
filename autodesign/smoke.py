@@ -7385,9 +7385,7 @@ def check_recovery_title_typography_no_api() -> None:
 
 def check_html_artifact_kernel_no_api() -> None:
     _step("unified HTML artifact kernel (no API)")
-    from .config import REPO_ROOT
     from .schema import DesignSpec, HtmlArtifactSpec
-    from .tools.html_artifact_renderer import write_html_artifact
     from .util.design_feedback import build_design_feedback
     from .util.html_artifact import (
         audit_frame_layout_plan,
@@ -7397,9 +7395,6 @@ def check_html_artifact_kernel_no_api() -> None:
         html_artifact_to_layer_graph,
         layer_graph_to_html_artifact,
     )
-
-    out_dir = REPO_ROOT / "out" / "smoke_html_artifact"
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     artifact = HtmlArtifactSpec.model_validate({
         "title": "Kernel",
@@ -7430,13 +7425,6 @@ def check_html_artifact_kernel_no_api() -> None:
             ],
         }],
     })
-    rendered = write_html_artifact(artifact, out_dir / "artifact.html")
-    html = (out_dir / "artifact.html").read_text(encoding="utf-8")
-    for needle in ("od-artifact", "od-frame", "od-layer", 'data-role="title"', 'data-slot-id="evidence_panel"', 'data-layout-archetype="split_evidence"'):
-        if needle not in html:
-            _fail(f"generic html artifact renderer missing {needle!r}")
-    if rendered.frame_count != 1 or rendered.block_count != 6:
-        _fail(f"unexpected generic renderer stats: {rendered}")
     deck_contract = audit_html_artifact_contract(DesignSpec(
         brief="good deck",
         artifact_type="deck",
@@ -7700,7 +7688,7 @@ def check_html_artifact_kernel_no_api() -> None:
     if not feedback.has_blocking_findings:
         _fail("landing html_artifact P0 findings should block")
 
-    _ok("schema, legacy adapters, generic DOM, contracts, and feedback normalization wired")
+    _ok("schema, legacy adapters, contracts, and feedback normalization wired")
 
 
 def check_paper_project_page_contract_no_api() -> None:

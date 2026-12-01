@@ -4,8 +4,6 @@ from .schema import (
     ArtifactType,
     ArtifactSnapshot,
     EvaluationFinding,
-    EvaluationInput,
-    EvaluationReport,
     MetricBundle,
 )
 from .vlm_benchmark import PosterCandidate, run_poster_benchmark
@@ -15,8 +13,6 @@ __all__ = [
     "ArtifactSnapshot",
     "ArtifactType",
     "EvaluationFinding",
-    "EvaluationInput",
-    "EvaluationReport",
     "MetricBundle",
     "PosterCandidate",
     "PosterQualityReport",

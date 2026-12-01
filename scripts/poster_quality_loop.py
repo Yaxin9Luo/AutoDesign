@@ -114,7 +114,6 @@ LIKELY_FILES = {
     "renderer_export": [
         "autodesign/tools/composite.py",
         "autodesign/tools/html_renderer.py",
-        "autodesign/tools/html_artifact_renderer.py",
     ],
     "model_routing": [
         "autodesign/config.py",

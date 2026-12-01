@@ -114,9 +114,6 @@ class CaptionedVisualGroup:
         return f"{prefix} {self.label}".strip()
 
 
-PdfCaptionedVisualGroup = CaptionedVisualGroup
-
-
 class ScannedPdfError(RuntimeError):
     """Raised when a PDF has no embedded images AND no vector drawings
     AND almost no extractable text — i.e. a scanned PDF we cannot
@@ -150,37 +147,6 @@ def render_page_png(pdf_path: Path, page_num: int, out_path: Path,
         pix = doc[page_num - 1].get_pixmap(dpi=dpi)
         pix.save(str(out_path))
         return pix.width, pix.height
-    finally:
-        doc.close()
-
-
-def crop_bbox(page_png: Path, bbox: tuple[int, int, int, int],
-              out_path: Path) -> tuple[int, int]:
-    """Crop `page_png` to `bbox = (x, y, w, h)` and save as PNG."""
-    with Image.open(page_png) as img:
-        iw, ih = img.size
-        x, y, w, h = bbox
-        x = max(0, min(x, iw - 1))
-        y = max(0, min(y, ih - 1))
-        w = max(1, min(w, iw - x))
-        h = max(1, min(h, ih - y))
-        cropped = img.crop((x, y, x + w, y + h))
-        cropped.save(out_path, format="PNG", optimize=True)
-        return cropped.width, cropped.height
-
-
-def probe_pdf(pdf_path: Path) -> dict[str, Any]:
-    """Lightweight metadata probe (bytes + page count + first-page size)."""
-    data = pdf_path.read_bytes()
-    doc = fitz.open(pdf_path)
-    try:
-        first = doc[0] if len(doc) > 0 else None
-        size_pt = (first.rect.width, first.rect.height) if first else (0, 0)
-        return {
-            "bytes": len(data),
-            "pages": len(doc),
-            "first_page_size_pt": size_pt,
-        }
     finally:
         doc.close()
 
