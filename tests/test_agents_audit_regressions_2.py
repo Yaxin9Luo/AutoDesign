@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autodesign.agents.critic_agent import CriticAgent
+from autodesign.agents.hyperframes_composer import validate_authored_video_html
 from autodesign.llm_backend import TurnResponse
+from autodesign.schema import VideoDeliveryContract, VideoSceneContract
 
 
 class _TextOnlyBackend:
@@ -55,6 +57,85 @@ class CriticTextOnlyStopTests(unittest.TestCase):
                 self.assertEqual(report.verdict, "fail")
                 self.assertEqual(report.score, 0.0)
                 self.assertIn(f"stop_reason={stop_reason}", report.summary)
+
+
+_NARRATION = (
+    "This scene explains the paper question, method, evidence, measured results, "
+    "and limitations for a conference audience. It connects the original figures "
+    "to specific claims, compares the strongest baseline, and states what the "
+    "authors actually conclude without adding unsupported interpretation or filler "
+    "for clear technical communication."
+)
+
+
+def _video_scenes(first_extra: str = "") -> list[VideoSceneContract]:
+    return [
+        VideoSceneContract(
+            scene_id=f"scene_{index:02d}",
+            title=f"Scene {index}",
+            start_s=(index - 1) * 30.0,
+            duration_s=30.0,
+            narration_text=f"Scene {index}. {_NARRATION}" + (first_extra if index == 1 else ""),
+        )
+        for index in range(1, 13)
+    ]
+
+
+def _video_html(scenes: list[VideoSceneContract], extra: str = "") -> str:
+    sections = "\n".join(
+        f'<section id="{scene.scene_id}" class="clip" data-start="{scene.start_s:g}" '
+        f'data-duration="{scene.duration_s:g}" data-track-index="{index}" '
+        f'data-narration="{scene.narration_text}"><p>{scene.narration_text}</p></section>'
+        for index, scene in enumerate(scenes, start=1)
+    )
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Video</title></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-no-timeline
+     data-duration="360" data-width="1920" data-height="1080">
+  {sections}
+  <audio id="narration-audio" class="clip" src="assets/narration.wav" data-start="0"
+         data-duration="360" data-track-index="100" data-media-start="0"></audio>
+</div>{extra}</body></html>"""
+
+
+class VideoNarrationNetworkCheckTests(unittest.TestCase):
+    def test_narration_may_mention_urls_and_data_colon(self) -> None:
+        for extra in (
+            " Training data: fifty thousand images.",
+            " The code is at https://example.org/repo.",
+            " Agents fetch (and rank) documents.",
+            " Some metadata: here.",
+        ):
+            with self.subTest(extra=extra):
+                scenes = _video_scenes(extra)
+                errors = validate_authored_video_html(
+                    _video_html(scenes), VideoDeliveryContract(scenes=scenes)
+                )
+                self.assertEqual(errors, [])
+
+    def test_chart_data_object_in_script_is_not_a_data_url(self) -> None:
+        scenes = _video_scenes()
+        html = _video_html(scenes, "<script>const chart = {data: [1, 2, 3]};</script>")
+        self.assertEqual(validate_authored_video_html(html, VideoDeliveryContract(scenes=scenes)), [])
+
+    def test_network_and_data_urls_in_code_are_still_rejected(self) -> None:
+        scenes = _video_scenes()
+        for extra in (
+            '<script type="module">import x from "https://cdn.example/x.js";</script>',
+            '<style>@import "https://fonts.example/a.css";</style>',
+            '<style>.a { background: url("data:image/png;base64,AAAA"); }</style>',
+            "<script>const u = 'data:image/png;base64,AAAA';</script>",
+            "<script>const u = 'data:' + type;</script>",
+            '<a href="https://example.org">x</a>',
+            '<img src="data:image/png;base64,AAAA">',
+            "<div onclick=\"fetch('/x')\"></div>",
+            "<script>fetch('/x')</script>",
+        ):
+            with self.subTest(extra=extra):
+                errors = validate_authored_video_html(
+                    _video_html(scenes, extra), VideoDeliveryContract(scenes=scenes)
+                )
+                self.assertTrue(errors)
 
 
 if __name__ == "__main__":
