@@ -34,6 +34,8 @@ const { PosterStyleEditor } = await vite.ssrLoadModule("/src/components/canvas/P
   typeof import("../src/components/canvas/PosterStyleEditor.tsx");
 const { InPlaceEditor } = await vite.ssrLoadModule("/src/components/canvas/InPlaceEditor.tsx") as
   typeof import("../src/components/canvas/InPlaceEditor.tsx");
+const { Canvas } = await vite.ssrLoadModule("/src/components/Canvas.tsx") as
+  typeof import("../src/components/Canvas.tsx");
 const { useApp } = await vite.ssrLoadModule("/src/lib/store.ts") as
   typeof import("../src/lib/store.ts");
 await vite.close();
@@ -155,5 +157,111 @@ test("InPlaceEditor drops its HTML undo history when the active artifact changes
     await act(async () => { root.unmount(); });
     container.remove();
     iframe.remove();
+  }
+});
+
+async function mountLayeredCanvas(layer: Record<string, unknown>) {
+  const artifact = {
+    artifact_id: "layered-art",
+    name: "Layered",
+    artifact_type: "poster",
+    canvas: { w: 800, h: 600 },
+    layers: [{
+      layer_id: "t1",
+      name: "Bullets",
+      kind: "text",
+      z_index: 1,
+      bbox: { x: 10, y: 10, w: 300, h: 120 },
+      ...layer,
+    }],
+  };
+  useApp.setState({
+    ui_language: "en",
+    selected_layer_ids: [],
+    current_conversation_id: "layered",
+    conversations: {
+      layered: {
+        id: "layered",
+        title: "Layered",
+        created_at: 1,
+        updated_at: 1,
+        messages: [],
+        artifacts: { "layered-art": artifact },
+        active_artifact_id: "layered-art",
+      },
+    } as never,
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => { root.render(React.createElement(Canvas)); });
+  return {
+    layerEl: () => container.querySelector<HTMLElement>("[data-layer-id='t1']")!,
+    unmount: async () => {
+      await act(async () => { root.unmount(); });
+      container.remove();
+    },
+  };
+}
+
+function metaKey(key: string) {
+  return new window.KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true });
+}
+
+test("Cmd+C with chat text selected copies the text, not the selected canvas layers", async () => {
+  const mounted = await mountLayeredCanvas({ text: "Hello" });
+  let layerCopies = 0;
+  const copySelection = useApp.getState().copySelection;
+  useApp.setState({ selected_layer_ids: ["t1"], copySelection: () => { layerCopies += 1; } });
+  const chat = document.createElement("p");
+  chat.textContent = "A chat reply worth copying";
+  document.body.appendChild(chat);
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(chat);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const withText = metaKey("c");
+    chat.dispatchEvent(withText);
+    assert.equal(layerCopies, 0);
+    assert.equal(withText.defaultPrevented, false);
+
+    // Without a text selection the shortcut still copies the layers.
+    window.getSelection()!.removeAllRanges();
+    const withoutText = metaKey("c");
+    document.body.dispatchEvent(withoutText);
+    assert.equal(layerCopies, 1);
+    assert.equal(withoutText.defaultPrevented, true);
+  } finally {
+    useApp.setState({ copySelection });
+    chat.remove();
+    await mounted.unmount();
+  }
+});
+
+test("a bullet text layer shows its text once after an inline edit", async () => {
+  const mounted = await mountLayeredCanvas({ text: "First point\nSecond point", list_style: "bullet" });
+  const updateLayer = useApp.getState().updateLayer;
+  useApp.setState({ updateLayer: () => {} });
+  try {
+    await act(async () => {
+      useApp.setState({ selected_layer_ids: ["t1"] });
+    });
+    await act(async () => {
+      mounted.layerEl().dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    });
+    assert.equal(mounted.layerEl().getAttribute("contenteditable"), "true");
+    await act(async () => {
+      mounted.layerEl().dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    const el = mounted.layerEl();
+    assert.equal(el.getAttribute("contenteditable"), "false");
+    assert.equal(el.querySelectorAll("li").length, 2);
+    assert.equal(el.textContent, "First pointSecond point");
+  } finally {
+    useApp.setState({ updateLayer });
+    await mounted.unmount();
   }
 });

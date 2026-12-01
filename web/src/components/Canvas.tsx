@@ -1471,6 +1471,9 @@ function useCanvasShortcuts({
         return;
       }
       if (meta && key === "c") {
+        // Text selected elsewhere on the page (a chat message, say) is
+        // what the user means to copy; leave that to the browser.
+        if (!(window.getSelection()?.isCollapsed ?? true)) return;
         e.preventDefault();
         if (e.altKey) s.copySelectionStyle();
         else s.copySelection();
@@ -2269,6 +2272,8 @@ function LayerView({
   // edit mode too. Prevents a stuck "still editing but invisible" state.
   useEffect(() => {
     if (!selected) {
+      // Same DOM hand-back as leaveTextEdit below.
+      if (editing && textElRef.current) textElRef.current.textContent = "";
       setEditing(false);
       setCropEditing(false);
     }
@@ -2388,6 +2393,15 @@ function LayerView({
     window.addEventListener("mouseup", up);
   };
 
+  // While editing, the contentEditable's DOM is not React's: the text
+  // nodes typed into it are unknown to React. Clear them before React
+  // renders the display children again, or a bullet list is appended
+  // next to the stale edited text and the text shows twice.
+  const leaveTextEdit = () => {
+    if (textElRef.current) textElRef.current.textContent = "";
+    setEditing(false);
+  };
+
   const commitTextEdit = () => {
     const el = textElRef.current;
     if (!el) {
@@ -2398,13 +2412,13 @@ function LayerView({
     if (newText !== (layer.text ?? "")) {
       updateLayer(layer.layer_id, { text: newText });
     }
-    setEditing(false);
+    leaveTextEdit();
   };
 
   const cancelTextEdit = () => {
     // Revert by leaving editing mode — React re-renders with the
-    // original layer.text as children, blowing away DOM mutations.
-    setEditing(false);
+    // original layer.text as children.
+    leaveTextEdit();
   };
 
   if (layer.kind === "background" || layer.kind === "shape") {
