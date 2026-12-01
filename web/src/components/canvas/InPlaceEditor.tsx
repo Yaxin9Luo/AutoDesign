@@ -90,6 +90,17 @@ export function InPlaceEditor({ iframe, scale = 1 }: Props) {
   const [activeEl, setActiveEl] = useState<HTMLElement | null>(null);
   const canUndoHtml = htmlHistoryTick >= 0 && htmlHistoryRef.current.past.length > 0;
   const canRedoHtml = htmlHistoryTick >= 0 && htmlHistoryRef.current.future.length > 0;
+  // Snapshots hold one artifact's HTML and pending edits. Once another
+  // artifact (or a saved version) is on the canvas, restoring them would
+  // paint the old HTML into it, so the history starts over.
+  const artifactKey = useApp((s) => {
+    const conv = s.conversations[s.current_conversation_id];
+    return `${s.current_conversation_id}\u0000${conv?.active_artifact_id ?? ""}`;
+  });
+  useEffect(() => {
+    htmlHistoryRef.current = { past: [], future: [] };
+    setHtmlHistoryTick((tick) => tick + 1);
+  }, [artifactKey]);
 
   const currentPendingEdits = (): PendingEditsPayload | undefined => {
     const state = useApp.getState();
