@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from autodesign.schema import DesignSpec
 from autodesign.tools import ToolContext
 from autodesign.tools.paper_poster_renderer import resolve_poster_size
 from autodesign.tools.propose_paper_poster_html import _build_design_spec
+from autodesign.util.poster_plan_contract import build_poster_plan_contract
 from autodesign.util.canvas_planner import (
     CanvasIntentError,
     parse_canvas_intent,
@@ -174,6 +176,38 @@ class PosterPdfPageSizeTest(unittest.TestCase):
                 self.assertAlmostEqual(page_ratio, canvas_ratio, delta=canvas_ratio * 0.005)
                 if page_mm is not None:
                     self.assertEqual((size["width_mm"], size["height_mm"]), page_mm)
+
+
+class PosterSkeletonCanvasTest(unittest.TestCase):
+    """The authored-HTML skeleton root must use the planned canvas size."""
+
+    def test_skeleton_root_matches_planned_canvas(self) -> None:
+        for brief, profile in (
+            ("Academic poster, aspect ratio 5:3", ""),
+            ("Academic poster, aspect ratio 5:3", "conference_editorial_flow"),
+            ("Academic poster. Template: academic-landscape-1.414", ""),
+            ("Create an academic poster", "conference_editorial_flow"),
+        ):
+            with self.subTest(brief=brief, profile=profile):
+                plan = plan_canvas(brief, [])
+                contract = build_poster_plan_contract(
+                    {
+                        "kind": "paper_poster_content_brief",
+                        "title": "Paper",
+                        "sections": [],
+                        "reference_profile": profile,
+                    },
+                    canvas_plan=plan,
+                )
+                skeleton = contract["authored_html_skeleton"]
+                if profile:
+                    self.assertIn("editorial-poster", skeleton["html"])
+                root = re.search(r"\.paper-poster\{[^}]*\}", skeleton["css"])
+                self.assertIsNotNone(root)
+                self.assertIn(
+                    f"width:{plan['canvas']['w_px']}px;height:{plan['canvas']['h_px']}px;",
+                    root.group(0),
+                )
 
 
 if __name__ == "__main__":
