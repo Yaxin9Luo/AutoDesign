@@ -8,10 +8,11 @@ failing smoke tests.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .browser_render import _launch_chromium
 
 
 Rect = dict[str, float]
@@ -98,27 +99,6 @@ def ground_html_layout(
         elements=elements,
         issues=issues,
     )
-
-
-def _launch_chromium(p: Any) -> Any:
-    try:
-        return p.chromium.launch(args=["--no-sandbox"])
-    except Exception as primary:
-        allow_chrome = (
-            os.getenv("AUTODESIGN_ALLOW_CHROME_CHANNEL_FALLBACK", "").strip()
-            or os.getenv("DESIGN_ANYTHING_ALLOW_CHROME_CHANNEL_FALLBACK", "").strip()
-        ).lower() in {"1", "true", "yes", "on"}
-        if not allow_chrome:
-            raise RuntimeError(
-                f"{primary}; install Playwright Chromium with "
-                "`uv run python -m playwright install chromium`"
-            ) from primary
-        try:
-            return p.chromium.launch(channel="chrome", args=["--no-sandbox"])
-        except Exception as secondary:
-            raise RuntimeError(
-                f"{primary}; chrome_channel_failed: {secondary}"
-            ) from secondary
 
 
 def _detect_layout_issues(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -127,5 +127,63 @@ class CanvasIntentKnownArtifactTypeTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 422)
 
 
+class _FailingChromium:
+    def __init__(self) -> None:
+        self.launches: list[dict] = []
+
+    def launch(self, **kwargs):
+        self.launches.append(kwargs)
+        raise RuntimeError("bundled chromium missing")
+
+
+class _FakePlaywright:
+    def __init__(self) -> None:
+        self.chromium = _FailingChromium()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class SharedChromiumLaunchPolicyTests(unittest.TestCase):
+    def test_layout_grounder_uses_the_shared_launch_policy(self) -> None:
+        from autodesign.util import browser_render, layout_grounder
+
+        self.assertIs(layout_grounder._launch_chromium, browser_render._launch_chromium)
+
+    def test_poster_measurement_does_not_fall_back_to_chrome_without_opt_in(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        import importlib
+
+        propose_paper_poster_html = importlib.import_module(
+            "autodesign.tools.propose_paper_poster_html"
+        )
+
+        fake = _FakePlaywright()
+        env = {
+            key: value
+            for key, value in __import__("os").environ.items()
+            if not key.endswith("ALLOW_CHROME_CHANNEL_FALLBACK")
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            "os.environ", env, clear=True
+        ), mock.patch("playwright.sync_api.sync_playwright", return_value=fake):
+            ctx = SimpleNamespace(
+                state={},
+                run_dir=Path(tmp),
+                settings=SimpleNamespace(repo_root=Path(tmp)),
+            )
+            result = propose_paper_poster_html._measure_dom_bboxes(
+                "<p>x</p>", "", canvas={"w_px": 200, "h_px": 100}, ctx=ctx
+            )
+        self.assertEqual(result, {})
+        self.assertEqual(fake.chromium.launches, [{"args": ["--no-sandbox"]}])
+
+
 if __name__ == "__main__":
     unittest.main()

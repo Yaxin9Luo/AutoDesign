@@ -12849,6 +12849,8 @@ def _measure_dom_bboxes(
     except Exception as exc:  # noqa: BLE001 - optional compiler assist
         log("paper_poster_html.measure_unavailable", error=f"{type(exc).__name__}: {exc}")
         return {}
+    from ..util.browser_render import _launch_chromium
+
     cw = int(canvas["w_px"])
     ch = int(canvas["h_px"])
     temp_dir = ctx.run_dir / "html_first"
@@ -12886,10 +12888,7 @@ def _measure_dom_bboxes(
             log("paper_poster_html.candidate_measure_write_failed", error=f"{type(exc).__name__}: {exc}")
     try:
         with sync_playwright() as p:
-            try:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-            except Exception:
-                browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+            browser = _launch_chromium(p)
             page = browser.new_page(viewport={"width": cw, "height": ch}, device_scale_factor=1)
             page.goto(html_path.resolve().as_uri(), wait_until="load", timeout=15000)
             wait_for_autodesign_math(page, timeout_ms=3000)
