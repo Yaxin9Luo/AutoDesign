@@ -1215,11 +1215,12 @@ def _stage_runtime_skills(
         raise ValueError(
             "runtime skill snapshot is required and must contain an active-stage skill pack"
         )
+    # Files only: read-only directories would make run cleanup fail.
     staged = attempt_dir / "runtime_skills"
     if staged.is_dir():
         for path in staged.rglob("*"):
-            path.chmod(0o555 if path.is_dir() else 0o444)
-        staged.chmod(0o555)
+            if path.is_file():
+                path.chmod(0o444)
     return result
 
 

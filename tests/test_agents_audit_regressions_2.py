@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from autodesign.agents.critic_agent import CriticAgent
+from autodesign.agents.external_landing_author import (
+    _stage_runtime_skills as landing_stage_runtime_skills,
+)
+from autodesign.agents.external_slides_author import (
+    _stage_runtime_skills as slides_stage_runtime_skills,
+)
 from autodesign.agents.hyperframes_composer import validate_authored_video_html
 from autodesign.llm_backend import TurnResponse
 from autodesign.schema import VideoDeliveryContract, VideoSceneContract
@@ -136,6 +146,39 @@ class VideoNarrationNetworkCheckTests(unittest.TestCase):
                     _video_html(scenes, extra), VideoDeliveryContract(scenes=scenes)
                 )
                 self.assertTrue(errors)
+
+
+def _fake_active_skill_staging(_ctx, attempt_dir: Path, *, stage: str) -> dict:
+    del stage
+    pack = attempt_dir / "runtime_skills" / "packs" / "deck"
+    pack.mkdir(parents=True)
+    (attempt_dir / "runtime_skills" / "index.md").write_text("index", encoding="utf-8")
+    (pack / "SKILL.md").write_text("skill", encoding="utf-8")
+    return {
+        "files": ["runtime_skills/index.md", "runtime_skills/packs/deck/SKILL.md"],
+        "catalog": {"skills": [{"id": "deck"}]},
+    }
+
+
+class StagedRuntimeSkillsCleanupTests(unittest.TestCase):
+    def test_staged_skills_are_read_only_but_the_run_dir_stays_deletable(self) -> None:
+        for stage_runtime_skills in (slides_stage_runtime_skills, landing_stage_runtime_skills):
+            with self.subTest(owner=stage_runtime_skills.__module__), tempfile.TemporaryDirectory() as tmp:
+                run_dir = Path(tmp) / "run"
+                attempt_dir = run_dir / "attempts" / "attempt_01"
+                attempt_dir.mkdir(parents=True)
+                ctx = SimpleNamespace(state={})
+                with patch(
+                    "autodesign.agents.external_designer_author._stage_runtime_skills",
+                    _fake_active_skill_staging,
+                ):
+                    stage_runtime_skills(ctx, attempt_dir, stage="plan")
+                skill = attempt_dir / "runtime_skills" / "packs" / "deck" / "SKILL.md"
+                self.assertFalse(os.access(skill, os.W_OK))
+
+                # The demo TTL cleanup removes run directories this way.
+                shutil.rmtree(run_dir, ignore_errors=True)
+                self.assertFalse(run_dir.exists())
 
 
 if __name__ == "__main__":
