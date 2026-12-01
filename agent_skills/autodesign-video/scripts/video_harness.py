@@ -2483,7 +2483,10 @@ def deliver_project(
 
         probe_result = _run(
             [
-                str(runtime["ffprobe"]), "-v", "error", "-count_frames", "-show_streams",
+                # Count demuxed packets (one per frame for H.264 in MP4) instead
+                # of decoding every frame: -count_frames takes about 10 s per
+                # 3 minutes of 1080p and overruns the timeout on long talks.
+                str(runtime["ffprobe"]), "-v", "error", "-count_packets", "-show_streams",
                 "-show_format", "-of", "json", str(muxed),
             ],
             cwd=project,
