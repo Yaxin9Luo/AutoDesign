@@ -48,6 +48,13 @@ export function PosterStyleEditor({
     if (scope === "section" && !canUseSection) setScope("global");
   }, [canUseSection, scope]);
 
+  // Seed the controls from the poster as it is now, so a change to one colour
+  // keeps the other three instead of saving the hard-coded defaults over them.
+  useEffect(() => {
+    if (!active || !doc) return;
+    setStyles(readCurrentStyles(doc, scope === "section" ? selectedSection : null));
+  }, [active, doc, scope, selectedSection]);
+
   if (!active || !doc) return null;
 
   const apply = (next: StyleValues, nextScope: StyleScope = scope) => {
@@ -166,6 +173,55 @@ function sectionLabel(el: HTMLElement): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 72);
+}
+
+function readCurrentStyles(doc: Document, section: HTMLElement | null): StyleValues {
+  const view = doc.defaultView;
+  const root = doc.querySelector<HTMLElement>(".paper-poster");
+  if (!view || !root) return DEFAULT_STYLES;
+  const css = (el: Element | null) => (el ? view.getComputedStyle(el) : null);
+  const variable = (name: string) => toHexColor(css(root)?.getPropertyValue(name));
+  const global: StyleValues = {
+    accent: variable("--da-accent")
+      ?? toHexColor(css(root.querySelector(".poster-header, .section-title, .section-heading"))?.backgroundColor)
+      ?? DEFAULT_STYLES.accent,
+    accent2: variable("--da-accent2")
+      ?? toHexColor(css(root.querySelector(".metric, .stat, .highlight, .formula, .readout, .native-row strong"))?.color)
+      ?? DEFAULT_STYLES.accent2,
+    background: variable("--da-background")
+      ?? toHexColor(css(root)?.backgroundColor)
+      ?? DEFAULT_STYLES.background,
+    ink: variable("--da-ink") ?? toHexColor(css(root)?.color) ?? DEFAULT_STYLES.ink,
+  };
+  if (!section) return global;
+  const title = section.querySelector(".section-title, .section-heading, h2, h3");
+  const shadow = section.getAttribute("data-style-tweaked") === "section"
+    ? (title as HTMLElement | null)?.style.boxShadow ?? ""
+    : "";
+  return {
+    accent: toHexColor(css(title)?.backgroundColor) ?? global.accent,
+    accent2: toHexColor(shadow.match(/(#[0-9a-f]{3,8}|rgba?\([^)]*\))/i)?.[0]) ?? global.accent2,
+    background: toHexColor(css(section)?.backgroundColor) ?? global.background,
+    ink: toHexColor(css(section)?.color) ?? global.ink,
+  };
+}
+
+/** Normalise a CSS colour to the #rrggbb form `<input type="color">` needs; null when unusable. */
+function toHexColor(value: string | null | undefined): string | null {
+  const text = (value ?? "").trim().toLowerCase();
+  const hex = text.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+  if (hex) {
+    const digits = hex[1];
+    return digits.length === 3
+      ? `#${digits.split("").map((d) => d + d).join("")}`
+      : `#${digits}`;
+  }
+  const rgb = text.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)$/);
+  if (!rgb) return null;
+  if (rgb[4] !== undefined && parseFloat(rgb[4]) === 0) return null;
+  return `#${rgb.slice(1, 4)
+    .map((n) => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, "0"))
+    .join("")}`;
 }
 
 function applySectionStyle(section: HTMLElement, styles: StyleValues): void {
