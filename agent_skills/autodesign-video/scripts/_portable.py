@@ -930,7 +930,16 @@ def _initialize_agent_first_run(
             if not run.is_dir():
                 raise PathSafetyError(f"run path must be a directory: {run}")
             preview = _read_json(run / "run.json")
-            if preview.get("state") == "initialized":
+            # Source preparation writes the immutable input (and may leave its
+            # staging tree) while the run is still "initialized"; such a run is
+            # past initialization and must not be judged as a fresh one.
+            input_root = run / "input"
+            source_started = os.path.lexists(run / ".source-prep-staging") or (
+                input_root.is_dir()
+                and not input_root.is_symlink()
+                and any(input_root.iterdir())
+            )
+            if preview.get("state") == "initialized" and not source_started:
                 try:
                     state = _validate_agent_first_initialization(
                         run,
@@ -3404,6 +3413,10 @@ def _prepare_source_v2(
             failed.append("pdftoppm_output")
         if not text_path.is_file():
             failed.append("pdftotext_output")
+        if len(list((run / "evidence" / "assets").glob("pdf-image*"))) != len(
+            _parse_pdfimages_list(commands["pdfimages_list"].stdout)
+        ):
+            failed.append("pdfimages_mapping")
         diagnostic_roots = (
             () if poppler_input is None else (poppler_input.parent.parent,)
         )
@@ -3418,6 +3431,15 @@ def _prepare_source_v2(
         }
         if failed:
             manifest.update({"status": "blocked", "failed_commands": sorted(set(failed))})
+            # Uncanonicalized Poppler outputs are not valid staged source files;
+            # a blocked source keeps none of them (a retry re-renders).
+            for path in (
+                *(run / "evidence" / "pages").iterdir(),
+                *(run / "evidence" / "assets").glob("pdf-image*"),
+            ):
+                if path.is_symlink() or not path.is_file():
+                    raise PathSafetyError(f"unsafe PDF tool output: {path}")
+                path.unlink()
             _write_evidence(run, [])
             _persist_source_manifest(run, manifest)
             mark_side_state(
@@ -6604,7 +6626,10 @@ def _canonical_number(token: str) -> str:
     value = Decimal(numeric)
     if not value.is_finite():
         raise InvalidOperation
-    if value == value.to_integral():
+    if value and abs(value.adjusted()) > 1000:
+        # Positional digits would be unbounded (and int() refuses > 4300 digits).
+        result = format(value.normalize(), "E")
+    elif value == value.to_integral():
         result = str(int(value))
     else:
         result = format(value.normalize(), "f")
@@ -7376,7 +7401,7 @@ def record_semantic_review(
                         review,
                         run_format_version=AGENT_FIRST_RUN_FORMAT_VERSION,
                     )
-                    if persisted != requested:
+                    if persisted != redact_secrets(requested):
                         raise IntegrityError(
                             "refusing to overwrite an existing semantic review"
                         )
@@ -7610,7 +7635,17 @@ def finalize_attempt(
     except Exception:
         shutil.rmtree(stage, ignore_errors=True)
         raise
-    transition_state(run, "finalized")
+    if status == "verified":
+        transition_state(run, "finalized")
+    else:
+        # needs_visual_review is a side state with no main-state edge to finalized.
+        _, current = _load_run(run)
+        previous = current.get("state")
+        current["state"] = "finalized"
+        current.pop("reason", None)
+        current.pop("resume_from", None)
+        _write_run(run, current)
+        _event(run, "state_transition", previous=previous, state="finalized")
     _event(run, "attempt_finalized", attempt_id=attempt_id, verification_status=status)
     return manifest
 
