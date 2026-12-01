@@ -1225,7 +1225,6 @@ interface AppStore {
   // sidebar visibility
   toggleHistorySidebar: () => void;
   togglePropertiesSidebar: () => void;
-  setDesignFocusMode: (focused: boolean) => void;
   toggleDesignFocusMode: () => void;
   // sidebar widths — drag-resizable, persisted to localStorage
   history_sidebar_width: number;   // default 260, range 200–420
@@ -1251,8 +1250,6 @@ interface AppStore {
   deleteActiveSlide: () => void;
   moveActiveSlide: (dir: "up" | "down") => void;
   moveActiveSlideToIndex: (targetIdx: number) => void;
-  snap_enabled: boolean;
-  toggleSnap: () => void;
   grid_visible: boolean;
   rulers_visible: boolean;
   safe_margins_visible: boolean;
@@ -1281,7 +1278,6 @@ interface AppStore {
   newConversation: () => void;
   switchConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
-  renameConversation: (id: string, title: string) => void;
   setPosterPalette: (paletteId: string | null) => void;
   setPosterCanvasPreset: (presetId: string) => void;
   clearCanvasValidationError: (conversationId?: string) => void;
@@ -1360,7 +1356,6 @@ interface AppStore {
   updateLayer: (layer_id: string, patch: Partial<Layer>, opts?: UpdateOptions) => void;
   recordHtmlLayoutPatch: (patch: HtmlLayoutPatch) => void;
   replaceActiveArtifactPendingEdits: (edits?: PendingEditsPayload) => void;
-  addLayer: (layer: Layer) => void;
   insertLayers: (layers: Layer[], options?: InsertLayersOptions) => void;
   removeLayer: (layer_id: string) => void;
   reorderLayer: (layer_id: string, dir: "up" | "down", scope_layer_ids?: string[]) => void;
@@ -1400,11 +1395,6 @@ interface AppStore {
   submitOpenResearchProject: (artifact_id?: string, options?: OpenResearchSubmitOptions) => Promise<void>;
   updateVideoSceneDuration: (scene_id: string, duration_s: number) => void;
   renderActiveVideo: () => Promise<void>;
-
-  // edit round-trip (native HTML artifacts only — Sidebar Apply footer)
-  applyEdits: () => Promise<void>;
-  discardEdits: () => void;
-  pending_apply: boolean;
 
   // ---- Manual save (in-place canvas editor) ----
   /** Lifecycle of the apply_edits round-trip the Save button triggers. */
@@ -5325,7 +5315,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     properties_sidebar_width: 320,
     deck_navbar_height: 120,
     active_slide_idx: 0,
-    snap_enabled: true,
     grid_visible: true,
     rulers_visible: true,
     safe_margins_visible: true,
@@ -5345,7 +5334,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     backend_needs_setup: false,
     settings_open: false,
     ui_language: "en",
-    pending_apply: false,
     editor_history: {},
     editor_clipboard: [],
     editor_clipboard_groups: [],
@@ -7134,7 +7122,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     togglePropertiesSidebar: () =>
       set((s) => ({ properties_sidebar_open: !s.properties_sidebar_open })),
 
-    setDesignFocusMode: (focused) => set({ design_focus_mode: focused }),
 
     toggleDesignFocusMode: () =>
       set((s) => ({ design_focus_mode: !s.design_focus_mode })),
@@ -7380,7 +7367,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       set({ active_slide_idx: toIdx });
     },
 
-    toggleSnap: () => set((s) => ({ snap_enabled: !s.snap_enabled })),
     toggleGrid: () => set((s) => ({ grid_visible: !s.grid_visible })),
     toggleRulers: () => set((s) => ({ rulers_visible: !s.rulers_visible })),
     toggleSafeMargins: () => set((s) => ({ safe_margins_visible: !s.safe_margins_visible })),
@@ -7570,9 +7556,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	        };
       });
     },
-
-    renameConversation: (id, title) =>
-      patchConversation(id, (c) => ({ ...c, title: title.trim() || c.title })),
 
     loadDemoDeck: () => {
       // Pure-frontend demo: a fake conversation with a fake artifact
@@ -11067,14 +11050,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       set({ autosave_state: nextEdits ? "editing" : "idle" });
     },
 
-    addLayer: (layer) => {
-      patchActiveArtifact((art) => ({
-        ...art,
-        layers: [...art.layers, layer],
-      }));
-      setSelectionState([layer.layer_id]);
-    },
-
     insertLayers: (layers, options = {}) => {
       if (!layers.length) return;
       const newIds = layers.map((l) => l.layer_id);
@@ -11916,117 +11891,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           });
         }
       }
-    },
-
-    // ---- edit round-trip ----
-
-    applyEdits: async () => {
-      const convId = get().current_conversation_id;
-      const conv = get().conversations[convId];
-      const artId = conv?.active_artifact_id;
-      if (!conv || !artId) return;
-      const art = conv.artifacts[artId];
-      const edits = conv.pending_edits?.[artId];
-      if (!art || !edits || !hasPendingEditsPayload(edits)) return;
-      const editsPayload = edits;
-      // Round-trip path is HTML-only. Deck edits persist to a derived HTML
-      // run; PPTX remains an export format rather than the editable source.
-      if (!art.native_file_url) return;
-      if (art.native_format && art.native_format !== "html") return;
-      const artifactType = artifactTypeForArtifact(art);
-      const paletteId = artifactType === "poster"
-        ? conv.poster_palette_id?.trim() || undefined
-        : undefined;
-
-      set({ pending_apply: true });
-      // Drop a streaming placeholder into the chat so the user sees
-      // motion (Apply runs ~5–15 s; long enough to need feedback).
-      const placeholderId = nextId("msg");
-      patchConversation(convId, (c) => ({
-        ...c,
-        messages: [
-          ...c.messages,
-          {
-            id: placeholderId,
-            role: "assistant",
-            text: "",
-            ts: Date.now(),
-            status: "streaming",
-          },
-        ],
-      }));
-
-      try {
-        if (artifactType === "poster" && !paletteId && !art.candidate_draft) {
-          throw new Error("Select a palette before creating or revising a poster.");
-        }
-        const res = await applyEditsRequest({
-          run_id: runIdFromArtifactId(art.artifact_id),
-          conversation_id: convId,
-          artifact_type: artifactType,
-          ...(paletteId ? { palette_id: paletteId } : {}),
-          edits: editsPayload,
-        });
-        patchConversation(convId, (c) => {
-          const messages = c.messages.map((m) =>
-            m.id === placeholderId ? { ...res.message, id: placeholderId } : m
-          );
-          if (!res.artifact) return { ...c, messages };
-          // Preserve the parent in the lineage chain. Clear the pending
-          // buffer for the *new* artifact (it has no edits yet).
-          const cleared_edits = { ...(c.pending_edits ?? {}) };
-          delete cleared_edits[artId];
-          return {
-            ...c,
-            messages,
-            artifacts: {
-              ...c.artifacts,
-              [res.artifact.artifact_id]: res.artifact,
-            },
-            active_artifact_id: res.artifact.artifact_id,
-            pending_edits: cleared_edits,
-          };
-        });
-      } catch (err) {
-        const setupError = isSetupError(err) ? err : null;
-        patchConversation(convId, (c) => ({
-          ...c,
-          messages: c.messages.map((m) =>
-            m.id === placeholderId
-              ? {
-                  ...m,
-                  text: setupError
-                    ? setupErrorText(setupError, "API key required — open Settings to paste your OpenRouter key.")
-                    : `Apply failed: ${err instanceof Error ? err.message : "unknown"}`,
-                  status: "error",
-                }
-              : m
-          ),
-        }));
-        if (setupError) set({ settings_open: true });
-      } finally {
-        set({ pending_apply: false });
-      }
-    },
-
-    discardEdits: () => {
-      const convId = get().current_conversation_id;
-      const conv = get().conversations[convId];
-      const artId = conv?.active_artifact_id;
-      if (!conv || !artId) return;
-      const art = conv.artifacts[artId];
-      const edits = conv.pending_edits?.[artId];
-      if (!art || !edits) return;
-      // Roll back the in-place layer mutations using the patch keys we
-      // recorded. This is best-effort — we restore each touched field
-      // to whatever the parent artifact had if the artifact's parent is
-      // present. Since we don't keep a snapshot, just clear the buffer
-      // and let the next Apply / regenerate refresh from server.
-      patchConversation(convId, (c) => {
-        const next = { ...(c.pending_edits ?? {}) };
-        delete next[artId];
-        return { ...c, pending_edits: next };
-      });
     },
 
     // ---- manual save ----
