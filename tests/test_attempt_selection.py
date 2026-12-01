@@ -1652,6 +1652,21 @@ class AttemptSelectionTests(unittest.TestCase):
                             updated_at="2026-08-03T00:00:00+00:00",
                         ),
                     )
+                    if state == "promoting":
+                        # A promoting journal without a started transaction
+                        # is resumed; one with it is an in-flight promotion.
+                        write_selection_adapter_transaction(
+                            run_dir,
+                            {
+                                "run_id": run_dir.name,
+                                "candidate_id": candidate.candidate_id,
+                                "candidate_sha256": candidate.source_sha256,
+                                "idempotency_key": f"accepted-{state}",
+                                "artifact_id": "art_run-1",
+                                "phase": "started",
+                                "updated_at": "2026-08-03T00:00:00+00:00",
+                            },
+                        )
                     ctx = ToolContext(
                         settings=SimpleNamespace(),
                         run_dir=run_dir,
