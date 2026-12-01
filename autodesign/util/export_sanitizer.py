@@ -39,20 +39,15 @@ if TYPE_CHECKING:  # pragma: no cover - import-cycle guard
 # Placeholder substrings (lowercase) that mark scaffolding the planner
 # forgot to overwrite. Match is `needle in text.lower()` so partial
 # strings ("paper title goes here" inside a longer sentence) still trigger.
+# Only phrases that never occur in real copy belong here.
 PLACEHOLDER_SUBSTRINGS: tuple[str, ...] = (
     "paper title goes here",
     "author one",
     "author two",
     "affiliation goes here",
     "arxiv.org/abs/xxxx",
-    "example@example.com",
-    "contact@example",
-    "@example.org",
-    "@example.com",
-    "yyyy-mm-dd",
     "lorem ipsum",
     "your name here",
-    *(f"annotation {i}" for i in range(1, 21)),
 )
 
 # Regex needles for placeholder PATTERNS that don't survive a fixed-string
@@ -63,6 +58,14 @@ _PLACEHOLDER_REGEXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"x{5,}"),
     # arxiv.org/abs/<anything>.xxxxx (the trailing x's catch the abs id)
     re.compile(r"arxiv\.org/abs/[\w.]*x{4,}", re.IGNORECASE),
+    # placeholder e-mail on the reserved example domain itself, not a real
+    # domain that merely starts with it (alice@examplecorp.com,
+    # bob@example.org.uk)
+    re.compile(r"@example(?:\.(?:com|org|net))?(?![\w-]|\.\w)"),
+    # Scaffold labels that are only placeholders when they ARE the whole
+    # text run: "Annotation 12" is a planner label, while "human annotation
+    # 12,000 samples" or "dates use YYYY-MM-DD" is real copy.
+    re.compile(r"^(?:annotation (?:[1-9]|1\d|20)|yyyy-mm-dd)[.:;,]?$"),
 )
 
 # Debug-named shapes: planner-internal scaffolding ids like

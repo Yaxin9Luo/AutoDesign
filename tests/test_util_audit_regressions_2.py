@@ -99,5 +99,30 @@ class LegacyLayerRoundTripTests(unittest.TestCase):
         self.assertEqual(callout.callout_text, "Best row")
         self.assertTrue(callout.arrow)
 
+
+class ExportSanitizerTests(unittest.TestCase):
+    def test_real_copy_is_not_a_placeholder(self) -> None:
+        for text in (
+            "human annotation 12,000 samples",
+            "Dates use YYYY-MM-DD format",
+            "contact@examplecorp.com",
+            "bob@example.org.uk",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(_is_placeholder_text(text))
+
+    def test_scaffold_placeholders_are_still_caught(self) -> None:
+        for text in (
+            "Annotation 12",
+            "YYYY-MM-DD",
+            "alice@example.org",
+            "example@example.com",
+            "contact@example",
+            "Paper Title Goes Here",
+            "arxiv.org/abs/2026.XXXXX",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_is_placeholder_text(text))
+
 if __name__ == "__main__":
     unittest.main()
