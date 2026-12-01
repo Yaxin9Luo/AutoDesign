@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -339,6 +340,47 @@ class KimiAutoSwitchTests(unittest.IsolatedAsyncioTestCase):
         fresh_backend = make_backend(fresh, fresh.designer_model, role="designer")
         self.assertIs(type(switched_backend), type(fresh_backend))
         self.assertEqual(type(switched_backend).__name__, "AnthropicBackend")
+
+
+class HealthEnvironmentProfileCacheTests(unittest.TestCase):
+    """Finding: every /api/health call re-ran the node / hyperframes / codex
+    probes (0.4-0.85 s) while the launcher's readiness probe allows 1 s."""
+
+    def setUp(self) -> None:
+        patcher = patch.object(web_server, "_HEALTH_ENVIRONMENT_PROFILE_CACHE", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.builds = 0
+
+        def build(**_kwargs: Any) -> dict[str, Any]:
+            self.builds += 1
+            return {"video": {"ready": True, "build": self.builds}}
+
+        patcher = patch.object(web_server, "_environment_profile", side_effect=build)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _health(self) -> dict[str, Any]:
+        return web_server.health(_header_request({}))
+
+    def test_repeated_health_calls_reuse_the_environment_profile(self) -> None:
+        first = self._health()
+        second = self._health()
+        self.assertEqual(self.builds, 1)
+        self.assertEqual(
+            first["backend_profile"]["environment"],
+            second["backend_profile"]["environment"],
+        )
+
+    def test_environment_profile_is_rebuilt_after_ttl_or_path_change(self) -> None:
+        self._health()
+        far_future = time.monotonic() + web_server._HEALTH_ENVIRONMENT_PROFILE_TTL_S + 1
+        with patch.object(web_server.time, "monotonic", return_value=far_future):
+            self._health()
+        self.assertEqual(self.builds, 2)
+        with patch.dict(os.environ, {"PATH": os.environ.get("PATH", "") + os.pathsep + "/x"}):
+            self._health()
+        self.assertEqual(self.builds, 3)
 
 
 if __name__ == "__main__":

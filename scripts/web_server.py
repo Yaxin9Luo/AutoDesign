@@ -237,6 +237,31 @@ def _environment_profile(
     }
 
 
+# `/api/health` reports the environment profile on every call, and building
+# it runs `node`, `hyperframes` and `codex` probes (0.4-0.85 s). The launcher's
+# readiness probe allows 1 s, and the UI calls health on load and on every
+# settings save, so reuse a recent profile for the default environment.
+_HEALTH_ENVIRONMENT_PROFILE_TTL_S = 30.0
+_HEALTH_ENVIRONMENT_PROFILE_LOCK = threading.Lock()
+_HEALTH_ENVIRONMENT_PROFILE_CACHE: tuple[float, str, str] | None = None
+
+
+def _health_environment_profile() -> dict[str, Any]:
+    global _HEALTH_ENVIRONMENT_PROFILE_CACHE
+    path_env = os.environ.get("PATH", "")
+    with _HEALTH_ENVIRONMENT_PROFILE_LOCK:
+        cached = _HEALTH_ENVIRONMENT_PROFILE_CACHE
+        now = time.monotonic()
+        if (
+            cached is None
+            or cached[1] != path_env
+            or now - cached[0] >= _HEALTH_ENVIRONMENT_PROFILE_TTL_S
+        ):
+            cached = (now, path_env, json.dumps(_environment_profile()))
+            _HEALTH_ENVIRONMENT_PROFILE_CACHE = cached
+        return json.loads(cached[2])
+
+
 def _require_artifact_runtime(
     artifact_type: str,
     *,
@@ -4490,7 +4515,7 @@ def health(request: Request) -> dict[str, Any]:
             "code_editor": _code_editor_profile(effective_settings),
             "harness_capabilities": build_coding_harness_capabilities(effective_settings),
             "openresearch": _openresearch_profile(openresearch_settings),
-            "environment": _environment_profile(),
+            "environment": _health_environment_profile(),
         },
     }
 
