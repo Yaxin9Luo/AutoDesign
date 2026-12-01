@@ -721,7 +721,15 @@ def _lock_record_file(handle: BinaryIO) -> None:
             handle.write(b"\0")
             handle.flush()
         handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        # LK_LOCK gives up after ten one-second retries; keep waiting like
+        # the POSIX flock() branch instead of failing a long-held lock.
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EDEADLK:  # EDEADLOCK on Windows
+                    raise
 
 
 def _unlock_record_file(handle: BinaryIO) -> None:

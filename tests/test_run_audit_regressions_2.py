@@ -276,6 +276,123 @@ class TerminalRecoverySweepTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sweeps, [run_id, run_id])
 
 
+class PortableControlWriteTests(unittest.TestCase):
+    def test_portable_control_write_closes_temp_file_before_rename(self) -> None:
+        # The path-based branch runs on Windows, where an open file cannot
+        # be renamed; the temporary descriptor must be closed first.
+        from autodesign import attempt_candidates as attempt_candidates_module
+
+        with tempfile.TemporaryDirectory() as raw:
+            control = Path(raw)
+            context = SimpleNamespace(
+                control_reference=control,
+                assert_unchanged=lambda: None,
+            )
+            real_open = os.open
+            real_replace = os.replace
+            opened: list[int] = []
+            still_open_at_rename: list[bool] = []
+
+            def recording_open(*args, **kwargs):
+                descriptor = real_open(*args, **kwargs)
+                opened.append(descriptor)
+                return descriptor
+
+            def checking_replace(source, destination):
+                try:
+                    os.fstat(opened[-1])
+                except OSError:
+                    still_open_at_rename.append(False)
+                else:
+                    still_open_at_rename.append(True)
+                return real_replace(source, destination)
+
+            with (
+                patch.object(attempt_candidates_module.os, "open", recording_open),
+                patch.object(
+                    attempt_candidates_module.os,
+                    "replace",
+                    checking_replace,
+                ),
+            ):
+                attempt_candidates_module._write_opened_control_json(
+                    context,
+                    "selection.json",
+                    {"state": "requested"},
+                )
+
+            self.assertEqual(still_open_at_rename, [False])
+            self.assertEqual(
+                (control / "selection.json").read_text(encoding="utf-8"),
+                '{\n  "state": "requested"\n}',
+            )
+            self.assertEqual(
+                sorted(path.name for path in control.iterdir()),
+                ["selection.json"],
+            )
+
+
+class PaperBundleOrphanQuarantineTests(unittest.TestCase):
+    def test_orphan_directory_handle_is_closed_before_rename(self) -> None:
+        # Windows cannot rename a directory while a handle to it is open.
+        from autodesign import paper_bundle_jobs as paper_bundle_jobs_module
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "bundles"
+            store = paper_bundle_jobs_module.PaperBundleJobStore(root)
+            (root / "orphan-job").mkdir()
+            real_open_at = paper_bundle_jobs_module._open_directory_at
+            real_close = paper_bundle_jobs_module._close_directory
+            real_replace = paper_bundle_jobs_module._replace_at
+            orphan_handles: list[object] = []
+            closed: list[object] = []
+            open_at_rename: list[bool] = []
+
+            def recording_open_at(parent, name, **kwargs):
+                handle = real_open_at(parent, name, **kwargs)
+                if name == "orphan-job":
+                    orphan_handles.append(handle)
+                return handle
+
+            def recording_close(handle):
+                closed.append(handle)
+                return real_close(handle)
+
+            def checking_replace(source, source_name, destination, destination_name):
+                if source_name == "orphan-job":
+                    open_at_rename.append(
+                        any(handle not in closed for handle in orphan_handles)
+                    )
+                return real_replace(source, source_name, destination, destination_name)
+
+            with (
+                patch.object(
+                    paper_bundle_jobs_module,
+                    "_open_directory_at",
+                    recording_open_at,
+                ),
+                patch.object(
+                    paper_bundle_jobs_module,
+                    "_close_directory",
+                    recording_close,
+                ),
+                patch.object(
+                    paper_bundle_jobs_module,
+                    "_replace_at",
+                    checking_replace,
+                ),
+                store._root_lock() as root_fd,
+            ):
+                store._quarantine_safe_orphans_unlocked(root_fd)
+
+            self.assertEqual(open_at_rename, [False])
+            self.assertFalse((root / "orphan-job").exists())
+            self.assertEqual(
+                [path.name.startswith("orphan-job-") for path in (root / ".quarantine").iterdir()],
+                [True],
+            )
+
+
 class AppendedWorkerEventReadTests(unittest.TestCase):
     def test_reads_only_complete_appended_events(self) -> None:
         from autodesign.run_supervisor import _read_appended_jsonl_events

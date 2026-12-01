@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+import errno
 import hashlib
 import json
 import math
@@ -1905,17 +1906,19 @@ class PaperBundleJobStore:
                     current = _stat_at(root_fd, name)
                     if opened != (current.st_dev, current.st_ino):
                         raise InvalidPaperBundle("orphan directory changed during quarantine")
-                    destination = f"{name}-{uuid4().hex}"
-                    _replace_at(
-                        root_fd,
-                        name,
-                        quarantine_fd,
-                        destination,
-                    )
-                    _fsync_directory(root_fd)
-                    _fsync_directory(quarantine_fd)
                 finally:
+                    # Close before the rename: Windows cannot rename a
+                    # directory while a handle to it is open.
                     _close_directory(candidate_fd)
+                destination = f"{name}-{uuid4().hex}"
+                _replace_at(
+                    root_fd,
+                    name,
+                    quarantine_fd,
+                    destination,
+                )
+                _fsync_directory(root_fd)
+                _fsync_directory(quarantine_fd)
 
     def _quarantine_pending_unlocked(
         self,
@@ -4035,7 +4038,15 @@ def _lock_file(handle: BinaryIO) -> None:
             handle.write(b"\0")
             handle.flush()
         handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        # LK_LOCK gives up after ten one-second retries; keep waiting like
+        # the POSIX flock() branch instead of failing a long-held lock.
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EDEADLK:  # EDEADLOCK on Windows
+                    raise
 
 
 def _unlock_file(handle: BinaryIO) -> None:

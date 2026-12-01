@@ -2652,15 +2652,18 @@ def _write_opened_control_json(
             0o600,
         )
         try:
-            with os.fdopen(descriptor, "wb", closefd=False) as handle:
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-            _validate_regular_file(os.fstat(descriptor))
+            try:
+                with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                _validate_regular_file(os.fstat(descriptor))
+            finally:
+                # Windows cannot rename a file that is still open.
+                os.close(descriptor)
             context.assert_unchanged()
             os.replace(temporary_path, control / name)
         finally:
-            os.close(descriptor)
             try:
                 temporary_path.unlink()
             except FileNotFoundError:
