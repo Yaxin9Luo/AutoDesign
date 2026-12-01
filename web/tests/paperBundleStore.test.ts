@@ -92,8 +92,18 @@ import type {
   Conversation,
   MessageFailure,
   PaperBundleParentState,
+  PaperBundleTask,
 } from "../src/lib/types.ts";
 import type { AttemptCandidateSummary } from "../src/lib/attempt_candidates.ts";
+
+// Writing tasks[type] with a union key needs the per-type map widened.
+type AnyTaskMap = Record<ArtifactType, PaperBundleTask>;
+
+type AttemptLineage = NonNullable<Artifact["attempt_lineage"]>;
+// These fixtures predate the required source_candidate_sha256 and are kept
+// without it, so the store's sha comparisons see exactly what they saw before.
+const lineageWithoutSha = (lineage: Omit<AttemptLineage, "source_candidate_sha256">) =>
+  lineage as AttemptLineage;
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -684,7 +694,7 @@ function setupPreAckCandidatePublication(suffix: string) {
     authoring_run_id: sourceRunId,
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
       run_id: `run_pre_ack_${suffix}_${artifactType}`,
@@ -694,11 +704,11 @@ function setupPreAckCandidatePublication(suffix: string) {
   const draft: Artifact = {
     ...artifact(`pre_ack_draft_${suffix}`, "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: sourceRunId,
       source_attempt: 1,
       source_candidate_id: candidateId,
-    },
+    }),
   };
   resetStore({
     [parentId]: conversation(parentId, { paper_bundle: bundle, pending: true }),
@@ -836,11 +846,11 @@ test("candidate publication fails closed until the exact attempt is loaded", asy
     const draft: Artifact = {
       ...artifact(`fail_closed_${candidateCase.name.replaceAll(" ", "_")}`, "poster"),
       candidate_draft: true,
-      attempt_lineage: {
+      attempt_lineage: lineageWithoutSha({
         source_run_id: sourceRunId,
         source_attempt: 1,
         source_candidate_id: candidateId,
-      },
+      }),
     };
     resetStore({
       fail_closed: conversation("fail_closed", {
@@ -891,12 +901,12 @@ test("candidate draft publication keeps the rendered child target when current c
   const draft: Artifact = {
     ...artifact("render_target_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       status: "draft",
       source_run_id: sourceRunId,
       source_attempt: 1,
       source_candidate_id: candidateId,
-    },
+    }),
   };
   resetStore({
     [parentId]: conversation(parentId, { paper_bundle: bundle }),
@@ -911,12 +921,12 @@ test("candidate draft publication keeps the rendered child target when current c
 
   const published: Artifact = {
     ...artifact("render_target_published", "poster"),
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       status: "published",
       source_run_id: sourceRunId,
       source_attempt: 1,
       source_candidate_id: candidateId,
-    },
+    }),
   };
   const requests: Array<{ url: string; body?: unknown }> = [];
   globalThis.fetch = (async (input, init) => {
@@ -1025,11 +1035,11 @@ test("publishing an attempt fork updates only its Paper All-in-One child", async
   const draft: Artifact = {
     ...artifact("draft_attempt", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: "run_poster_author",
       source_attempt: 2,
       source_candidate_id: "poster-attempt-02",
-    },
+    }),
   };
   resetStore({
     [parentId]: conversation(parentId, {
@@ -1410,11 +1420,11 @@ test("candidate publish cancellation during /start stays cancelling until confir
   const draft: Artifact = {
     ...artifact("publish_cancel_draft", "landing"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: "run_publish_source",
       source_attempt: 2,
       source_candidate_id: "landing-attempt-02",
-    },
+    }),
   };
   resetStore({
     ordinary: conversation("ordinary", {
@@ -1482,11 +1492,11 @@ test("candidate publish persists its job kind, run id, and source before start",
   const draft: Artifact = {
     ...artifact("persist_candidate_draft", "landing"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: "run_persist_candidate_source",
       source_attempt: 2,
       source_candidate_id: "landing-attempt-02",
-    },
+    }),
   };
   resetStore({
     ordinary: conversation("ordinary", {
@@ -1545,11 +1555,11 @@ test("rehydration finishes candidate publish postprocessing from persisted job m
   const draft: Artifact = {
     ...artifact("refresh_candidate_draft", "landing"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: "run_refresh_candidate_source",
       source_attempt: 2,
       source_candidate_id: "landing-attempt-02",
-    },
+    }),
   };
   const persisted = conversation("persisted", {
     messages: [{
@@ -1583,12 +1593,12 @@ test("rehydration finishes candidate publish postprocessing from persisted job m
   }));
   const published: Artifact = {
     ...artifact("refresh_candidate_published", "landing"),
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: "run_refresh_candidate_source",
       source_attempt: 2,
       source_candidate_id: "landing-attempt-02",
       status: "published",
-    },
+    }),
   };
   globalThis.fetch = (async (input) => {
     const url = String(input);
@@ -1746,12 +1756,12 @@ test("a late source failure cannot replace a published attempt fork", async () =
   const draft: Artifact = {
     ...artifact("attempt_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       status: "draft",
       source_run_id: "run_source_poster",
       source_attempt: 2,
       source_candidate_id: "poster-attempt-02",
-    },
+    }),
   };
   useApp.setState((state) => {
     const child = state.conversations[childId];
@@ -1847,7 +1857,7 @@ test("backend-managed candidate publication stays isolated from source ownership
     authoring_run_id: "run_backend_source",
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
       run_id: `run_backend_${artifactType}`,
@@ -2048,7 +2058,7 @@ test("task and bundle cancellation settle both source and derived publication ow
       authoring_run_id: sourceRunId,
     };
     for (const artifactType of ["deck", "landing", "video"] as const) {
-      bundle.tasks[artifactType] = {
+      (bundle.tasks as AnyTaskMap)[artifactType] = {
         ...bundle.tasks[artifactType],
         status: "complete",
         run_id: `run_dual_cancel_${mode}_${artifactType}`,
@@ -2059,11 +2069,11 @@ test("task and bundle cancellation settle both source and derived publication ow
     const draft: Artifact = {
       ...artifact(`dual_cancel_draft_${mode}`, "poster"),
       candidate_draft: true,
-      attempt_lineage: {
+      attempt_lineage: lineageWithoutSha({
         source_run_id: sourceRunId,
         source_attempt: 1,
         source_candidate_id: candidateId,
-      },
+      }),
     };
     resetStore({
       [parentId]: conversation(parentId, { paper_bundle: bundle, pending: true }),
@@ -2262,7 +2272,7 @@ test("bundle cancellation settles a live derived publication after its source ta
     authoring_run_id: sourceRunId,
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
       run_id: `run_terminal_source_${artifactType}`,
@@ -2272,11 +2282,11 @@ test("bundle cancellation settles a live derived publication after its source ta
   const draft: Artifact = {
     ...artifact("terminal_source_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: sourceRunId,
       source_attempt: 1,
       source_candidate_id: candidateId,
-    },
+    }),
   };
   resetStore({
     [parentId]: conversation(parentId, { paper_bundle: bundle, pending: true }),
@@ -2393,7 +2403,7 @@ test("bundle cancellation settles a live derived publication after its source ta
     useApp.getState().runs_progress[`${childId}:candidate-publish`]?.run_id,
     publishRunId,
   );
-  assert.equal(livePublication?.readyState, 1);
+  assert.equal<number | undefined>(livePublication?.readyState, 1);
 
   await useApp.getState().cancelPaperBundle(parentId);
   await tick();
@@ -2443,7 +2453,7 @@ test("reload preserves pending dual cancellation ownership and rejects a stale p
     error: "Cancellation not confirmed: network unavailable",
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
       run_id: `run_cancel_reload_${artifactType}`,
@@ -2453,11 +2463,11 @@ test("reload preserves pending dual cancellation ownership and rejects a stale p
   const draft: Artifact = {
     ...artifact("cancel_reload_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: sourceRunId,
       source_attempt: 1,
       source_candidate_id: "poster-attempt-01",
-    },
+    }),
   };
   const persistedConversations = {
     [parentId]: conversation(parentId, { paper_bundle: bundle, pending: true }),
@@ -2621,7 +2631,7 @@ test("loadServerHistory retains one publication across every late source termina
       authoring_run_id: sourceRunId,
     };
     for (const artifactType of ["deck", "landing", "video"] as const) {
-      bundle.tasks[artifactType] = {
+      (bundle.tasks as AnyTaskMap)[artifactType] = {
         ...bundle.tasks[artifactType],
         status: "complete",
         run_id: `run_recovered_${outcome.name}_${artifactType}`,
@@ -2632,11 +2642,11 @@ test("loadServerHistory retains one publication across every late source termina
     const draft: Artifact = {
       ...artifact(`candidate_recovery_draft_${outcome.name}`, "poster"),
       candidate_draft: true,
-      attempt_lineage: {
+      attempt_lineage: lineageWithoutSha({
         source_run_id: sourceRunId,
         source_attempt: 1,
         source_candidate_id: "poster-attempt-01",
-      },
+      }),
     };
     const persistedConversations = {
       [parentId]: conversation(parentId, { paper_bundle: bundle, pending: true }),
@@ -3439,7 +3449,7 @@ test("retrying one failed bundle task preserves ready siblings and reconciles th
   const parentId = "conv_retry_parent";
   const bundle = createPaperBundleParentState(parentId, "paper.pdf");
   for (const artifactType of ["poster", "deck", "landing"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
       run_id: `run_ready_${artifactType}`,
@@ -3902,8 +3912,10 @@ test("saving an edited bundle artifact promotes the new lineage into its parent 
     native_format: "html",
     native_file_url: "/api/runs/run_poster_old/files/final/poster.html",
     layers: [{
-      id: "title",
-      type: "text",
+      layer_id: "title",
+      name: "Title",
+      kind: "text",
+      z_index: 0,
       text: "Old title",
       bbox: { x: 0, y: 0, w: 100, h: 20 },
     }],
@@ -4165,9 +4177,8 @@ test("job-backed parent bundle Deck save survives recovery and remains the next 
     native_file_url: `/api/files/runs/${savedRunId}/final/deck.html`,
     candidate_draft: true,
     attempt_lineage: {
-      ...sourceArtifact.attempt_lineage,
+      ...sourceArtifact.attempt_lineage!,
       status: "draft",
-      parent_draft_run_id: sourceRunId,
       published_artifact_id_at_fork: sourceArtifactId,
     },
     layers: sourceArtifact.layers.map((layer) => ({
@@ -4287,12 +4298,12 @@ test("server history preserves a Paper All-in-One child draft opened in Canvas",
   const draft: Artifact = {
     ...artifact("canvas_history_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       status: "draft",
       source_run_id: "run_canvas_history_source",
       source_attempt: 1,
       source_candidate_id: "poster-attempt-canvas-history",
-    },
+    }),
   };
   resetStore({
     [parentId]: conversation(parentId, { paper_bundle: bundle }),
@@ -4334,12 +4345,12 @@ test("an in-flight history refresh keeps a candidate draft after the user leaves
   const draft: Artifact = {
     ...artifact("canvas_history_switch_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       status: "draft",
       source_run_id: "run_canvas_history_switch_source",
       source_attempt: 1,
       source_candidate_id: "poster-attempt-canvas-history-switch",
-    },
+    }),
   };
   resetStore({
     [parentId]: conversation(parentId, { paper_bundle: bundle }),
@@ -4651,7 +4662,7 @@ test("server_run history merges into the bundle child matched by message run_id"
     artifact_id: `art_${runId}`,
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   resetStore({
     bundle: conversation("bundle", { paper_bundle: parentBundle }),
@@ -4662,7 +4673,7 @@ test("server_run history merges into the bundle child matched by message run_id"
   const serverArtifact = artifact(runId, "poster");
   const hydratedArtifact: Artifact = {
     ...serverArtifact,
-    layers: [{ id: "layer_1", type: "text", name: "Editable title" }],
+    layers: [{ layer_id: "layer_1", kind: "text", name: "Editable title", z_index: 0 }],
     native_file_url: "/api/runs/recovered/native",
     view_file_url: "/api/runs/recovered/view",
   };
@@ -4769,7 +4780,7 @@ test("server_run terminal history promotes a recovered artifact without replacin
     max_attempts: 12,
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   const selectedArtifact = artifact("selected", "landing");
   const recoveredArtifact = artifact(runId, "poster");
@@ -4854,7 +4865,7 @@ test("server history uses the newer terminal time when a cancelled task is promo
     error: "Run cancelled.",
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   const recoveredArtifact = artifact(runId, "poster");
   resetStore({
@@ -4911,7 +4922,7 @@ test("successful server history clears a stale same-run degraded bundle warning"
     error: "Critic score remained below the quality gate.",
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   const recoveredArtifact = artifact(runId, "poster");
   resetStore({
@@ -4964,7 +4975,7 @@ test("server_run terminal failure does not promote a stale child artifact", asyn
     run_id: runId,
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   const staleArtifact = artifact("stale-child", "poster");
   resetStore({
@@ -5021,7 +5032,7 @@ test("late isolated server_run does not promote into a bundle parent changed aft
     run_id: runId,
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   resetStore({
     bundle: conversation("bundle", { paper_bundle: parentBundle }),
@@ -5428,7 +5439,7 @@ test("Paper All-in-One rejects a conversation with an active PPTX export lock", 
 });
 
 test("PPTX resume shares the conversation lock and releases it after failure", async () => {
-  const source = {
+  const source: Artifact = {
     ...artifact("source", "poster"),
     native_format: "html",
     native_file_url: "/runs/source/poster.html",
@@ -5497,7 +5508,7 @@ test("PPTX resume shares the conversation lock and releases it after failure", a
 });
 
 test("PPTX resume rejects an active paper bundle before state or network mutation", async () => {
-  const source = {
+  const source: Artifact = {
     ...artifact("source", "poster"),
     native_format: "html",
     native_file_url: "/runs/source/poster.html",
@@ -5548,7 +5559,7 @@ test("PPTX resume rejects an active paper bundle before state or network mutatio
 
 test("rehydration converts an ownerless streaming PPTX placeholder into a resumable error", async () => {
   resetStore({ current: conversation("current") }, "current");
-  const source = {
+  const source: Artifact = {
     ...artifact("source", "poster"),
     native_format: "html",
     native_file_url: "/runs/source/poster.html",
@@ -5599,7 +5610,7 @@ test("rehydration converts an ownerless streaming PPTX placeholder into a resuma
 
 test("immediate isolated history keeps a rehydrated orphaned PPTX failure when the server has no match", async () => {
   resetStore({ current: conversation("current") }, "current");
-  const source = {
+  const source: Artifact = {
     ...artifact("source", "poster"),
     native_format: "html",
     native_file_url: "/runs/source/poster.html",
@@ -5657,7 +5668,7 @@ test("immediate isolated history keeps a rehydrated orphaned PPTX failure when t
 
 test("isolated history does not keep a rehydrated orphaned PPTX failure across user scopes", async () => {
   resetStore({ current: conversation("current") }, "current");
-  const source = {
+  const source: Artifact = {
     ...artifact("source", "poster"),
     native_format: "html",
     native_file_url: "/runs/source/poster.html",
@@ -5720,7 +5731,7 @@ test("history merge derives bundle pending and recovers a persisted run idempote
     run_id: "run_recover",
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   resetStore({
     bundle: conversation("bundle", { paper_bundle: parentBundle }),
@@ -5751,7 +5762,7 @@ test("history merge derives bundle pending and recovers a persisted run idempote
   ]);
   await waitFor(
     () => useApp.getState().conversations.bundle.paper_bundle?.kind === "parent"
-      && useApp.getState().conversations.bundle.paper_bundle.tasks.poster.status === "complete",
+      && (useApp.getState().conversations.bundle.paper_bundle as PaperBundleParentState).tasks.poster.status === "complete",
     "persisted bundle run was not recovered",
   );
 
@@ -5772,7 +5783,7 @@ test("SSE disconnect does not start the post-terminal artifact budget", async ()
     run_id: "run_disconnect_recovery",
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   resetStore({
     bundle: conversation("bundle", { paper_bundle: parentBundle }),
@@ -5808,7 +5819,7 @@ test("SSE disconnect does not start the post-terminal artifact budget", async ()
     MockEventSource.instances[0].onerror?.();
     await waitFor(
       () => useApp.getState().conversations.bundle.paper_bundle?.kind === "parent"
-        && useApp.getState().conversations.bundle.paper_bundle.tasks.poster.status === "complete",
+        && (useApp.getState().conversations.bundle.paper_bundle as PaperBundleParentState).tasks.poster.status === "complete",
       "artifact recovery stopped after the SSE disconnected",
     );
   } finally {
@@ -5828,7 +5839,7 @@ test("Paper All-in-One recovery stops after confirmed permanent status failures"
     run_id: runId,
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[artifactType] = {
+    (parentBundle.tasks as AnyTaskMap)[artifactType] = {
       ...parentBundle.tasks[artifactType],
       status: "failed",
     };
@@ -5918,7 +5929,7 @@ test("Paper All-in-One reconciles every durable nonterminal state and preserves 
     run_id: runId,
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[artifactType] = {
+    (parentBundle.tasks as AnyTaskMap)[artifactType] = {
       ...parentBundle.tasks[artifactType],
       status: "failed",
     };
@@ -5926,11 +5937,11 @@ test("Paper All-in-One reconciles every durable nonterminal state and preserves 
   const draft = {
     ...artifact("bundle_reconcile_draft", "poster"),
     candidate_draft: true,
-    attempt_lineage: {
+    attempt_lineage: lineageWithoutSha({
       source_run_id: runId,
       source_attempt: 1,
       source_candidate_id: "poster-attempt-01",
-    },
+    }),
   };
   resetStore({
     bundle: conversation("bundle", { paper_bundle: parentBundle, pending: true }),
@@ -6010,7 +6021,7 @@ test("Paper All-in-One reconciles every durable nonterminal state and preserves 
     MockEventSource.instances.at(-1)?.emit("run.done", { event_id: "bundle-terminal" });
     await waitFor(
       () => useApp.getState().conversations.bundle.paper_bundle?.kind === "parent"
-        && useApp.getState().conversations.bundle.paper_bundle.tasks.poster.status === "complete",
+        && (useApp.getState().conversations.bundle.paper_bundle as PaperBundleParentState).tasks.poster.status === "complete",
       "bundle completion did not win the cancelling transport race",
     );
     assert.equal(useApp.getState().conversations[childId].active_artifact_id, draft.artifact_id);
@@ -6036,7 +6047,7 @@ test("late bundle completion preserves an existing valid parent active artifact"
     run_id: "run_late_deck",
   };
   for (const type of ["landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   const existingArtifact = artifact("manually-selected", "landing");
   const posterArtifact = artifact("poster", "poster");
@@ -6068,7 +6079,7 @@ test("late bundle completion preserves an existing valid parent active artifact"
   await useApp.getState().loadServerHistory();
   await waitFor(
     () => useApp.getState().conversations.bundle.paper_bundle?.kind === "parent"
-      && useApp.getState().conversations.bundle.paper_bundle.tasks.deck.status === "complete",
+      && (useApp.getState().conversations.bundle.paper_bundle as PaperBundleParentState).tasks.deck.status === "complete",
     "late deck run was not recovered",
   );
 
@@ -6089,7 +6100,7 @@ test("rehydration recovers run-backed tasks and interrupts pre-ACK tasks", async
     run_id: "run_hydrate",
   };
   for (const type of ["landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   const persistedConversations = {
     bundle: conversation("bundle", { paper_bundle: parentBundle }),
@@ -6120,7 +6131,7 @@ test("rehydration recovers run-backed tasks and interrupts pre-ACK tasks", async
   await useApp.persist.rehydrate();
   await waitFor(
     () => useApp.getState().conversations.bundle.paper_bundle?.kind === "parent"
-      && useApp.getState().conversations.bundle.paper_bundle.tasks.poster.status === "complete",
+      && (useApp.getState().conversations.bundle.paper_bundle as PaperBundleParentState).tasks.poster.status === "complete",
     "rehydrated run was not recovered",
   );
 
@@ -6581,7 +6592,7 @@ test("Paper All-in-One rehydration preserves terminal timing and attempts", asyn
   resetStore({ base: conversation("base") }, "base");
   const parentBundle = createPaperBundleParentState("bundle", "paper.pdf");
   for (const [index, artifactType] of PAPER_BUNDLE_ARTIFACT_ORDER.entries()) {
-    parentBundle.tasks[artifactType] = {
+    (parentBundle.tasks as AnyTaskMap)[artifactType] = {
       ...parentBundle.tasks[artifactType],
       status: "complete",
       started_at: 1_000 + index,
@@ -6609,7 +6620,7 @@ test("Paper All-in-One rehydration preserves terminal timing and attempts", asyn
   const bundle = useApp.getState().conversations.bundle.paper_bundle;
   assert.equal(bundle?.kind, "parent");
   for (const [index, artifactType] of PAPER_BUNDLE_ARTIFACT_ORDER.entries()) {
-    const task = (bundle as PaperBundleParentState).tasks[artifactType];
+    const task: PaperBundleTask = (bundle as PaperBundleParentState).tasks[artifactType];
     assert.equal(task.started_at, 1_000 + index);
     assert.equal(task.finished_at, 2_000 + index);
     assert.equal(task.attempts, index + 1);
@@ -6702,7 +6713,7 @@ test("Paper All-in-One retries artifact delivery on the same terminal run", asyn
     error: "The artifact could not be delivered.",
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[artifactType] = {
+    (parentBundle.tasks as AnyTaskMap)[artifactType] = {
       ...parentBundle.tasks[artifactType],
       status: "failed",
       terminal: true,
@@ -6965,7 +6976,7 @@ test("Paper All-in-One cancellation transport failure stays visibly unconfirmed"
     run_id: "run_cancel_transport",
   };
   for (const type of ["deck", "landing", "video"] as const) {
-    parentBundle.tasks[type] = { ...parentBundle.tasks[type], status: "failed" };
+    (parentBundle.tasks as AnyTaskMap)[type] = { ...parentBundle.tasks[type], status: "failed" };
   }
   resetStore({
     bundle: conversation("bundle", { paper_bundle: parentBundle, pending: true }),
@@ -7009,7 +7020,7 @@ test("cancelling one Paper All-in-One run leaves its siblings running", async ()
     started_at: 1_000,
   };
   for (const artifactType of ["landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
     };
@@ -7828,7 +7839,7 @@ test("a late successful PPTX /start acknowledgement cannot revive a cancelled ru
     }),
   }, "ordinary");
   let releaseStart!: (response: Response) => void;
-  let startSignal: AbortSignal | null = null;
+  let startSignal = null as AbortSignal | null;
   let artifactReads = 0;
   globalThis.fetch = (async (input, init) => {
     const url = String(input);
@@ -11658,7 +11669,7 @@ function setupTerminalFailedReadyAttempt(suffix: string, currentId?: string) {
     process_free: true,
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "complete",
       run_id: `run_terminal_publish_${suffix}_${artifactType}`,
@@ -12595,7 +12606,7 @@ test("confirmed bundle cancellation preserves a durable direct publication", asy
     process_free: true,
   };
   for (const artifactType of ["deck", "landing", "video"] as const) {
-    bundle.tasks[artifactType] = {
+    (bundle.tasks as AnyTaskMap)[artifactType] = {
       ...bundle.tasks[artifactType],
       status: "running",
       run_id: `run_publication_cancel_${artifactType}`,

@@ -420,7 +420,7 @@ test("resume validates an explicit canvas preset before replacing a stale legacy
   });
   const originalFetch = globalThis.fetch;
   const requests: string[] = [];
-  let generateBody: FormData | null = null;
+  let generateBody = null as FormData | null;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     requests.push(url);
@@ -460,7 +460,7 @@ test("explicit resume joins an already-pending canvas catalog load before genera
   const originalFetch = globalThis.fetch;
   const catalogResponse = deferred<Response>();
   let catalogCalls = 0;
-  let generateBody: FormData | null = null;
+  let generateBody = null as FormData | null;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/canvas-presets?artifact_type=poster") {
@@ -486,7 +486,7 @@ test("explicit resume joins an already-pending canvas catalog load before genera
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(resumeSettled, false);
-    assert.equal(generateBody, null);
+    assert.equal(generateBody as FormData | null, null);
 
     catalogResponse.resolve(new Response(JSON.stringify({
       version: 1,
@@ -587,7 +587,7 @@ test("resume keeps a true legacy template when no canvas selection snapshot exis
   const conversationId = resetStore();
   installFailedPosterResume(conversationId, { template: "cvpr-landscape" });
   const originalFetch = globalThis.fetch;
-  let generateBody: FormData | null = null;
+  let generateBody = null as FormData | null;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     assert.equal(url, "/api/generate");

@@ -8,17 +8,17 @@ import { createServer } from "vite";
 
 import type { HtmlLayoutPatch } from "../src/lib/types.ts";
 
-const window = new Window({ url: "http://localhost/" });
+const happyWindow = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, {
-  window,
-  document: window.document,
-  Node: window.Node,
-  HTMLElement: window.HTMLElement,
-  Event: window.Event,
-  MouseEvent: window.MouseEvent,
-  KeyboardEvent: window.KeyboardEvent,
-  ResizeObserver: window.ResizeObserver,
-  CSS: window.CSS,
+  window: happyWindow,
+  document: happyWindow.document,
+  Node: happyWindow.Node,
+  HTMLElement: happyWindow.HTMLElement,
+  Event: happyWindow.Event,
+  MouseEvent: happyWindow.MouseEvent,
+  KeyboardEvent: happyWindow.KeyboardEvent,
+  ResizeObserver: happyWindow.ResizeObserver,
+  CSS: happyWindow.CSS,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 // react-dom decides at load time whether the DOM supports `input` events, so
@@ -49,7 +49,7 @@ function posterFrame(html: string): HTMLIFrameElement {
 function setColor(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
   setter?.call(input, value);
-  input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 test("PosterStyleEditor keeps the poster's other colours when one colour changes", async () => {
@@ -134,7 +134,7 @@ test("InPlaceEditor drops its HTML undo history when the active artifact changes
     await act(async () => {
       root.render(React.createElement(InPlaceEditor, { iframe: iframe as unknown as HTMLIFrameElement }));
     });
-    await act(async () => { iframe.dispatchEvent(new window.Event("load")); });
+    await act(async () => { iframe.dispatchEvent(new Event("load")); });
     await act(async () => {
       frameDoc.querySelector("[data-layer-id='t1']")!.dispatchEvent(new frameWindow.FocusEvent("focus"));
     });
@@ -149,7 +149,7 @@ test("InPlaceEditor drops its HTML undo history when the active artifact changes
       useApp.setState({ conversations: { c1: conversation("v2") } as never });
     });
     await act(async () => {
-      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "z", metaKey: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
     });
     assert.match(poster().textContent ?? "", /Version two/);
     assert.doesNotMatch(poster().textContent ?? "", /Version one/);
@@ -205,7 +205,7 @@ async function mountLayeredCanvas(layer: Record<string, unknown>) {
 }
 
 function metaKey(key: string) {
-  return new window.KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true });
+  return new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true });
 }
 
 test("Cmd+C with chat text selected copies the text, not the selected canvas layers", async () => {
@@ -248,12 +248,12 @@ test("a bullet text layer shows its text once after an inline edit", async () =>
       useApp.setState({ selected_layer_ids: ["t1"] });
     });
     await act(async () => {
-      mounted.layerEl().dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+      mounted.layerEl().dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     });
     assert.equal(mounted.layerEl().getAttribute("contenteditable"), "true");
     await act(async () => {
       mounted.layerEl().dispatchEvent(
-        new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
     });
     const el = mounted.layerEl();

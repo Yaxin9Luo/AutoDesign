@@ -246,7 +246,7 @@ test("bundle create exposes all run ids and opens four streams before the first 
     if (url === "/api/paper-bundles") {
       const body = JSON.parse(String(init?.body));
       assert.equal(body.job_id, useApp.getState().conversations.bundle.paper_bundle?.kind === "parent"
-        ? useApp.getState().conversations.bundle.paper_bundle.job_id
+        ? (useApp.getState().conversations.bundle.paper_bundle as PaperBundleParentState).job_id
         : undefined);
       assert.deepEqual(Object.keys(body.children).sort(), [...PAPER_BUNDLE_ARTIFACT_ORDER].sort());
       return jsonResponse({
@@ -1809,7 +1809,7 @@ test("late child success from an old job cannot finalize the replacement job", a
   let releaseOldPosterArtifact!: (response: Response) => void;
   let oldPosterArtifactRequested = false;
   let replacementPosterArtifactRequested = false;
-  let replacementPosterArtifactSignal: AbortSignal | null = null;
+  let replacementPosterArtifactSignal = null as AbortSignal | null;
   let posterArtifactCalls = 0;
   const jobIds: string[] = [];
   const startedRuns: string[] = [];

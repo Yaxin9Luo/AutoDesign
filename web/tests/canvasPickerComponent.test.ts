@@ -17,7 +17,7 @@ Object.assign(globalThis, {
   MouseEvent: window.MouseEvent,
   KeyboardEvent: window.KeyboardEvent,
   requestAnimationFrame: (callback: FrameRequestCallback) => window.setTimeout(callback, 0),
-  cancelAnimationFrame: (handle: number) => window.clearTimeout(handle),
+  cancelAnimationFrame: (handle: number) => window.clearTimeout(handle as unknown as NodeJS.Timeout),
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
@@ -115,7 +115,7 @@ async function mountPicker(overrides: Partial<PickerProps> = {}) {
 }
 
 function press(target: Element, key: string) {
-  target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+  target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }) as unknown as Event);
 }
 
 test("mounted CanvasPicker exposes listbox semantics and complete keyboard focus behavior", async () => {

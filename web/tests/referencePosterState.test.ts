@@ -40,7 +40,7 @@ for (const [name, type, code] of [
   ["reference.jpg", "image/png", "reference_mime_mismatch"],
 ] as const) {
   test(`rejects Web reference candidate ${name} as ${code}`, () => {
-    assert.equal(validateWebReferencePosterFile({ name, type }).code, code);
+    assert.deepEqual(validateWebReferencePosterFile({ name, type }), { ok: false, code });
   });
 }
 
