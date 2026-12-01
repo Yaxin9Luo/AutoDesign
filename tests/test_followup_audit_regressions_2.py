@@ -225,13 +225,19 @@ class DeletedConversationServerHistoryTests(unittest.TestCase):
                 mock.patch.object(web_server, "RUNS_DIR", runs_dir),
                 mock.patch.object(web_server, "WEB_HISTORY_PATH", history_path),
                 mock.patch.object(web_server, "_RUN_ACCESS_CONTROL", False),
+                # Design-session logs are read from the boot output directory.
+                mock.patch.object(web_server, "_BOOT_OUT_DIR", root),
             ):
-                before = web_server.history(SimpleNamespace(), limit=25)
+                before = web_server.history(
+                    SimpleNamespace(), limit=25, include_design_sessions=False
+                )
                 self.assertIn("server_run_run_drop", before["conversations"])
 
                 web_server.delete_history_conversation("server_run_run_drop")
                 web_server.delete_history_conversation("conv_saved")
-                after = web_server.history(SimpleNamespace(), limit=25)
+                after = web_server.history(
+                    SimpleNamespace(), limit=25, include_design_sessions=False
+                )
                 with self.assertRaises(web_server.HTTPException) as raised:
                     web_server.history_conversation_detail(
                         "server_run_run_drop", SimpleNamespace()

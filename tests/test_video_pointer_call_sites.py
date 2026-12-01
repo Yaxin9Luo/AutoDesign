@@ -3915,6 +3915,10 @@ class VideoPointerCallSiteRedTests(unittest.TestCase):
                 mock.patch.object(web_server, "RUNS_DIR", runs_dir),
                 mock.patch.object(web_server, "_web_run_runtime", return_value=runtime),
                 mock.patch.object(web_server, "_list_produced_artifacts", return_value=[]),
+                # The monitor logs a design event; keep it out of the real out/.
+                mock.patch.object(
+                    web_server, "_settings_or_boot", return_value=Path(raw_tmp) / "out"
+                ),
             ):
                 asyncio.run(
                     web_server._monitor_supervised_derived_job(

@@ -231,6 +231,8 @@ class VideoWebDeliveryTest(unittest.TestCase):
                 ),
                 patch.object(web_server, "_RUN_ACCESS_CONTROL", False),
                 patch.object(web_server, "_require_artifact_runtime"),
+                # The handler logs a design event; keep it out of the real out/.
+                patch.object(web_server, "_settings_or_boot", return_value=Path(raw_tmp) / "out"),
                 patch.object(
                     web_server,
                     "_demo_register_derived_run_access",
