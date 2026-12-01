@@ -126,6 +126,27 @@ class DenseSynthesisBriefTests(unittest.TestCase):
         self.assertNotIn("generation unification", repr(sections).lower())
 
 
+class VectorRunningHeaderTrimTests(unittest.TestCase):
+    def test_page_top_running_header_below_the_edge_band_is_trimmed(self) -> None:
+        # A page-wide running title at y≈62-74pt on a Letter page sits inside
+        # the vector-trim window (top 82pt) but below the 59.4pt edge band of
+        # the crop-quality rule that used to shadow the trim rule.
+        doc = fitz.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_textbox(
+            fitz.Rect(72, 60, 540, 76),
+            "Scalable Methods for Something Important Under Review at a Venue",
+            fontsize=9,
+        )
+        candidate = fitz.Rect(72, 62, 540, 400)
+
+        trim_y = ingest_document._vector_upper_page_noise_trim_y(page, candidate)
+
+        self.assertIsNotNone(trim_y)
+        self.assertGreater(trim_y, candidate.y0)
+        doc.close()
+
+
 class ReferencesAfterPageTextCapTests(_IngestTestBase):
     def _paper_with_late_references_heading(self) -> Path:
         body_line = "Our method improves accuracy on the benchmark while reducing compute cost overall."

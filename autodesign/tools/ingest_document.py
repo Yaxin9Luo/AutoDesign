@@ -4362,7 +4362,7 @@ def _vector_upper_page_noise_trim_y(
         if _rect_horizontal_overlap(candidate_bbox, rect) < 0.20:
             continue
         text = _clean_space(str(block[4] or ""))
-        if not _looks_like_running_page_header_text(text, rect, page_rect):
+        if not _looks_like_page_top_running_header_text(text, rect, page_rect):
             continue
         trim_candidates.append(rect.y1 + 3.0)
 
@@ -4389,7 +4389,7 @@ def _vector_upper_page_noise_trim_y(
     return trim_y
 
 
-def _looks_like_running_page_header_text(
+def _looks_like_page_top_running_header_text(
     text: str,
     rect: fitz.Rect,
     page_rect: fitz.Rect,
