@@ -44,5 +44,60 @@ class DeckPlannerTests(unittest.TestCase):
         self.assertEqual(plan_deck("Create a poster about representation learning", []), {})
         self.assertTrue(plan_deck("Turn this into a presentation", []))
 
+
+class LegacyLayerRoundTripTests(unittest.TestCase):
+    @staticmethod
+    def _callout() -> LayerNode:
+        return LayerNode(
+            layer_id="c1", name="Callout", kind="callout", z_index=4,
+            bbox=SafeZone(x=10, y=10, w=50, h=50),
+            anchor_layer_id="fig1", callout_style="label", callout_text="Best row",
+            callout_region=SafeZone(x=1, y=2, w=3, h=4), arrow=True,
+        )
+
+    def test_poster_round_trip_keeps_callouts_and_shapes(self) -> None:
+        spec = DesignSpec(
+            brief="x", artifact_type="poster", canvas={"w_px": 1200, "h_px": 1600},
+            palette=[], typography={}, mood=[],
+            layer_graph=[
+                LayerNode(layer_id="fig1", name="Fig", kind="image", z_index=2,
+                          bbox=SafeZone(x=0, y=0, w=100, h=100), src_path="a.png"),
+                self._callout(),
+                LayerNode(layer_id="s1", name="Panel", kind="shape", z_index=1,
+                          bbox=SafeZone(x=0, y=0, w=100, h=100)),
+            ],
+        )
+
+        canonicalize_design_spec(spec, prefer_html_artifact=False)
+        canonicalize_design_spec(spec, prefer_html_artifact=True)
+
+        by_id = {node.layer_id: node for node in spec.layer_graph}
+        self.assertEqual(set(by_id), {"fig1", "c1", "s1"})
+        self.assertEqual(by_id["s1"].kind, "shape")
+        callout = by_id["c1"]
+        self.assertEqual(callout.kind, "callout")
+        self.assertEqual(callout.anchor_layer_id, "fig1")
+        self.assertEqual(callout.callout_style, "label")
+        self.assertEqual(callout.callout_text, "Best row")
+        self.assertIsNone(callout.text)
+        self.assertEqual((callout.callout_region.x, callout.callout_region.h), (1, 4))
+        self.assertTrue(callout.arrow)
+
+    def test_deck_round_trip_keeps_callout_fields(self) -> None:
+        spec = DesignSpec(
+            brief="x", artifact_type="deck", canvas={"w_px": 1920, "h_px": 1080},
+            palette=[], typography={}, mood=[],
+            layer_graph=[LayerNode(layer_id="slide_01", name="S", kind="slide", z_index=0,
+                                   children=[self._callout()])],
+        )
+
+        artifact = layer_graph_to_html_artifact(spec.layer_graph, spec)
+        callout = html_artifact_to_layer_graph(artifact, artifact_type="deck")[0].children[0]
+
+        self.assertEqual(callout.kind, "callout")
+        self.assertEqual(callout.anchor_layer_id, "fig1")
+        self.assertEqual(callout.callout_text, "Best row")
+        self.assertTrue(callout.arrow)
+
 if __name__ == "__main__":
     unittest.main()
