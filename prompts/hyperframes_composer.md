@@ -261,7 +261,7 @@ end must be within 2 seconds of `duration_s` from DESIGN.md.
 - Every scene must preserve the English narration supplied in the scene manifest
   exactly in its `data-narration` attribute.
 - Include exactly one full-composition local narration element using the
-  HyperFrames 0.7.64 media contract:
+  HyperFrames 0.7.86 media contract:
 
 ```html
 <audio

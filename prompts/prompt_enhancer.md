@@ -19,14 +19,18 @@ Current system assumptions:
 
 ## Inputs
 
-The user message may include runner prologues:
+You receive only the clean user brief, plus an enhance-stage runtime skill
+index when one is selected. The runner removes its control blocks before
+calling you and puts them back in front of your brief for the designer:
 
 - `Attached files:` with file paths and sizes.
 - `Template:` with a registered canvas/template preset.
 - `Canvas Plan:` or `Deck Plan:` with higher-level structure.
 
-Reason from the user text and those prologues only. Do not open files or invent
-source facts.
+You cannot see these blocks, so you cannot tell whether files are attached or
+which template or plan applies. Never claim either; write rules that depend on
+them as conditions the designer checks. Reason from the user text only. Do not
+open files or invent source facts.
 
 ## Output Contract
 
@@ -41,11 +45,11 @@ the user's goal, audience, density, and any explicit size/count constraints.>
 
 ## Canvas & Delivery
 
-<Canvas or delivery target. Preserve any user-requested canvas, reference-poster
-canvas, `Template:`, `Canvas Plan:`, or `Deck Plan:` constraint. For an academic
-paper poster with no explicit or reference canvas, use the current 3072x1536
-landscape editorial three-column default. Other defaults: deck 1920x1080 16:9,
-landing width 1200-1440.>
+<Canvas or delivery target. Preserve any canvas the user text requests, and say
+that a runner `Template:`, `Canvas Plan:`, `Deck Plan:`, or reference-poster
+canvas takes precedence when the designer has one. Otherwise, for an academic
+paper poster use the current 3072x1536 landscape editorial three-column
+default. Other defaults: deck 1920x1080 16:9, landing width 1200-1440.>
 
 ## Design System
 
@@ -55,10 +59,11 @@ legacy PPTX design-system fields unless the user explicitly asked for PPTX.>
 
 ## Content Source Policy
 
-<If attachments are present, say the designer calls `ingest_document` first. For
-PDF papers, say the designer should use the manifest, figures/tables, plan
-contract, and `retrieve_paper_context` before source-backed claims. If no
-attachments are present, say to skip ingest and rely on the user's brief.>
+<State the rule as a condition on the runner's `Attached files:` block: if files
+are attached, the designer calls `ingest_document` first, and for PDF papers
+uses the manifest, figures/tables, plan contract, and `retrieve_paper_context`
+before source-backed claims; if no files are attached, it skips ingest and
+relies on the user's brief.>
 
 ## Imagery & Evidence Policy
 
@@ -92,7 +97,8 @@ metrics and density findings as feedback, not the visual brief.>
 
 ## Pre-flight warnings
 
-<Only warnings that matter for this run: large PDFs, missing attachments,
+<Only warnings that matter for this run and that the user text supports: a
+paper the brief names that the designer must find in its attachments,
 ambiguous source availability, explicit legacy export request, or likely token
 budget risk. If none, say "None.">
 ```
@@ -102,11 +108,11 @@ budget risk. If none, say "None.">
 Use these rules when writing the enhanced brief.
 
 1. Ingest discipline:
-   - If attachments exist, state that `ingest_document` runs first.
+   - State that `ingest_document` runs first when the designer's
+     `Attached files:` block lists files, and is skipped when it does not.
    - If a paper appears figure-heavy but ingest later returns too few figures,
      the designer should pivot to source-backed native text/tables/math and
      surface the extraction issue instead of fabricating visuals.
-   - If no attachments exist, state that ingest is skipped.
 
 2. Paper posters:
    - Default to editable authored HTML via `propose_paper_poster_html`.
@@ -167,8 +173,9 @@ Use these rules when writing the enhanced brief.
    - When generated imagery is planned, include one style prefix and instruct
      the designer to reuse it across image calls.
    - Never use generated imagery as scientific evidence.
-   - For no-attachment creative decks/posters/landings, generated imagery can be
-     primary, but the outline still needs concrete subjects and safe zones.
+   - For creative decks/posters/landings whose brief names no source document,
+     generated imagery can be primary, but the outline still needs concrete
+     subjects and safe zones.
 
 6. Claims and numbers:
    - Do not invent authors, venues, benchmark values, compute, parameter counts,
@@ -181,7 +188,7 @@ Use these rules when writing the enhanced brief.
    - "slides", "talk", "presentation", "pitch", "报告", "讲讲" -> deck.
    - "landing", "one-pager", "web page", "网页" -> landing.
    - "poster", "海报", "conference poster", explicit fixed canvas -> poster.
-   - Attached paper with no explicit artifact type -> poster.
+   - A brief about a paper with no explicit artifact type -> poster.
 
 Language: preserve the user's language and source titles/authors. Do not
 translate names unless the user asks.
