@@ -117,6 +117,15 @@ class MergedPaperMemoryChunkIdTests(unittest.TestCase):
             self.assertEqual(chunk["chunk_id"], f"paper:{chunk['id']}")
 
 
+class DenseSynthesisBriefTests(unittest.TestCase):
+    def test_synthesis_section_has_no_paper_specific_title(self) -> None:
+        sections = ingest_document._dense_synthesis_sections(
+            {}, recommended_figures={}, selected_visuals=[],
+        )
+
+        self.assertNotIn("generation unification", repr(sections).lower())
+
+
 class ReferencesAfterPageTextCapTests(_IngestTestBase):
     def _paper_with_late_references_heading(self) -> Path:
         body_line = "Our method improves accuracy on the benchmark while reducing compute cost overall."

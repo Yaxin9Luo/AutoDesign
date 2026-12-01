@@ -9539,11 +9539,11 @@ def _dense_synthesis_sections(
         ),
         _poster_section(
             "synthesis_takeaway",
-            "Understanding Generation Unification",
+            "Synthesis Takeaway",
             recommended_text_units,
             buckets=("takeaways", "evidence"),
             visual_ids=[],
-            purpose="Understanding generation unification: close the research story with implications, strongest evidence, and what the result enables.",
+            purpose="Close the research story with implications, strongest evidence, and what the result enables.",
             bullet_limit=5,
         ),
     ]
