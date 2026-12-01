@@ -365,8 +365,10 @@ cmd_doctor() {
 run_cli() {
   need_cmd uv
   migrate_legacy_state
-  cd "${REPO_ROOT}"
-  exec uv --cache-dir "${REPO_ROOT}/.uv-cache" run python -m autodesign "$@"
+  # Stay in the caller's directory so relative paths such as --from-file
+  # resolve where the user typed them; -P keeps that directory off sys.path.
+  exec uv --cache-dir "${REPO_ROOT}/.uv-cache" --project "${REPO_ROOT}" \
+    run python -P -m autodesign "$@"
 }
 
 command_name="${1:-start}"
