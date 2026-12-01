@@ -593,21 +593,6 @@ _INLINE_CAPTION_REFERENCE_START_RE = re.compile(
     rf"(?i)^\s*(?:(?:in|from|see|cf\.?|refer to|according to|as shown in|as reported in)\s+)"
     rf"(?:fig(?:ure)?\.?|table)\s*{_CAPTION_LABEL_PATTERN}\b"
 )
-_ANCHOR_PRIORITY_KEYWORDS = (
-    "overview",
-    "architecture",
-    "method",
-    "pipeline",
-    "framework",
-    "benchmark",
-    "comparison",
-    "ablation",
-    "results",
-    "result",
-    "performance",
-)
-
-
 # Caption recovery asks the same few pages for "blocks"/"dict" text hundreds
 # of times. Inside `_cached_page_text()` each (document, page, option) is
 # extracted once; outside it `_page_text` is a plain `page.get_text` call.
@@ -1132,16 +1117,6 @@ def _captioned_source_table(candidate: PdfTableCandidate, group: CaptionedVisual
         source_group_caption=group.caption_text,
         source_group_source=group.source,
     )
-
-
-def _caption_anchor_visual_bbox(
-    page: fitz.Page,
-    caption_rect: fitz.Rect,
-    *,
-    kind: str,
-) -> fitz.Rect | None:
-    bbox, _reason = _caption_anchor_visual_bbox_with_reason(page, caption_rect, kind=kind)
-    return bbox
 
 
 def _caption_anchor_visual_bbox_with_reason(
@@ -3344,12 +3319,6 @@ def _render_anchor_crop(page: fitz.Page, bbox: fitz.Rect, path: Path) -> tuple[i
             error=f"{type(exc).__name__}: {exc}"[:200],
         )
         return None
-
-
-def _anchor_crop_name(anchor: dict[str, Any], prefix: str) -> str:
-    label = re.sub(r"[^a-zA-Z0-9]+", "_", str(anchor.get("label") or "x")).strip("_") or "x"
-    page = int(anchor.get("page") or 0)
-    return f"p{page:03d}_anchor_{prefix}_{label}.png"
 
 
 def dedup_tables_against_figures(
