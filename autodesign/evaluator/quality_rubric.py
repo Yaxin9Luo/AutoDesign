@@ -360,6 +360,10 @@ def aggregate_final(
     dim_scores: list[RubricDimensionScore] = []
     scored_weight = 0.0
     weighted = 0.0
+    # Benchmark dimensions without their score (a missing deterministic component
+    # or a missing/failed judge result). The weighted mean below only covers the
+    # scored weight, so such a report must not get a benchmark overall at all.
+    incomplete_dimensions: list[str] = []
     for dim in DIMENSIONS:
         det = components.get(dim.id) if isinstance(components.get(dim.id), dict) else None
         det_score = det.get("score_0_10") if det else None
@@ -386,6 +390,10 @@ def aggregate_final(
                     status = str(det.get("status"))
             else:
                 status = "needs_judge"
+            if mode == "benchmark" and subj_score is None and final_score is not None:
+                status = "needs_judge"
+        if mode == "benchmark" and (final_score is None or (dim.subjective and subj_score is None)):
+            incomplete_dimensions.append(dim.id)
 
         cap = _float_or_none(dimension_caps.get(dim.id) if isinstance(dimension_caps, dict) else None)
         cap_sources = _cap_sources_for_dimension(
@@ -450,6 +458,8 @@ def aggregate_final(
     findings = _collect_findings(deterministic, judge_report)
 
     overall = round(100.0 * weighted / scored_weight, 2) if scored_weight > 0 else None
+    if incomplete_dimensions:
+        overall = None
     layout_overall_ceiling = _float_or_none(layout_cap_policy.get("overall_ceiling"))
     if overall is not None and layout_overall_ceiling is not None:
         overall = min(overall, layout_overall_ceiling)
