@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import errno
 import os
 from pathlib import Path
@@ -20,8 +21,10 @@ from autodesign.attempt_selection import (
     transition_selection,
 )
 from autodesign.run_control import RunCancelled, RunControlError, RunControlStore
+from autodesign.run_supervisor import RunSupervisor
 from autodesign.tools._contract import ToolContext
 from autodesign.tools.finalize import finalize
+from autodesign.util.logging import read_jsonl_events
 from tests.test_video_runner_finalize import _context, _install_passed_delivery
 
 
@@ -180,6 +183,124 @@ class RunControlUnknownRunTests(unittest.TestCase):
             self.assertEqual(list(runs_dir.iterdir()), [])
             reserved = store.reserve("unknown-run", "poster")
             self.assertEqual(store.read("unknown-run"), reserved)
+
+
+class RecoverCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_recover_propagates_its_own_cancellation(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            runs_dir = Path(raw)
+            run_id = "recover-cancelled"
+            store = RunControlStore(runs_dir)
+            queued = store.reserve(run_id, "poster", initial_state="queued")
+            running = store.transition(run_id, queued, "running")
+            store.transition(run_id, running, "failed", publishable=False)
+            supervisor = RunSupervisor(runs_dir, control_store=store, grace_s=0.2)
+            monitor_cancelled_once = asyncio.Event()
+
+            async def stubborn_monitor() -> None:
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    # Absorb recover()'s own cancel so its second wait runs.
+                    monitor_cancelled_once.set()
+                await asyncio.sleep(30)
+
+            monitor = asyncio.create_task(stubborn_monitor())
+            supervisor._active[run_id] = SimpleNamespace(
+                process=SimpleNamespace(returncode=0),
+                monitor_task=monitor,
+            )
+            recovery = asyncio.create_task(supervisor.recover(run_id))
+            await asyncio.wait_for(monitor_cancelled_once.wait(), timeout=5)
+            recovery.cancel()
+
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(recovery, timeout=5)
+            self.assertTrue(monitor.done())
+
+
+class TerminalRecoverySweepTests(unittest.IsolatedAsyncioTestCase):
+    async def test_repeat_recover_of_clean_terminal_run_skips_process_sweep(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            runs_dir = Path(raw)
+            run_id = "finished-run"
+            store = RunControlStore(runs_dir)
+            queued = store.reserve(run_id, "poster", initial_state="queued")
+            running = store.transition(run_id, queued, "running")
+            store.transition(run_id, running, "cancelling")
+            store.finalize_cancel(run_id, {"termination_verified": True})
+            supervisor = RunSupervisor(runs_dir, control_store=store)
+            sweeps: list[str] = []
+            real_sweep = supervisor._terminate_recovered_worker
+
+            async def counting_sweep(target: str, record) -> bool:
+                sweeps.append(target)
+                return await real_sweep(target, record)
+
+            supervisor._terminate_recovered_worker = counting_sweep
+
+            await supervisor.recover(run_id)
+            await supervisor.recover(run_id)
+            await supervisor.recover(run_id)
+
+            self.assertEqual(sweeps, [run_id])
+            terminal = [
+                event
+                for event in read_jsonl_events(runs_dir / run_id / "run_events.jsonl")
+                if event.get("event") == "run.cancelled"
+            ]
+            self.assertEqual(len(terminal), 1)
+
+    async def test_unverified_terminal_recovery_is_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            runs_dir = Path(raw)
+            run_id = "unverified-run"
+            store = RunControlStore(runs_dir)
+            queued = store.reserve(run_id, "poster", initial_state="queued")
+            running = store.transition(run_id, queued, "running")
+            store.transition(run_id, running, "failed", publishable=False)
+            supervisor = RunSupervisor(runs_dir, control_store=store)
+            sweeps: list[str] = []
+
+            async def failing_sweep(target: str, _record) -> bool:
+                sweeps.append(target)
+                return False
+
+            supervisor._terminate_recovered_worker = failing_sweep
+
+            await supervisor.recover(run_id)
+            await supervisor.recover(run_id)
+
+            self.assertEqual(sweeps, [run_id, run_id])
+
+
+class AppendedWorkerEventReadTests(unittest.TestCase):
+    def test_reads_only_complete_appended_events(self) -> None:
+        from autodesign.run_supervisor import _read_appended_jsonl_events
+
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "worker_events.jsonl"
+            events, position = _read_appended_jsonl_events(path, (None, 0))
+            self.assertEqual(events, [])
+
+            path.write_bytes(b'{"seq": 1}\n{"seq": 2')
+            events, position = _read_appended_jsonl_events(path, position)
+            self.assertEqual(events, [{"seq": 1}])
+
+            with path.open("ab") as handle:
+                handle.write(b'}\n{"seq": 3}\n')
+            events, position = _read_appended_jsonl_events(path, position)
+            self.assertEqual(events, [{"seq": 2}, {"seq": 3}])
+            events, position = _read_appended_jsonl_events(path, position)
+            self.assertEqual(events, [])
+
+            replacement = Path(raw) / "replacement.jsonl"
+            replacement.write_bytes(b'{"seq": 9}\n')
+            os.replace(replacement, path)
+            events, position = _read_appended_jsonl_events(path, position)
+            self.assertEqual(events, [{"seq": 9}])
 
 
 if __name__ == "__main__":
