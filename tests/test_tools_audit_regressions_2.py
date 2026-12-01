@@ -127,5 +127,51 @@ class VideoProbeTests(unittest.TestCase):
         self.assertNotIn("-count_frames", commands[0])
 
 
+def _deck_blocks() -> list[dict[str, object]]:
+    return [
+        {"block_id": "title", "kind": "text", "role": "title", "text": "Title"},
+        {"block_id": "sub", "kind": "text", "role": "subtitle", "text": "Subtitle"},
+        *({"block_id": f"t{i}", "kind": "text", "role": "body", "text": "Body"} for i in range(3)),
+        *({"block_id": f"m{i}", "kind": "metric", "role": "metric", "text": "42%"} for i in range(2)),
+        *({"block_id": f"v{i}", "kind": "image", "role": "figure"} for i in range(2)),
+    ]
+
+
+class DeckDefaultLayoutTests(unittest.TestCase):
+    theme = {"display_font": "Inter", "body_font": "Inter"}
+
+    def _layout(self, layout: str, w: int, h: int) -> list[object]:
+        from autodesign.tools.deck_html_renderer import _layout_implicit_blocks
+
+        return _layout_implicit_blocks(
+            "s1", layout, _deck_blocks(), slide_w=w, slide_h=h, theme=self.theme,
+        )
+
+    def test_every_default_layout_places_every_block(self) -> None:
+        from autodesign.tools.deck_html_renderer import _LAYOUTS
+
+        expected = sorted(str(b["block_id"]) for b in _deck_blocks())
+        for layout in sorted(_LAYOUTS):
+            with self.subTest(layout=layout):
+                placed = sorted(p.block_id for p in self._layout(layout, 1920, 1080))
+                self.assertEqual(placed, expected)
+
+    def test_default_layouts_scale_to_the_slide_size(self) -> None:
+        from autodesign.tools.deck_html_renderer import _LAYOUTS
+
+        for layout in sorted(_LAYOUTS):
+            with self.subTest(layout=layout):
+                base = {p.block_id: p for p in self._layout(layout, 1920, 1080)}
+                small = {p.block_id: p for p in self._layout(layout, 1280, 720)}
+                for block_id, p in small.items():
+                    for key in ("x", "y", "w", "h"):
+                        self.assertAlmostEqual(
+                            p.bbox[key], base[block_id].bbox[key] * 2 / 3, delta=1,
+                        )
+                    self.assertAlmostEqual(
+                        p.font_size_px, base[block_id].font_size_px * 2 / 3, delta=1,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

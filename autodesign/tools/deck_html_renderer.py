@@ -20,6 +20,8 @@ from ._font_embed import build_font_face_css
 from ..util.html_artifact import deck_data_from_spec
 
 
+_BASE_SLIDE_W = 1920
+_BASE_SLIDE_H = 1080
 _LAYOUTS = {
     "full_bleed_cover",
     "editorial_split",
@@ -574,6 +576,23 @@ def _layout_implicit_blocks(
     visual_blocks = [b for b in blocks if b.get("kind") in {"image", "table", "shape"}]
     metric_blocks = [b for b in blocks if b.get("kind") == "metric"]
     placements: list[DeckHtmlPlacement] = []
+    # Layout coordinates below are authored on a 1920x1080 grid and scaled to
+    # the actual slide size (boxes and default font sizes).
+    sx = slide_w / _BASE_SLIDE_W
+    sy = slide_h / _BASE_SLIDE_H
+    font_scale = min(sx, sy)
+
+    def place(block: dict[str, Any], box: dict[str, int]) -> None:
+        placement = _placement(slide_id, block, {
+            "x": round(box["x"] * sx),
+            "y": round(box["y"] * sy),
+            "w": max(1, round(box["w"] * sx)),
+            "h": max(1, round(box["h"] * sy)),
+        }, theme)
+        style = block.get("style") if isinstance(block.get("style"), dict) else {}
+        if font_scale != 1 and not style.get("font_size_px") and placement.font_size_px:
+            placement.font_size_px = max(1, round(placement.font_size_px * font_scale))
+        placements.append(placement)
 
     def add_stack(items: list[dict[str, Any]], x: int, y: int, w: int, h: int, gap: int = 28) -> None:
         if not items:
@@ -581,56 +600,52 @@ def _layout_implicit_blocks(
         heights = [_block_height(b, h, len(items)) for b in items]
         cur = y
         for b, bh in zip(items, heights):
-            placements.append(_placement(slide_id, b, {"x": x, "y": cur, "w": w, "h": bh}, theme))
+            place(b, {"x": x, "y": cur, "w": w, "h": bh})
             cur += bh + gap
+
+    def add_grid(items: list[dict[str, Any]], x: int, y: int, w: int, h: int, *, max_cols: int = 2) -> None:
+        for b, box in zip(items, _grid_boxes(x, y, w, h, len(items), max_cols=max_cols)):
+            place(b, box)
 
     if layout == "full_bleed_cover":
         for b in visual_blocks[:1]:
-            placements.append(_placement(slide_id, b, {"x": 0, "y": 0, "w": slide_w, "h": slide_h}, theme))
+            place(b, {"x": 0, "y": 0, "w": _BASE_SLIDE_W, "h": _BASE_SLIDE_H})
+        add_grid(visual_blocks[1:], 1180, 80, 640, 460, max_cols=3)
         add_stack(text_blocks + metric_blocks, 120, 620, 1420, 330, gap=22)
     elif layout == "visual_grid":
         add_stack(text_blocks[:2], 110, 70, 1700, 150, gap=14)
-        grid = _grid_boxes(110, 300, 1700, 650, max(1, len(visual_blocks)))
-        for b, box in zip(visual_blocks, grid):
-            placements.append(_placement(slide_id, b, box, theme))
+        add_grid(visual_blocks, 110, 300, 1700, 650)
         add_stack(metric_blocks + text_blocks[2:], 110, 970, 1700, 70, gap=12)
     elif layout == "metric_cards":
         add_stack(text_blocks[:2], 110, 80, 1700, 170, gap=16)
-        cards = metric_blocks or text_blocks[2:]
-        grid = _grid_boxes(110, 330, 1700, 420, max(1, len(cards)), max_cols=4)
-        for b, box in zip(cards, grid):
-            placements.append(_placement(slide_id, b, box, theme))
-        for b, box in zip(visual_blocks, _grid_boxes(110, 800, 1700, 190, max(1, len(visual_blocks)), max_cols=3)):
-            placements.append(_placement(slide_id, b, box, theme))
+        add_grid(metric_blocks + text_blocks[2:], 110, 330, 1700, 420, max_cols=4)
+        add_grid(visual_blocks, 110, 800, 1700, 190, max_cols=3)
     elif layout == "comparison":
         add_stack(text_blocks[:1], 110, 70, 1700, 140, gap=12)
         left = (text_blocks[1::2] + metric_blocks[::2]) or text_blocks[1:2]
-        right = (text_blocks[2::2] + metric_blocks[1::2]) or visual_blocks[:1]
+        right = text_blocks[2::2] + metric_blocks[1::2]
+        extra_visuals = visual_blocks
+        if not right:
+            right, extra_visuals = visual_blocks[:1], visual_blocks[1:]
         add_stack(left, 110, 290, 790, 650, gap=24)
         add_stack(right, 1020, 290, 790, 650, gap=24)
-        for b, box in zip(visual_blocks[1:], _grid_boxes(1020, 760, 790, 220, len(visual_blocks[1:]), max_cols=2)):
-            placements.append(_placement(slide_id, b, box, theme))
+        add_grid(extra_visuals, 1020, 760, 790, 220)
     elif layout in {"timeline", "process_flow"}:
         add_stack(text_blocks[:2], 110, 70, 1700, 160, gap=14)
-        steps = metric_blocks or text_blocks[2:] or visual_blocks
-        boxes = _grid_boxes(110, 360, 1700, 470, max(1, len(steps)), max_cols=5)
-        for b, box in zip(steps, boxes):
-            placements.append(_placement(slide_id, b, box, theme))
-        for b, box in zip(visual_blocks if steps is not visual_blocks else [], _grid_boxes(110, 860, 1700, 150, len(visual_blocks), max_cols=4)):
-            placements.append(_placement(slide_id, b, box, theme))
+        steps = (metric_blocks + text_blocks[2:]) or visual_blocks
+        add_grid(steps, 110, 360, 1700, 470, max_cols=5)
+        if steps is not visual_blocks:
+            add_grid(visual_blocks, 110, 860, 1700, 150, max_cols=4)
     elif layout == "closing_action":
         add_stack(text_blocks[:2], 210, 260, 1500, 250, gap=18)
         add_stack(metric_blocks + text_blocks[2:], 360, 570, 1200, 300, gap=18)
-        for b in visual_blocks[:1]:
-            placements.append(_placement(slide_id, b, {"x": 1350, "y": 120, "w": 390, "h": 260}, theme))
+        add_grid(visual_blocks, 1350, 120, 390, 260)
     else:
         # Editorial split defaults to a strong visual panel and varied text stack.
         if visual_blocks:
-            for b in visual_blocks[:1]:
-                placements.append(_placement(slide_id, b, {"x": 1010, "y": 110, "w": 780, "h": 820}, theme))
+            place(visual_blocks[0], {"x": 1010, "y": 110, "w": 780, "h": 820})
             add_stack(text_blocks + metric_blocks, 110, 110, 790, 820, gap=28)
-            for b, box in zip(visual_blocks[1:], _grid_boxes(1010, 760, 780, 170, len(visual_blocks[1:]), max_cols=3)):
-                placements.append(_placement(slide_id, b, box, theme))
+            add_grid(visual_blocks[1:], 1010, 760, 780, 170, max_cols=3)
         else:
             add_stack(text_blocks + metric_blocks, 210, 160, 1500, 740, gap=30)
 
