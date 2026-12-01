@@ -148,5 +148,54 @@ class RunTelemetryTests(unittest.TestCase):
         self.assertEqual(summary["terminal_status"], "pass")
         self.assertEqual(summary["model_usage"]["m"]["input_tokens"], 100)
 
+
+class EventLogTests(unittest.TestCase):
+    GOLDEN = (
+        '{"event": "a", "ts": "t", "path": "/x", "event_id": "e1", "seq": 1}\n'
+        '{"event": "b", "msg": "中文", "event_id": "e2", "seq": 2}\n'
+        '{"event": "ext", "event_id": "x1", "seq": 7}\n'
+        '{"event": "c", "event_id": "e3", "seq": 8}\n'
+        '{"event": "d", "event_id": "e4", "seq": 9}\n'
+    ).encode("utf-8")
+
+    def test_event_file_bytes_match_the_previous_format(self) -> None:
+        # GOLDEN and the return values were produced by the pre-cache code.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run" / "run_events.jsonl"
+            append = event_log.append_jsonl_event
+            returned = [
+                append(path, {"event": "a", "ts": "t", "path": Path("/x")}, event_id="e1"),
+                append(path, {"event": "b", "msg": "中文"}, event_id="e2"),
+                append(path, {"event": "dup"}, event_id="e1"),
+            ]
+            with path.open("ab") as handle:  # another process appends
+                handle.write(b'{"event": "ext", "event_id": "x1", "seq": 7}\n')
+            returned.append(append(path, {"event": "c"}, event_id="e3"))
+            returned.append(append(path, {"event": "dup2"}, event_id="x1"))
+            with path.open("ab") as handle:  # torn line left by a crash
+                handle.write(b'{"event": "torn"')
+            returned.append(append(path, {"event": "d"}, event_id="e4"))
+            returned.append(append(path, {"event": "dup3"}, event_id="e4"))
+
+            self.assertEqual(path.read_bytes(), self.GOLDEN)
+            self.assertEqual(returned[2], {"event": "a", "ts": "t", "path": "/x", "event_id": "e1", "seq": 1})
+            self.assertEqual(returned[4], {"event": "ext", "event_id": "x1", "seq": 7})
+            self.assertEqual([r["seq"] for r in returned], [1, 2, 1, 8, 7, 9, 9])
+
+            path.write_bytes(b'{"event": "z", "event_id": "z1", "seq": 3}\n')  # rewritten elsewhere
+            self.assertEqual(append(path, {"event": "f"}, event_id="e5")["seq"], 4)
+
+    def test_consecutive_appends_do_not_reparse_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run_events.jsonl"
+            event_log.append_jsonl_event(path, {"event": "first"})
+            with mock.patch.object(
+                event_log, "_decode_jsonl_prefix", wraps=event_log._decode_jsonl_prefix,
+            ) as decode:
+                for index in range(50):
+                    event_log.append_jsonl_event(path, {"event": "tick", "i": index})
+            self.assertEqual(decode.call_count, 0)
+            self.assertEqual(len(event_log.read_jsonl_events(path)), 51)
+
 if __name__ == "__main__":
     unittest.main()
