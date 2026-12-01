@@ -3153,11 +3153,6 @@ def _is_truthy_attr(value: Any) -> bool:
     return str(value).strip().lower() not in {"", "0", "false", "no", "off"}
 
 
-def _normalize_authored_html_document(body_html: str, css: str) -> tuple[str, str]:
-    body, normalized_css, _root_shell = _normalize_authored_html_document_with_root_shell(body_html, css)
-    return body, normalized_css
-
-
 def _normalize_authored_html_document_with_root_shell(body_html: str, css: str) -> tuple[str, str, dict[str, Any] | None]:
     soup = BeautifulSoup(str(body_html or ""), "html.parser")
     # Drop author scaffolding comments (section banners like `<!-- BODY -->`,
@@ -3707,65 +3702,6 @@ def _identity_header_logo_rail_text_parent(tag: Tag, header: Tag) -> bool:
     return False
 
 
-def _identity_header_compact_badge_text_allowed(tag: Tag, text: str, ctx: ToolContext | None = None) -> bool:
-    clean = " ".join(str(text or "").split())
-    if not clean:
-        return True
-    words = _visible_word_count(clean)
-    if _IDENTITY_HEADER_FORBIDDEN_TEXT_RE.search(clean):
-        return False
-    if _IDENTITY_HEADER_DISALLOWED_METADATA_RE.search(clean):
-        return False
-    if _IDENTITY_HEADER_NONIDENTITY_TOPIC_RE.search(clean) and not _IDENTITY_HEADER_IDENTITY_TEXT_RE.search(clean):
-        return False
-    if _identity_header_verified_metadata_label_allowed(clean, ctx):
-        return True
-    if words <= 2 and _IDENTITY_HEADER_IDENTITY_TEXT_RE.search(clean):
-        return True
-    role_blob = _semantic_role_blob(tag).replace("_", "-")
-    if (
-        any(token in role_blob for token in ("text-badge", "venue-badge", "source-badge", "identity-badge", "badge"))
-        and words <= 3
-        and _IDENTITY_HEADER_IDENTITY_TEXT_RE.search(clean)
-    ):
-        return True
-    return False
-
-
-def _identity_header_verified_metadata_label_allowed(text: str, ctx: ToolContext | None) -> bool:
-    if ctx is None or not isinstance(ctx.state, dict):
-        return False
-    if _visible_word_count(text) > 8:
-        return False
-    key = _identity_header_label_key(text)
-    if not key:
-        return False
-    labels: set[str] = set()
-
-    def add(value: Any) -> None:
-        label_key = _identity_header_label_key(value)
-        if label_key:
-            labels.add(label_key)
-
-    rendered = ctx.state.get("rendered_layers")
-    if isinstance(rendered, dict):
-        for layer in rendered.values():
-            if not isinstance(layer, dict) or not layer.get("is_identity_asset"):
-                continue
-            if layer.get("identity_allowed_to_place") is False:
-                continue
-            for field in ("identity_entity_name", "entity_name", "label", "name"):
-                add(layer.get(field))
-    return key in labels
-
-
-def _identity_header_label_key(value: Any) -> str:
-    text = " ".join(str(value or "").split()).lower()
-    if not text:
-        return ""
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
-
-
 def _looks_like_author_list(text: str) -> bool:
     clean = re.sub(r"[\d¹²³⁴⁵⁶⁷⁸⁹⁰*†‡§]+", "", text or "")
     parts = [
@@ -3832,22 +3768,6 @@ def _is_identity_header_container(tag: Tag) -> bool:
         for key in ("data-panel-role", "data-role", "data-slot-id", "data-block-id")
     ).strip().lower().replace("-", "_")
     return "identity_header" in role or "title_meta" in role
-
-
-def _is_identity_header_asset_tag(tag: Tag, ctx: ToolContext) -> bool:
-    source_id = _source_id_for_tag_or_descendant(tag, ctx)
-    if source_id and _is_source_visual_id(source_id):
-        return _is_explicit_identity_asset_source_id(source_id, ctx)
-    if source_id and _is_explicit_identity_asset_source_id(source_id, ctx):
-        return True
-    role_blob = _semantic_role_blob(tag, include_ancestors=True).replace("_", "-")
-    if any(token in role_blob for token in ("identity", "logo", "venue", "conference", "affiliation", "institution")):
-        return True
-    if not source_id:
-        return False
-    if source_id.startswith("identity") or "identity" in source_id or "logo" in source_id:
-        return True
-    return False
 
 
 def _identity_header_role_summary(tag: Tag) -> str:
@@ -6857,17 +6777,6 @@ def _is_inner_panel_flow_wrapper(tag: Tag) -> bool:
     return any(token in role_blob for token in _INNER_PANEL_FLOW_WRAPPER_CLASS_TOKENS)
 
 
-def _panel_has_direct_flow_text(panel: Tag) -> bool:
-    for child in panel.find_all(True, recursive=False):
-        if not isinstance(child, Tag):
-            continue
-        name = str(child.name or "").lower()
-        if name in {"h1", "h2", "h3", "h4", "p", "ul", "ol", "blockquote"}:
-            if _visible_word_count(child.get_text(" ", strip=True)) >= 2:
-                return True
-    return False
-
-
 def _visible_word_count(text: str) -> int:
     return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’._+:/%-]*", str(text or "")))
 
@@ -6989,21 +6898,6 @@ def _panel_direct_children_layout_split_details(
                 ),
             ))
     return _dedupe_source_flow_violation_details(details)
-
-
-def _panel_direct_children_use_layout_split(panel: Tag, css: str) -> bool:
-    return bool(_panel_direct_children_layout_split_details(
-        panel,
-        css,
-        why="panel direct children include grid/flex source/text split wrappers",
-    ))
-
-
-def _tag_declares_display_layout(tag: Tag, css: str) -> bool:
-    if _tag_display_layout_evidence(tag, css):
-        return True
-    style = str(tag.get("style") or "")
-    return bool(re.search(r"(?:^|;)\s*display\s*:\s*(?:grid|inline-grid|flex|inline-flex)\b", style, re.I))
 
 
 def _tag_display_layout_evidence(tag: Tag, css: str) -> list[dict[str, Any]]:
@@ -12066,13 +11960,6 @@ def _visible_panel_word_count(panel: Tag, *, exclude: Tag) -> int:
                 doomed.decompose()
     text = clone.get_text(" ", strip=True)
     return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’.-]*", text))
-
-
-def _first_img_src(tag: Tag) -> str:
-    if str(tag.name or "").lower() == "img":
-        return str(tag.get("src") or "")
-    img = tag.find("img")
-    return str(img.get("src") or "") if isinstance(img, Tag) else ""
 
 
 def _tag_wrap_evidence(tag: Tag, css: str) -> list[str]:
