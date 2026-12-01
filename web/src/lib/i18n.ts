@@ -562,7 +562,7 @@ const ZH: Record<string, string> = {
   "Drop an editable video project into canvas — no agent call, no money": "把可编辑视频项目放进画布，不调用 agent、不消耗费用",
   "Drop a rendered deck preview into chat — no agent call": "把渲染后的 deck 预览放进对话，不调用 agent",
   "Drop a fake 6-slide deck preview into canvas — no agent call, no money": "把 6 页 deck 预览放进画布，不调用 agent、不消耗费用",
-  "Delete conversation confirm": "删除「{title}」这段对话？",
+  'Delete "{title}"?': "删除「{title}」这段对话？",
   "turn": "轮",
   "turns": "轮",
   "layers": "图层",

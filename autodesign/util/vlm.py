@@ -371,6 +371,8 @@ def _call_anthropic(
     kwargs: dict[str, Any] = {"timeout": timeout_s, "max_retries": 0}
     if settings.anthropic_api_key:
         kwargs["api_key"] = settings.anthropic_api_key
+    elif getattr(settings, "anthropic_auth_token", None):
+        kwargs["auth_token"] = settings.anthropic_auth_token
     custom_headers = dict(
         getattr(settings, "anthropic_custom_headers", {}) or {},
     )

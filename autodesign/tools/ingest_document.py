@@ -36,6 +36,7 @@ Markdown and image branches are untouched.
 from __future__ import annotations
 
 import json
+import dataclasses
 import os
 import re
 import shutil
@@ -4040,7 +4041,7 @@ def _match_one_caption(
     # ends up on the next page due to column overflow).
     near: list[tuple[int, dict[str, Any]]] = [
         (i, f) for i, f in enumerate(all_figs)
-        if abs(int(f.get("page", 0)) - candidate.page) <= 1
+        if abs(_safe_int(f.get("page"), default=0) - candidate.page) <= 1
     ]
     pool = near if near else list(enumerate(all_figs))
     # Indices in `pool` are *relative* to the pool list we show the VLM;
@@ -4324,15 +4325,13 @@ def _refine_vector_candidate_bbox(
         text_boundary=[round(v, 2) for v in lower_boundary] if lower_boundary is not None else None,
     )
     _raise_if_ingest_cancelled(ctx, "ingest.vector_refine.after_refined_log")
-    return PdfFigureCandidate(
-        page=candidate.page,
+    # `replace` keeps the anchor and source-group fields of the candidate.
+    return dataclasses.replace(
+        candidate,
         bbox_pt=(round(refined.x0, 2), round(refined.y0, 2),
                  round(refined.x1, 2), round(refined.y1, 2)),
-        path=candidate.path,
         width_px=pix.width,
         height_px=pix.height,
-        strategy=candidate.strategy,
-        xref=candidate.xref,
     )
 
 

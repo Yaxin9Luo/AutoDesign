@@ -205,6 +205,7 @@ def ranked_delivery_candidates(
         browser_backend = str(
             summary.get("browser_audit_backend")
             or metrics.get("browser_audit_backend")
+            or ""
         )
         return (
             int(candidate.safety_state == "ready"),

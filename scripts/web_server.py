@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import glob
 import hashlib
 import html
 import json
@@ -38,7 +39,7 @@ import uuid
 import warnings
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal
@@ -3245,7 +3246,8 @@ def _find_uploads_by_attachment_refs(refs_json: str | None) -> list[Path]:
         except (TypeError, ValueError):
             size = -1
         candidates: list[Path] = []
-        for p in UPLOADS_DIR.rglob(name):
+        # The name comes from the client; match it literally, never as a glob.
+        for p in UPLOADS_DIR.rglob(glob.escape(name)):
             if not p.is_file():
                 continue
             if size >= 0 and p.stat().st_size != size:
@@ -3902,6 +3904,8 @@ def _coding_agent_smoke_cmd_resolution(settings: Settings | None) -> dict[str, A
             "bypassPermissions",
             "--dangerously-skip-permissions",
             "--no-session-persistence",
+            # Same stock-Claude-Code mode the author commands use.
+            "--safe-mode",
         ]
         if model:
             cmd.extend(["--model", model])
@@ -4826,7 +4830,7 @@ async def start_harness_matrix(req: HarnessMatrixRequest, request: Request) -> H
     env_overrides, _has_key = _request_env_overrides(request)
     paper = Path(req.paper_path).expanduser()
     if not paper.is_absolute():
-        paper = (REPO_ROOT / paper).resolve()
+        paper = (_REPO_ROOT / paper).resolve()
     if not paper.exists() or not paper.is_file():
         raise HTTPException(400, detail=f"paper not found: {paper}")
     if not req.prompt.strip():
@@ -5216,7 +5220,6 @@ async def design_events(req: DesignEventRequest, request: Request) -> dict[str, 
         raise HTTPException(400, detail=f"unsupported design event: {req.event}")
     if req.run_id:
         _demo_require_run_owner(req.run_id, request)
-    settings = SETTINGS if SETTINGS is not None else load_settings()
     path = append_design_event(
         _settings_or_boot(),
         req.conversation_id,
@@ -5231,7 +5234,7 @@ async def design_events(req: DesignEventRequest, request: Request) -> dict[str, 
     # needing to know about the download-as-proxy convention.
     if req.event == "artifact.downloaded":
         append_design_event(
-            settings,
+            _settings_or_boot(),
             req.conversation_id,
             "artifact.accepted",
             run_id=req.run_id,
@@ -7715,6 +7718,16 @@ async def export_artifact(
     req: ArtifactExportRequest,
     request: Request,
 ) -> ArtifactExportResponse:
+    if _DEMO_MODE and req.format == "pptx":
+        # Same gate as /api/artifacts/export/pptx-run: this path also runs
+        # the coding agent.
+        raise HTTPException(
+            403,
+            detail={
+                "code": "demo_export_disabled",
+                "message": "Agent-assisted PowerPoint export is disabled in demo mode.",
+            },
+        )
     settings = _settings_for_code_editor_request(request) if req.format == "pptx" else None
     access_user_id = _demo_user_id(request) if _RUN_ACCESS_CONTROL else None
     return await asyncio.to_thread(_export_artifact_sync, req, settings, access_user_id)
@@ -16622,7 +16635,7 @@ async def _render_editable_video_in_background(
             proj_dir,
         )
         project = artifact.get("video_project") if isinstance(artifact.get("video_project"), dict) else {}
-        fps = int(_positive_float(project.get("fps"), 30, min_value=1, max_value=120))
+        fps = int(_clamped_float(project.get("fps"), 30, min_value=1, max_value=120))
         log("export_video.render.start", run_id=run_id, fps=fps, project=str(proj_dir))
         render_output, render_ok, mp4_path = await asyncio.to_thread(
             _run_editable_video_render,
@@ -16795,7 +16808,7 @@ def _editable_video_manifest(artifact: dict[str, Any], proj_dir: Path) -> dict[s
         frame_bbox = _editable_layer_bbox(frame_layer)
         if frame_layer is None or frame_bbox is None:
             continue
-        duration_s = _positive_float(
+        duration_s = _clamped_float(
             raw_scene.get("duration_s"),
             4.0,
             min_value=0.5,
@@ -16834,7 +16847,7 @@ def _editable_video_manifest(artifact: dict[str, Any], proj_dir: Path) -> dict[s
     if not scenes:
         raise ValueError("editable video has no valid scenes to render")
 
-    fps = int(_positive_float(project.get("fps"), 30, min_value=1, max_value=120))
+    fps = int(_clamped_float(project.get("fps"), 30, min_value=1, max_value=120))
     return {
         "composition_id": _EDITABLE_VIDEO_COMPOSITION_ID,
         "width": _EDITABLE_VIDEO_W,
@@ -16951,7 +16964,7 @@ def _render_editable_video_scene(scene: dict[str, Any]) -> str:
     scene_id = _attr(scene["scene_id"])
     start = _css_num(float(scene["start_s"]))
     duration = _css_num(float(scene["duration_s"]))
-    track = int(_positive_float(scene.get("track_index"), 1, min_value=1, max_value=999))
+    track = int(_clamped_float(scene.get("track_index"), 1, min_value=1, max_value=999))
     layers_html = "\n".join(
         _render_editable_video_layer(layer)
         for layer in scene.get("layers", [])
@@ -16973,7 +16986,7 @@ def _render_editable_video_layer(layer: dict[str, Any]) -> str:
             style,
             f"font-family:{_safe_css(layer.get('font_family'), 'Inter, Arial, sans-serif')}",
             f"font-size:{_css_num(layer.get('font_size_px') or 36)}px",
-            f"font-weight:{int(_positive_float(layer.get('font_weight'), 400, min_value=100, max_value=1000))}",
+            f"font-weight:{int(_clamped_float(layer.get('font_weight'), 400, min_value=100, max_value=1000))}",
             f"font-style:{'italic' if layer.get('font_style') == 'italic' else 'normal'}",
             f"line-height:{_css_num(layer.get('line_height') or 1.12)}",
             f"letter-spacing:{_css_num(layer.get('letter_spacing') or 0)}px",
@@ -16990,14 +17003,14 @@ def _render_editable_video_layer(layer: dict[str, Any]) -> str:
         src = _attr(layer.get("src") or "")
         fit = _safe_choice(layer.get("fit"), {"cover", "contain", "fill"}, "cover")
         pos = layer.get("object_position") if isinstance(layer.get("object_position"), dict) else {}
-        ox = _positive_float(pos.get("x"), 0.5, min_value=0, max_value=1) * 100
-        oy = _positive_float(pos.get("y"), 0.5, min_value=0, max_value=1) * 100
+        ox = _clamped_float(pos.get("x"), 0.5, min_value=0, max_value=1) * 100
+        oy = _clamped_float(pos.get("y"), 0.5, min_value=0, max_value=1) * 100
         img_style = [
             style,
             f"object-fit:{fit}",
             f"object-position:{_css_num(ox)}% {_css_num(oy)}%",
             f"border-radius:{_css_num(layer.get('corner_radius') or 0)}px",
-            f"opacity:{_css_num(_positive_float(layer.get('opacity'), 1, min_value=0, max_value=1))}",
+            f"opacity:{_css_num(_clamped_float(layer.get('opacity'), 1, min_value=0, max_value=1))}",
             _shadow_style(layer),
         ]
         return (
@@ -17009,7 +17022,7 @@ def _render_editable_video_layer(layer: dict[str, Any]) -> str:
         style,
         f"background:{_safe_css(layer.get('fill_color'), 'transparent')}",
         _shape_radius_style(layer),
-        f"opacity:{_css_num(_positive_float(layer.get('opacity'), 1, min_value=0, max_value=1))}",
+        f"opacity:{_css_num(_clamped_float(layer.get('opacity'), 1, min_value=0, max_value=1))}",
         _border_style(layer),
         _shadow_style(layer),
     ]
@@ -17135,7 +17148,7 @@ def _shape_radius_style(layer: dict[str, Any]) -> str:
 
 
 def _border_style(layer: dict[str, Any]) -> str:
-    width = _positive_float(layer.get("stroke_width"), 0, min_value=0, max_value=1000)
+    width = _clamped_float(layer.get("stroke_width"), 0, min_value=0, max_value=1000)
     color = layer.get("stroke_color")
     if width <= 0 or not color:
         return ""
@@ -17150,7 +17163,7 @@ def _shadow_style(layer: dict[str, Any]) -> str:
     dx = _css_num(shadow.get("dx") or 0)
     dy = _css_num(shadow.get("dy") or 0)
     blur = _css_num(shadow.get("blur") or 0)
-    opacity = _positive_float(shadow.get("opacity"), 0.18, min_value=0, max_value=1)
+    opacity = _clamped_float(shadow.get("opacity"), 0.18, min_value=0, max_value=1)
     color = _rgba_from_hex(str(shadow.get("color") or "#17130f"), opacity)
     return f"box-shadow:{dx}px {dy}px {blur}px {color}"
 
@@ -17200,7 +17213,7 @@ def _path_inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _positive_float(
+def _clamped_float(
     value: Any,
     default: float,
     *,
@@ -17769,7 +17782,7 @@ def _failure_from_disk(
 ) -> Failure:
     """Build a Failure when a run was cancelled or threw an exception.
     Walks the run dir for produced files."""
-    run_dir = (SETTINGS.out_dir / "runs" / run_id) if SETTINGS else Path()
+    run_dir = _settings_or_boot() / "runs" / run_id
     produced = _list_produced_artifacts(run_id)
     diagnostics = (
         _failure_diagnostics_from_disk(run_dir)
@@ -18243,7 +18256,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
 
     if kind == "section_height":
         section_id = str(patch.get("section_id") or "").strip()
-        height_px = _positive_int(patch.get("height_px"), minimum=80)
+        height_px = _clamped_int(patch.get("height_px"), minimum=80)
         if not section_id or height_px is None:
             return
         section = _find_poster_section(doc, section_id)
@@ -18259,8 +18272,8 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
 
     if kind == "section_size":
         section_id = str(patch.get("section_id") or "").strip()
-        width_px = _positive_int(patch.get("width_px"), minimum=120)
-        height_px = _positive_int(patch.get("height_px"), minimum=80)
+        width_px = _clamped_int(patch.get("width_px"), minimum=120)
+        height_px = _clamped_int(patch.get("height_px"), minimum=80)
         offset_x_px = _int_or_none(patch.get("offset_x_px"))
         offset_y_px = _int_or_none(patch.get("offset_y_px"))
         if not section_id or (width_px is None and height_px is None):
@@ -18353,7 +18366,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
                     column.append(section.extract())
 
 
-def _positive_int(raw: Any, *, minimum: int = 1) -> int | None:
+def _clamped_int(raw: Any, *, minimum: int = 1) -> int | None:
     try:
         value = int(float(raw))
     except (TypeError, ValueError):
@@ -18366,14 +18379,6 @@ def _int_or_none(raw: Any) -> int | None:
         return int(float(raw))
     except (TypeError, ValueError):
         return None
-
-
-def _positive_float(raw: Any) -> float | None:
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
 
 
 def _normalize_column_widths(widths: list[float]) -> list[float]:
@@ -18929,6 +18934,9 @@ async def local_web_app(spa_path: str) -> FileResponse:
         )
 
     clean = unquote(spa_path or "").lstrip("/")
+    if clean == "api" or clean.startswith("api/"):
+        # An unknown API path is a 404, not the SPA shell with a 200.
+        raise HTTPException(404, detail="Not Found")
     if clean:
         candidate = (WEB_DIST_DIR / clean).resolve()
         root = WEB_DIST_DIR.resolve()

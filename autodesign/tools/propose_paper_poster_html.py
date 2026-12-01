@@ -9521,10 +9521,6 @@ def _median_body_line_height_px(section: Tag, bboxes: dict[str, dict[str, int]])
     return max(12, int(round(values[len(values) // 2])))
 
 
-def _clamp_int(value: int | float, minimum: int, maximum: int) -> int:
-    return max(minimum, min(maximum, int(round(value))))
-
-
 def _post_overflow_density_conservation_error(
     soup: BeautifulSoup,
     bboxes: dict[str, dict[str, int]],
@@ -12246,37 +12242,6 @@ def _css_class_display_layout_evidence(class_name: str, css: str) -> list[dict[s
                 "selector_scope": "self",
             })
     return evidence
-
-
-def _split_css_selector_list(selector_text: str) -> list[str]:
-    selectors: list[str] = []
-    start = 0
-    paren_depth = 0
-    bracket_depth = 0
-    quote: str | None = None
-    for idx, char in enumerate(selector_text):
-        if quote:
-            if char == quote:
-                quote = None
-            elif char == "\\":
-                continue
-            continue
-        if char in {'"', "'"}:
-            quote = char
-            continue
-        if char == "(":
-            paren_depth += 1
-        elif char == ")" and paren_depth:
-            paren_depth -= 1
-        elif char == "[":
-            bracket_depth += 1
-        elif char == "]" and bracket_depth:
-            bracket_depth -= 1
-        elif char == "," and not paren_depth and not bracket_depth:
-            selectors.append(selector_text[start:idx].strip())
-            start = idx + 1
-    selectors.append(selector_text[start:].strip())
-    return [selector for selector in selectors if selector]
 
 
 def _css_selector_final_compound(selector: str) -> str:

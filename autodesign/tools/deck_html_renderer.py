@@ -17,7 +17,6 @@ from typing import Any
 
 from ._contract import ToolContext
 from ._font_embed import build_font_face_css
-from ..schema import ArtifactType
 from ..util.html_artifact import deck_data_from_spec
 
 

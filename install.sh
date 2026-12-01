@@ -39,7 +39,11 @@ cleanup() {
   if [ -n "${TEMP_ROOT}" ] && [ -d "${TEMP_ROOT}" ]; then
     rm -rf "${TEMP_ROOT}"
   fi
-  if [ -n "${STAGED_INSTALL_DIR}" ] && [ -d "${STAGED_INSTALL_DIR}" ]; then
+  # stage_bundle points STAGED_INSTALL_DIR at INSTALL_DIR when this script runs
+  # from the installed copy; that directory is the installation, not a stage.
+  if [ -n "${STAGED_INSTALL_DIR}" ] \
+    && [ "${STAGED_INSTALL_DIR}" != "${INSTALL_DIR}" ] \
+    && [ -d "${STAGED_INSTALL_DIR}" ]; then
     rm -rf "${STAGED_INSTALL_DIR}"
   fi
 }

@@ -2132,8 +2132,14 @@ class PaperBundleJobStore:
             match = _CLAIM_FILENAME_PATTERN.fullmatch(filename)
             if match is None:
                 continue
-            with self._internal_directory(".creation-claims") as claims_fd:
-                payload = _read_json_at(claims_fd, filename)
+            try:
+                # A claim that is unreadable or was removed since the listing
+                # is skipped like any other invalid claim; raising here would
+                # stop web startup.
+                with self._internal_directory(".creation-claims") as claims_fd:
+                    payload = _read_json_at(claims_fd, filename)
+            except (PaperBundleError, OSError):
+                continue
             if not isinstance(payload, dict):
                 continue
             try:

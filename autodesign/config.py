@@ -291,15 +291,14 @@ def _claude_artifact_prompt_file_command(
         "bypassPermissions",
         "--dangerously-skip-permissions",
         "--no-session-persistence",
-        # Isolate the harness from the user's local Claude Code environment so
-        # a fresh clone reproduces bit-for-bit: --bare skips hooks / LSP /
-        # plugin sync / auto-memory / keychain / CLAUDE.md auto-discovery and
-        # any user-level ~/.claude/settings.json; --disable-slash-commands
-        # turns off every skill (built-in + user + plugin). Explicit config
-        # still works via --mcp-config / --settings / --agents / --plugin-dir
-        # if we ever want to opt in.
-        "--bare",
-        "--disable-slash-commands",
+        # Run a stock Claude Code, as a fresh official install would behave:
+        # --safe-mode turns off the operator's own customizations (CLAUDE.md,
+        # user skills, installed plugins, hooks, MCP servers, custom commands
+        # and agents) while auth, model selection and the built-in tools and
+        # skills work normally. Do not use --bare here: bare mode never reads
+        # OAuth or the keychain, so an account connected through the Web UI
+        # (or a plain `claude` login) has no credential it may use.
+        "--safe-mode",
         "--effort",
         "high",
         "--append-system-prompt",
@@ -1408,12 +1407,15 @@ def code_editor_command_for_harness(
             cmd.extend(["--model", model])
         return shlex.join(cmd)
     if resolved_harness == "claude":
-        return _claude_prompt_file_command(
+        return _claude_artifact_prompt_file_command(
             _resolve_cmd_binary(
                 ("AUTODESIGN_CODE_EDITOR_CLAUDE_BIN", "DESIGN_ANYTHING_CODE_EDITOR_CLAUDE_BIN"),
                 "claude",
             ),
-            model=model,
+            model,
+            prompt_file=".autodesign_claude_prompt.md",
+            target_files=["poster.html"],
+            done_file="code_editor_done.json",
         )
     if resolved_harness == "deepseek":
         return _deepseek_harness_agent_command(
@@ -2216,7 +2218,7 @@ def load_settings() -> Settings:
     elif or_key:
         ingest_default = DEFAULT_CRITIC_MODEL
     else:
-        ingest_default = "claude-sonnet-4-7"
+        ingest_default = "claude-sonnet-4-6"
     ingest_model = normalize_model_id(
         os.getenv("INGEST_MODEL", "").strip() or ingest_default
     )

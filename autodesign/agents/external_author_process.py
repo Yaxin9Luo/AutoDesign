@@ -904,15 +904,19 @@ def run_external_author_process(
     except BaseException:
         if process is not None and process.stdin is not None and not process.stdin.closed:
             process.stdin.close()
-        if registered.identity is not None:
-            _terminate_registered_process(registered)
-        _stop_descendant_tracker(registered, raise_errors=False)
-        if drains is not None:
-            _join_output_drains(
-                drains,
-                request=None,
-                raise_errors=False,
-            )
+        try:
+            if registered.identity is not None:
+                _terminate_registered_process(registered)
+        finally:
+            # Termination can raise ("termination unverified"); the non-daemon
+            # tracker thread must still be stopped or the interpreter hangs.
+            _stop_descendant_tracker(registered, raise_errors=False)
+            if drains is not None:
+                _join_output_drains(
+                    drains,
+                    request=None,
+                    raise_errors=False,
+                )
         raise
     finally:
         with _REGISTRY_LOCK:

@@ -122,7 +122,7 @@ autodesign start
 
 ### <img src="./assets/readme/icons/code.svg" width="20" alt="" align="absmiddle"> 소스에서 실행
 
-요구 사항: Python 3.10+, [`uv`](https://docs.astral.sh/uv/), Node.js 22+,
+요구 사항: Python 3.12+, [`uv`](https://docs.astral.sh/uv/), Node.js 22+,
 npm, Video 생성을 위한 `ffmpeg`/`ffprobe`.
 
 #### 1. 설치
@@ -151,7 +151,7 @@ cd web
 npm run dev
 ```
 
-[localhost:5173](http://localhost:5173)을 여세요. 백엔드 상태는 [`/api/health`](http://127.0.0.1:8000/api/health)에서 확인할 수 있습니다.
+[127.0.0.1:5173](http://127.0.0.1:5173)을 여세요. 백엔드 상태는 [`/api/health`](http://127.0.0.1:8000/api/health)에서 확인할 수 있습니다.
 
 PDF 한 편을 업로드하고 **Paper All-in-One**을 선택하면 포스터, 슬라이드, 웹페이지, 음성 내레이션 영상 Track이 함께 시작됩니다.
 
@@ -173,6 +173,7 @@ uv --cache-dir .uv-cache run python -m autodesign run \
 uv --cache-dir .uv-cache run python -m autodesign run \
   "Create a paper poster using the reference's visual system." \
   --from-file /absolute/path/to/paper.pdf \
+  --designer-author external \
   --reference-poster /absolute/path/to/reference.png
 ```
 

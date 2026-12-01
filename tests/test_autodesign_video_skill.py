@@ -32,7 +32,14 @@ def _load_script(name: str, path: Path):
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    # Importing from the tracked skill tree must not leave __pycache__ there;
+    # test_help_keeps_fresh_writable_skill_tree_byte_identical copies that tree.
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
     return module
 
 
@@ -591,7 +598,8 @@ def _write_runtime_fixture(setup: object, spec: object) -> tuple[str, str]:
 
 class AutoDesignVideoSkillTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        temp_base = "/tmp" if sys.platform == "darwin" and Path("/tmp").is_dir() else None
+        self.temporary = tempfile.TemporaryDirectory(prefix="adv-v-", dir=temp_base)
         self.root = Path(self.temporary.name)
         self.harness = _load_script("portable_video_harness", HARNESS_PATH)
         self.setup = _load_script("portable_video_setup", SETUP_PATH)

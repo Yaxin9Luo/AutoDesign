@@ -26,7 +26,6 @@ from .config import (
     code_editor_command_for_harness,
     designer_author_command_for_harness,
     inspect_deepseek_harness_binary,
-    resolve_harness_binary,
 )
 from .util.io import atomic_write_json, sha256_file
 

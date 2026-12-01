@@ -333,6 +333,39 @@ class InstallerReliabilityTest(unittest.TestCase):
             self.assertFalse((self.install_dir / name).exists())
         self.assertTrue((self.install_dir / ".env.example").is_file())
 
+    def test_rerunning_the_installed_installer_keeps_the_installation(self) -> None:
+        bundle_root = self.root / "local-bundle"
+        _make_bundle(bundle_root)
+        source = bundle_root / "AutoDesign"
+        env = self._env("https://unused.invalid/bundle.tar.gz", "0" * 64)
+        first = subprocess.run(
+            [str(source / "install.sh")],
+            cwd=self.root,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        installed_installer = self.install_dir / "install.sh"
+        self.assertTrue(installed_installer.is_file())
+
+        second = subprocess.run(
+            [str(installed_installer)],
+            cwd=self.root,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("already installed", second.stderr)
+        self.assertTrue(installed_installer.is_file())
+        self.assertTrue((self.install_dir / "pyproject.toml").is_file())
+
     def test_launcher_failure_rolls_back_the_activated_install(self) -> None:
         bundle_root = self.root / "local-bundle"
         _make_bundle(bundle_root)

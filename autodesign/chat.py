@@ -633,7 +633,11 @@ def _write_chat_events(
 
 def _assistant_summary(result: RunResult, ref: ArtifactRef) -> str:
     """User-facing one-line summary (goes into message_history as content)."""
-    verdict_str = f"{ref.verdict}({ref.score:.2f})" if ref.verdict else "no critique"
+    verdict_str = (
+        f"{ref.verdict}({ref.score:.2f})"
+        if ref.verdict and ref.score is not None
+        else (ref.verdict or "no critique")
+    )
     return (
         f"produced {ref.artifact_type.value} · {ref.n_layers} layers · "
         f"{verdict_str} · {ref.wall_s}s · "
@@ -643,7 +647,11 @@ def _assistant_summary(result: RunResult, ref: ArtifactRef) -> str:
 
 def _display_turn_result(result: RunResult, ref: ArtifactRef,
                          elapsed: float, session: ChatSession) -> None:
-    verdict_str = f"{ref.verdict} ({ref.score:.2f})" if ref.verdict else "no critique"
+    verdict_str = (
+        f"{ref.verdict} ({ref.score:.2f})"
+        if ref.verdict and ref.score is not None
+        else (ref.verdict or "no critique")
+    )
     status_icon = "✓" if result.terminal_status in {"pass", "revise"} else "!"
     print(f"\n  {status_icon} {ref.artifact_type.value} generated")
     print(f"    layers:     {ref.n_layers}")

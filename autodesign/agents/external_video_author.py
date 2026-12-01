@@ -2303,7 +2303,7 @@ class _SourceVisualParser(HTMLParser):
             or normalized.get("aria-hidden", "").lower() == "true"
             or "display:none" in style
             or "visibility:hidden" in style
-            or "opacity:0" in style
+            or re.search(r"(?:^|;)opacity:(?:0+(?:\.0*)?|\.0+)(?:;|!|$)", style) is not None
             or normalized.get("width", "").strip() in {"0", "0px"}
             or normalized.get("height", "").strip() in {"0", "0px"}
         )

@@ -148,7 +148,9 @@ class PortableAgentSkillPackageTests(unittest.TestCase):
             (root_documentation_ko, "./agent_skills/README.md#agent-skills-v0-2-0"),
         ):
             release_rows = [
-                line for line in documentation.splitlines() if "**2026-08-19**" in line
+                line
+                for line in documentation.splitlines()
+                if "**2026-08-19**" in line and "Agent Skills v0.2.0" in line
             ]
             self.assertEqual(len(release_rows), 1)
             self.assertIn(target, release_rows[0])

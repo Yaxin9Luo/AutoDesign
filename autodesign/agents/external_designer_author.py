@@ -721,7 +721,7 @@ class ExternalDesignerAuthor:
                 soft_acceptance = _soft_finalizable_direct_validation_feedback(
                     validation_feedback,
                     attempt_index,
-                    max_attempts=max_attempts,
+                    max_attempts=absolute_attempt_budget,
                 )
                 capture_poster_attempt_candidate(
                     ctx=ctx,

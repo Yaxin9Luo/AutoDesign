@@ -290,7 +290,8 @@ def sanitize_pptx_file(pptx_path: Any) -> list[dict[str, Any]]:
     """
     import zipfile
     from pathlib import Path
-    from shutil import copyfile
+    import os
+    from shutil import copymode
     from tempfile import NamedTemporaryFile
 
     src = Path(pptx_path)
@@ -332,7 +333,8 @@ def sanitize_pptx_file(pptx_path: Any) -> list[dict[str, Any]]:
             for item in zin.infolist():
                 data = rewritten.get(item.filename) or zin.read(item.filename)
                 zout.writestr(item, data)
-        copyfile(tmp_path, src)
+        copymode(src, tmp_path)
+        os.replace(tmp_path, src)
     finally:
         tmp_path.unlink(missing_ok=True)
 

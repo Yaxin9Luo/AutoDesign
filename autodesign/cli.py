@@ -20,7 +20,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from .config import load_settings
+from .config import _parse_designer_author_harness, load_settings
 from .runner import PipelineRunner
 from .util.run_paths import resolve_run_dir
 
@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         default=False,
         help=("Skip the v2.4 Prompt Enhancer pre-planner stage. "
-              "Default: ON (Opus 4.7 rewrites raw briefs into "
+              "Default: ON (the enhancer model rewrites raw briefs into "
               "structured multi-section briefs before designer.start). "
               "Pass this flag to feed the raw brief to the planner "
               "verbatim — useful for power users with hand-crafted "
@@ -438,7 +438,11 @@ def _run_oneshot(brief: str | None, from_file: list[str],
     if designer_author is not None:
         settings_updates["designer_author_mode"] = designer_author
     if designer_author_harness is not None:
-        settings_updates["designer_author_harness"] = designer_author_harness
+        # `choices` accepts aliases (claude-code, dsh, ...); downstream code
+        # such as harness_subprocess_env compares canonical names.
+        settings_updates["designer_author_harness"] = _parse_designer_author_harness(
+            designer_author_harness
+        )
     if designer_author_cmd is not None:
         settings_updates["designer_author_cmd"] = designer_author_cmd
     if designer_author_model is not None:

@@ -4049,7 +4049,7 @@ def _write_svg(layers: list[dict[str, Any]], cw: int, ch: int,
         bx, by, bw, bh = bbox["x"], bbox["y"], bbox["w"], bbox["h"]
         font_size = int(L["font_size_px"])
         align = L.get("align") or "left"
-        anchor = {"left": "start", "center": "middle", "right": "end"}[align]
+        anchor = {"center": "middle", "right": "end"}.get(align, "start")
         if align == "center":
             tx = bx + bw // 2
         elif align == "right":

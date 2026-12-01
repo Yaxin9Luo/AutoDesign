@@ -36,10 +36,8 @@ from autodesign.evaluator.metrics import (
     _median_segment_height,
     _numbers_are_figure_reproductions,
     _parse_numeric_tokens,
-    numeric_token_metrics,
 )
 from autodesign.evaluator.ocr import run_ocr
-from autodesign.evaluator.schema import ArtifactSnapshot
 from autodesign.evaluator.spatial import basic_layout_integrity
 
 COLORS = {

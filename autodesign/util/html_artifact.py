@@ -876,10 +876,12 @@ def _is_paper_project_page(
         "paper-to-page",
         "paper to page",
         "project page for this paper",
-        "网页",
         "项目页",
         "论文页面",
     )):
+        return True
+    # "网页" only means "web page"; it marks a paper page only next to "论文".
+    if "网页" in brief and "论文" in brief:
         return True
     section_text = " ".join(
         str(frame.get(key) or "").lower()
@@ -1095,7 +1097,10 @@ def _audit_video_frames(artifact: HtmlArtifactSpec | dict[str, Any]) -> list[dic
             if role not in {"caption", "subtitle"} and str(block.get("kind") or "") != "caption":
                 continue
             style = dict(block.get("style") or {})
-            size = int(style.get("font_size_px") or 0)
+            try:
+                size = int(float(str(style.get("font_size_px") or 0).strip().lower().removesuffix("px")))
+            except ValueError:
+                size = 0
             if size and size < 28:
                 findings.append(_contract_finding("P0", "video_caption_unreadable", "Caption text is too small for video export.", "Use caption font_size_px >= 28 and high contrast.", str(block.get("block_id") or target)))
             bbox = block.get("bbox")

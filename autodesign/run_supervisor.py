@@ -1678,14 +1678,15 @@ class RunSupervisor:
             and current.state not in {"cancelling", "cancelled"}
         ):
             secrets = sensitive_values(request)
+            # Video-export-retry requests carry `runs_dir` instead of `settings`.
+            request_settings = getattr(request, "settings", None)
+            request_roots = (
+                (Path(request_settings.repo_root), Path(request_settings.out_dir))
+                if request_settings is not None
+                else (Path(request.runs_dir),)
+            )
             internal_paths = tuple(
-                str(value)
-                for value in {
-                    Path.home(),
-                    Path(request.settings.repo_root),
-                    Path(request.settings.out_dir),
-                    run_dir,
-                }
+                str(value) for value in {Path.home(), *request_roots, run_dir}
             )
             exit_diagnostic = _build_worker_exit_diagnostic(
                 returncode=returncode,

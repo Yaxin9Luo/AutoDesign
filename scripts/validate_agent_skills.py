@@ -236,7 +236,11 @@ def validate_agent_skills(root: Path) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path("agent_skills"))
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "agent_skills",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
     errors = validate_agent_skills(root)

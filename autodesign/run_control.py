@@ -645,6 +645,10 @@ class RunControlStore:
             payload = json.loads(control_path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
             raise RunControlError(f"run control does not exist: {control_path.parent.name!r}") from exc
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise RunControlError(f"invalid run control record: {control_path}") from exc
+        if not isinstance(payload, dict):
+            raise RunControlError(f"invalid run control record: {control_path}")
         allowed = {field.name for field in fields(RunControlRecord)}
         values = {name: value for name, value in payload.items() if name in allowed}
         try:

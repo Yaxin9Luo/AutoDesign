@@ -276,7 +276,7 @@ class PaperMemoryAgent:
                 panel_role=str(tc.input.get("panel_role") or "").strip() or None,
                 categories=_as_str_list(tc.input.get("categories")),
                 evidence_kind=_as_str_list(tc.input.get("evidence_kind")),
-                top_k=int(tc.input["top_k"]) if tc.input.get("top_k") not in (None, "") else None,
+                top_k=_optional_int(tc.input.get("top_k")),
             )
             return json.dumps(result, ensure_ascii=False), bool(result.get("error")), None
 
@@ -393,6 +393,14 @@ def _chunk_examples(memory: dict[str, Any]) -> list[dict[str, Any]]:
             "quote": chunk.get("quote"),
         })
     return examples
+
+
+def _optional_int(value: Any) -> int | None:
+    """Model-supplied tool input; a non-numeric value falls back to the default."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _as_str_list(value: Any) -> list[str]:

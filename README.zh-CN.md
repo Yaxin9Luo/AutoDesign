@@ -119,7 +119,7 @@ autodesign start
 
 ### <img src="./assets/readme/icons/code.svg" width="20" alt="" align="absmiddle"> 从源码运行
 
-环境要求：Python 3.10+、[`uv`](https://docs.astral.sh/uv/)、Node.js 22+、
+环境要求：Python 3.12+、[`uv`](https://docs.astral.sh/uv/)、Node.js 22+、
 npm，以及视频生成所需的 `ffmpeg`/`ffprobe`。
 
 #### 1. 安装
@@ -148,7 +148,7 @@ cd web
 npm run dev
 ```
 
-打开 [localhost:5173](http://localhost:5173)。后端健康状态位于 [`/api/health`](http://127.0.0.1:8000/api/health)。
+打开 [127.0.0.1:5173](http://127.0.0.1:5173)。后端健康状态位于 [`/api/health`](http://127.0.0.1:8000/api/health)。
 
 上传一份 PDF，然后选择 **Paper All-in-One**，即可同时启动海报、幻灯片、网页和旁白视频四条生成路线。
 
@@ -170,6 +170,7 @@ uv --cache-dir .uv-cache run python -m autodesign run \
 uv --cache-dir .uv-cache run python -m autodesign run \
   "Create a paper poster using the reference's visual system." \
   --from-file /absolute/path/to/paper.pdf \
+  --designer-author external \
   --reference-poster /absolute/path/to/reference.png
 ```
 

@@ -392,8 +392,9 @@ def _build_design_md(
 
     # Typography block
     if typography:
-        title_font = getattr(typography, "title_font", None) or "Inter"
-        body_font = getattr(typography, "subtitle_font", None) or "Inter"
+        # DesignSpec.typography is a dict[str, str].
+        title_font = typography.get("title_font") or "Inter"
+        body_font = typography.get("subtitle_font") or "Inter"
         typo_block = f"- Title / headlines: `{title_font}`\n- Body / labels: `{body_font}`"
     else:
         typo_block = "- Use `Inter` for headlines and labels"

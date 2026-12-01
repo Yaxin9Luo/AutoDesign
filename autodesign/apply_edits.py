@@ -20,7 +20,6 @@ Key properties:
 from __future__ import annotations
 
 import base64
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -243,8 +242,8 @@ def _restore_text(div: Tag, layer_id: str, name: str, z_index: int,
         "align": align,
         "z_index": z_index,
     }, ctx=ctx)
-    if obs.status not in ("ok", "partial"):
-        log("apply.error", layer_id=layer_id, summary=obs.summary)
+    if obs.status != "ok":
+        log("apply.error", layer_id=layer_id, summary=obs.error_message)
         return "skipped"
     return "ok"
 

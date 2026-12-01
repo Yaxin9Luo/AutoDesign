@@ -240,7 +240,7 @@ function ConversationItem({
           e.stopPropagation();
           if (
             historyMessageCount(c) === 0 ||
-            window.confirm(translate(language, "Delete conversation confirm", { title: c.title }))
+            window.confirm(translate(language, 'Delete "{title}"?', { title: c.title }))
           ) {
             onDelete();
           }
