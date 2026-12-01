@@ -69,6 +69,8 @@ mkdir -p "${BUNDLE_DIR}"
   git ls-files -z
   find web/dist -mindepth 1 -type f -print0
 } | while IFS= read -r -d '' release_path; do
+  # A tracked file that was deleted but not staged is still in the index.
+  [ -e "${release_path}" ] || [ -L "${release_path}" ] || continue
   release_name="${release_path##*/}"
   case "${release_name}" in
     .env.example) ;;
