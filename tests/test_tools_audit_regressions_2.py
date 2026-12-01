@@ -173,5 +173,50 @@ class DeckDefaultLayoutTests(unittest.TestCase):
                     )
 
 
+class PptxArchetypeTextTests(unittest.TestCase):
+    CASES = {
+        "cover_editorial": [
+            ("title", "Cover title"), ("subtitle", "Sub"), ("authors", "A. Author"),
+            ("body", "Extra paragraph"),
+        ],
+        "takeaway_list": [("title", "Takeaways"), *((f"bullet_{i}", f"Point {i}") for i in range(5))],
+        "thanks_qa": [
+            ("title", "Thanks"), ("contact", "me@x.org"), ("link", "github.com/x"),
+            ("extra", "Extra note"),
+        ],
+        "evidence_snapshot": [("big_number", "93%"), ("footnote", "accuracy"), ("body", "Context line")],
+    }
+
+    def test_archetypes_keep_text_children_they_do_not_pick(self) -> None:
+        from pptx import Presentation
+        from pptx.util import Emu
+
+        from autodesign.schema import LayerNode
+        from autodesign.tools.pptx_renderer import PX_TO_EMU, _render_slide
+
+        for archetype, texts in self.CASES.items():
+            with self.subTest(archetype=archetype):
+                node = LayerNode(
+                    layer_id="s1", name="slide", kind="slide", z_index=0, archetype=archetype,
+                    children=[
+                        LayerNode(
+                            layer_id=f"c{k}", name=name, kind="text", text=body, z_index=1,
+                            bbox={"x": 100, "y": 80 + 100 * k, "w": 1500, "h": 90},
+                        )
+                        for k, (name, body) in enumerate(texts)
+                    ],
+                )
+                prs = Presentation()
+                prs.slide_width = Emu(1920 * PX_TO_EMU)
+                prs.slide_height = Emu(1080 * PX_TO_EMU)
+                slide = prs.slides.add_slide(prs.slide_layouts[6])
+                _render_slide(slide, node, 1920, 1080, None)
+                shown = [s.text_frame.text for s in slide.shapes if s.has_text_frame]
+                for _, body in texts:
+                    self.assertEqual(
+                        sum(body in text for text in shown), 1, f"{body!r} in {shown}",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
