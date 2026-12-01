@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from pathlib import Path
 import signal
 import shutil
@@ -23,6 +24,13 @@ _SECRET_ENV_NAMES = frozenset({
     "DESIGN_ANYTHING_DESIGNER_AUTHOR_API_KEY", "DESIGN_ANYTHING_CODE_EDITOR_API_KEY",
     "ANTHROPIC_CUSTOM_HEADERS", "DATABASE_URL", "REDIS_URL",
 })
+# A bare `token` word names a secret (HF_TOKEN, ACCESS_TOKEN, --token), but
+# plural or tokenizer/limit names (MAX_OUTPUT_TOKENS, TOKENIZERS_PARALLELISM,
+# TOKEN_LIMIT) only count or configure tokens and must not be redacted.
+_SECRET_ENV_NAME_PATTERN = re.compile(
+    r"(?:api[_-]?key|token(?![a-z])(?![_-]?(?:limit|count|budget|size|length|len|window|usage)(?![a-z]))|secret|password|authorization|credential)",
+    re.IGNORECASE,
+)
 _CAPTURED_WORKER_ENV = dict(os.environ)
 
 
@@ -70,7 +78,7 @@ def _environment_value_is_sensitive(name: str, value: str) -> bool:
     upper = name.upper()
     if (
         name in _SECRET_ENV_NAMES
-        or any(marker in upper for marker in ("PASSWORD", "SECRET", "TOKEN", "CREDENTIAL"))
+        or _SECRET_ENV_NAME_PATTERN.search(name)
         or upper.endswith(("_API_KEY", "_ACCESS_KEY", "_PRIVATE_KEY"))
         or (upper.startswith("AWS_") and "KEY" in upper)
     ):

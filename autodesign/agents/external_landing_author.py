@@ -1230,7 +1230,13 @@ def _process_sensitive_values(
     env: dict[str, str] | None = None,
 ) -> list[str]:
     values: set[str] = set()
-    sensitive_name = re.compile(r"(?:api[_-]?key|token|secret|password)", re.I)
+    # A bare `token` word names a secret (HF_TOKEN, ACCESS_TOKEN, --token), but
+    # plural or tokenizer/limit names (MAX_OUTPUT_TOKENS, TOKENIZERS_PARALLELISM,
+    # TOKEN_LIMIT) only count or configure tokens and must not be redacted.
+    sensitive_name = re.compile(
+        r"(?:api[_-]?key|token(?![a-z])(?![_-]?(?:limit|count|budget|size|length|len|window|usage)(?![a-z]))|secret|password|authorization|credential)",
+        re.I,
+    )
     api_key = str(harness_api_key or "").strip()
     if len(api_key) >= 4:
         values.add(api_key)
