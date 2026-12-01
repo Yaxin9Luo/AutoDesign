@@ -5018,6 +5018,18 @@ def _refined_bbox_is_useful(original: fitz.Rect, refined: fitz.Rect) -> bool:
     )
 
 
+def _next_ingest_layer_index(ctx: ToolContext, prefix: str) -> int:
+    """First `NN` after every `{prefix}NN` id already registered, so a
+    second PDF in the same run does not reuse the first PDF's ids."""
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)")
+    used = [
+        int(m.group(1))
+        for key in (ctx.state.get("rendered_layers") or {})
+        if (m := pattern.match(str(key)))
+    ]
+    return max(used, default=0) + 1
+
+
 def _register_candidates(
     *,
     candidates: list[PdfFigureCandidate],
@@ -5033,7 +5045,7 @@ def _register_candidates(
     registered: list[str] = []
     accepted_candidates = 0
     ignored_sub_panels = 0
-    next_idx = 1
+    next_idx = _next_ingest_layer_index(ctx, "ingest_fig_")
     source_pdf_sha256 = sha256_file(pdf_path)
     _raise_if_ingest_cancelled(ctx, "ingest.figure_register.after_source_hash")
     vector_doc: fitz.Document | None = None
@@ -5521,7 +5533,7 @@ def _register_tables(
     """
     _raise_if_ingest_cancelled(ctx, "ingest.table_register.start")
     registered: list[str] = []
-    next_idx = 1
+    next_idx = _next_ingest_layer_index(ctx, "ingest_table_")
     unparsed_source_tables = 0
     source_pdf_sha256 = sha256_file(pdf_path)
     _raise_if_ingest_cancelled(ctx, "ingest.table_register.after_source_hash")
