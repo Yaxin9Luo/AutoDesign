@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -382,6 +383,85 @@ class VideoClaimParserNestingTests(unittest.TestCase):
             self._claims('<div data-claim-id="a">x<div data-claim-id="b">y</div>z</div>w'),
             {"a": "xz", "b": "y"},
         )
+
+
+class HarnessReleaseVersionFollowsInstallReceiptTests(unittest.TestCase):
+    """Every harness records the verified receipt's release, else the core default."""
+
+    SKILLS = ("autodesign-ppt", "autodesign-webpage", "autodesign-video")
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.source = self.root / "paper.md"
+        self.source.write_text("# Paper\n\nSparse routing reaches 85% accuracy.\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def _install(self, skill: str, receipt_version: str | None) -> Path:
+        installed = self.root / ("receipt" if receipt_version else "plain") / skill
+        shutil.copytree(
+            _SKILLS_ROOT / skill,
+            installed,
+            ignore=shutil.ignore_patterns("__pycache__", "node_modules"),
+        )
+        if receipt_version is not None:
+            receipt = {
+                "archive_sha256": "b" * 64,
+                "release_version": receipt_version,
+                "schema": core.INSTALL_RECEIPT_SCHEMA,
+                "skill_name": skill,
+                "verification_status": "sha256_verified",
+            }
+            (installed / core.INSTALL_RECEIPT_PATH).write_bytes(
+                core._stored_json_bytes(receipt)
+            )
+        return installed
+
+    def _init(self, installed: Path, run: Path) -> dict[str, object]:
+        scripts = installed / "scripts"
+        argv = {
+            "autodesign-ppt": [
+                str(scripts / "ppt_harness.py"), "init",
+                "--run-dir", str(run), "--source", str(self.source),
+            ],
+            "autodesign-webpage": [
+                str(scripts / "webpage_harness.py"), "init",
+                "--run-dir", str(run), "--source", str(self.source),
+                "--skip-browser-install",
+            ],
+            "autodesign-video": [str(scripts / "video_harness.py"), "init", str(run)],
+        }[installed.name]
+        result = subprocess.run(
+            [sys.executable, "-B", *argv],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(
+            (run / "skill_snapshot" / "manifest.json").read_text(encoding="utf-8")
+        )
+
+    def test_receipt_release_is_recorded_and_default_is_current(self) -> None:
+        for skill in self.SKILLS:
+            with self.subTest(skill=skill):
+                verified = self._init(
+                    self._install(skill, "9.8.7"), self.root / "runs" / f"{skill}-receipt"
+                )
+                self.assertEqual(verified["release_version"], "9.8.7")
+                self.assertEqual(verified["archive_sha256"], "b" * 64)
+                plain = self._init(
+                    self._install(skill, None), self.root / "runs" / f"{skill}-plain"
+                )
+                self.assertEqual(plain["release_version"], core.DEFAULT_RELEASE_VERSION)
+                self.assertIsNone(plain["archive_sha256"])
+
+    def test_default_release_matches_the_documented_latest_release(self) -> None:
+        readme = (_SKILLS_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"## Agent Skills v{core.DEFAULT_RELEASE_VERSION} ", readme)
 
 
 if __name__ == "__main__":

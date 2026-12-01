@@ -29,7 +29,6 @@ import setup_browser  # noqa: E402
 
 
 FORMAT_VERSION = 1
-DEFAULT_RELEASE_VERSION = "0.1.0"
 REQUIRED_SECTION_ROLES = (
     "identity",
     "abstract",
@@ -311,13 +310,16 @@ def initialize_webpage_run(
     *,
     extra_assets: Sequence[Path | str] = (),
     reference_images: Sequence[Path | str] = (),
-    release_version: str = DEFAULT_RELEASE_VERSION,
+    release_version: str | None = None,
     archive_sha256: str | None = None,
     install_browser: bool = True,
     browser_cache: Path | None = None,
 ) -> dict[str, Any]:
     """Initialize portable state, prepare the source, and optionally install Chromium."""
 
+    release_version, archive_sha256 = portable.resolve_release_provenance(
+        SKILL_ROOT, release_version, archive_sha256
+    )
     if install_browser:
         try:
             setup_browser.ensure_browser_runtime(cache_root=browser_cache, allow_install=True)
@@ -2242,7 +2244,7 @@ def _parser() -> argparse.ArgumentParser:
     init.add_argument("--source", type=Path, required=True)
     init.add_argument("--asset", type=Path, action="append", default=[])
     init.add_argument("--reference", type=Path, action="append", default=[])
-    init.add_argument("--release-version", default=DEFAULT_RELEASE_VERSION)
+    init.add_argument("--release-version")
     init.add_argument("--archive-sha256")
     init.add_argument("--browser-cache", type=Path)
     init.add_argument("--skip-browser-install", action="store_true")

@@ -36,6 +36,14 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 FORMAT_VERSION = 1
 RELEASED_RUN_FORMAT_VERSION = 1
 AGENT_FIRST_RUN_FORMAT_VERSION = 2
+# Release recorded by runs of a Skill without a verified install receipt
+# (a checkout or an unverified install). Keep it equal to the latest
+# agent-skills-v* release; a verified install records its receipt instead.
+DEFAULT_RELEASE_VERSION = "0.2.0"
+INSTALL_RECEIPT_PATH = Path("scripts/install-receipt.json")
+INSTALL_RECEIPT_SCHEMA = "autodesign-agent-skill-install-receipt-v1"
+_RELEASE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
+_ARCHIVE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_IMPORTANCE = ("essential", "supporting")
 REPAIR_ROUTE_ORDER = {
     "layout_repair": 0,
@@ -1044,6 +1052,68 @@ def _initialize_agent_first_run(
             archive_sha256=archive_sha256,
             fail_at=fail_at,
         )
+
+
+def load_install_receipt(skill_root: Path | str) -> dict[str, str] | None:
+    """Return the verified install receipt of a Skill, or None when it has none."""
+
+    skill = Path(skill_root)
+    path = skill / INSTALL_RECEIPT_PATH
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ContractError(f"invalid installed Skill receipt: {path}")
+    try:
+        data = path.read_bytes()
+        value = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ContractError(f"invalid installed Skill receipt: {path}") from error
+    expected_keys = {
+        "archive_sha256",
+        "release_version",
+        "schema",
+        "skill_name",
+        "verification_status",
+    }
+    if not isinstance(value, dict) or set(value) != expected_keys:
+        raise ContractError(f"invalid installed Skill receipt: {path}")
+    if data != _stored_json_bytes(value):
+        raise ContractError(f"installed Skill receipt is not canonical JSON: {path}")
+    if (
+        value.get("schema") != INSTALL_RECEIPT_SCHEMA
+        or value.get("verification_status") != "sha256_verified"
+        or value.get("skill_name") != skill.name
+        or not isinstance(value.get("release_version"), str)
+        or _RELEASE_VERSION_RE.fullmatch(value["release_version"]) is None
+        or not isinstance(value.get("archive_sha256"), str)
+        or _ARCHIVE_SHA256_RE.fullmatch(value["archive_sha256"]) is None
+    ):
+        raise ContractError(f"invalid installed Skill receipt: {path}")
+    return value
+
+
+def resolve_release_provenance(
+    skill_root: Path | str,
+    release_version: str | None,
+    archive_sha256: str | None,
+) -> tuple[str, str | None]:
+    """Bind a run to the verified install receipt, else to explicit or default values."""
+
+    receipt = load_install_receipt(skill_root)
+    if receipt is None:
+        return (
+            DEFAULT_RELEASE_VERSION if release_version is None else release_version,
+            archive_sha256,
+        )
+    if release_version is not None and release_version != receipt["release_version"]:
+        raise ContractError(
+            "--release-version differs from the verified installed Skill receipt"
+        )
+    if archive_sha256 is not None and archive_sha256 != receipt["archive_sha256"]:
+        raise ContractError(
+            "--archive-sha256 differs from the verified installed Skill receipt"
+        )
+    return receipt["release_version"], receipt["archive_sha256"]
 
 
 def initialize_run(

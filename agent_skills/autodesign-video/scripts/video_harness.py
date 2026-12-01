@@ -36,7 +36,6 @@ import setup_video  # noqa: E402
 
 
 FORMAT_VERSION = 1
-RELEASE_VERSION = "0.1.0"
 WIDTH = 1920
 HEIGHT = 1080
 FPS = 30
@@ -3091,7 +3090,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--cache-root", type=Path)
     init = commands.add_parser("init")
     init.add_argument("run", type=Path)
-    init.add_argument("--release-version", default=RELEASE_VERSION)
+    init.add_argument("--release-version")
     init.add_argument("--archive-sha256")
     evidence = commands.add_parser("evidence")
     evidence.add_argument("run", type=Path)
@@ -3161,8 +3160,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "setup":
             result = setup_video.ensure_video_runtime(cache_root=args.cache_root).as_dict()
         elif args.command == "init":
+            release_version, archive_sha256 = core.resolve_release_provenance(
+                SKILL_ROOT, args.release_version, args.archive_sha256
+            )
             result = core.initialize_run(
-                args.run, SKILL_ROOT, release_version=args.release_version, archive_sha256=args.archive_sha256
+                args.run, SKILL_ROOT, release_version=release_version, archive_sha256=archive_sha256
             )
         elif args.command == "evidence":
             result = core.prepare_source(
