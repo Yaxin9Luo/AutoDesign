@@ -453,7 +453,7 @@ uv --cache-dir .uv-cache run python -m autodesign
 
 单次运行输出位于 `out/runs/<run_id>/`；EvaData 批处理输出位于 `out/eva_poster_batches/<batch_id>/`。这两个位置都被 Git 忽略。
 
-正式的 Python 模块和安装后启动器名称是 `autodesign`。`design_anything` 模块、`design-anything` 控制台命令、`designanything` 启动器和 `DESIGN_ANYTHING_*` 环境变量均为已弃用的兼容别名。新配置和自动化应使用 `AUTODESIGN_*`。
+Python 模块和安装后启动器名称是 `autodesign`。`designanything` 启动器和 `DESIGN_ANYTHING_*` 环境变量是已弃用的兼容别名。新配置和自动化应使用 `AUTODESIGN_*`。
 
 ## <img src="./assets/readme/icons/users.svg" width="26" alt="" align="absmiddle"> 致谢
 

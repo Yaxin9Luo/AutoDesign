@@ -363,15 +363,10 @@ cmd_doctor() {
 }
 
 run_cli() {
-  local module="autodesign"
-
   need_cmd uv
   migrate_legacy_state
-  if [ ! -e "${REPO_ROOT}/autodesign" ]; then
-    module="design_anything.cli"
-  fi
   cd "${REPO_ROOT}"
-  exec uv --cache-dir "${REPO_ROOT}/.uv-cache" run python -m "${module}" "$@"
+  exec uv --cache-dir "${REPO_ROOT}/.uv-cache" run python -m autodesign "$@"
 }
 
 command_name="${1:-start}"

@@ -459,7 +459,7 @@ uv --cache-dir .uv-cache run python -m autodesign
 
 단일 실행 출력은 `out/runs/<run_id>/`에, EvaData 배치 출력은 `out/eva_poster_batches/<batch_id>/`에 저장됩니다. 두 위치 모두 Git에서 제외됩니다.
 
-표준 Python 모듈과 설치 런처는 `autodesign`입니다. `design_anything` 모듈, `design-anything` 콘솔 명령, `designanything` 런처, `DESIGN_ANYTHING_*` 환경 변수는 더 이상 권장되지 않는 호환성 별칭입니다. 새로운 설정과 자동화에서는 `AUTODESIGN_*`를 사용하세요.
+Python 모듈과 설치 런처는 `autodesign`입니다. `designanything` 런처와 `DESIGN_ANYTHING_*` 환경 변수는 더 이상 권장되지 않는 호환성 별칭입니다. 새로운 설정과 자동화에서는 `AUTODESIGN_*`를 사용하세요.
 
 ## <img src="./assets/readme/icons/users.svg" width="26" alt="" align="absmiddle"> 감사의 말
 

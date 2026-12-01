@@ -546,10 +546,9 @@ uv --cache-dir .uv-cache run python -m autodesign
 Single-run output lives under `out/runs/<run_id>/`; EvaData batch output lives
 under `out/eva_poster_batches/<batch_id>/`. Both locations are ignored by Git.
 
-The canonical Python module and installed launcher are `autodesign`. The
-`design_anything` module, `design-anything` console command, `designanything`
-launcher, and `DESIGN_ANYTHING_*` environment variables are deprecated
-compatibility aliases. New configuration and automation should use
+The Python module and installed launcher are `autodesign`. The
+`designanything` launcher and `DESIGN_ANYTHING_*` environment variables are
+deprecated compatibility aliases. New configuration and automation should use
 `AUTODESIGN_*`.
 
 ## <img src="./assets/readme/icons/file-output.svg" width="26" alt="" align="absmiddle"> Citation

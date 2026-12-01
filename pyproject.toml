@@ -48,8 +48,6 @@ dev = [
 
 [project.scripts]
 autodesign = "autodesign.cli:main"
-# Deprecated compatibility alias.
-design-anything = "autodesign.cli:main"
 
 [tool.pytest.ini_options]
 # Tests import `scripts.*`, `agent_skills.*` and `tests.*` from the checkout.
@@ -57,7 +55,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
-include = ["autodesign*", "design_anything*"]
+include = ["autodesign*"]
 
 [tool.setuptools.package-data]
 "autodesign.evaluator" = ["assets/*.json"]
