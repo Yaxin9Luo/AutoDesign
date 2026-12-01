@@ -21,7 +21,7 @@ const { useApp } = await vite.ssrLoadModule("/src/lib/store.ts") as
   typeof import("../src/lib/store.ts");
 await vite.close();
 
-import type { Conversation } from "../src/lib/types.ts";
+import type { Artifact, Conversation } from "../src/lib/types.ts";
 
 type FetchCall = { url: string; method: string; body?: BodyInit | null };
 
@@ -42,6 +42,24 @@ function installFetch(
     return handler(call);
   }) as typeof fetch;
   return { calls, restore: () => { globalThis.fetch = original; } };
+}
+
+function htmlArtifact(id: string, text = "Original"): Artifact {
+  return {
+    artifact_id: id,
+    name: `Artifact ${id}`,
+    artifact_type: "landing",
+    canvas: { w: 1200, h: 800 },
+    native_file_url: `/runs/${id}/index.html`,
+    native_format: "html",
+    layers: [{
+      layer_id: "headline",
+      name: "Headline",
+      kind: "text",
+      z_index: 1,
+      text,
+    }],
+  };
 }
 
 function conversation(id: string, patch: Partial<Conversation> = {}): Conversation {
@@ -146,6 +164,39 @@ test("a server delete failure does not break the local delete", async () => {
     await settle();
     assert.equal(useApp.getState().conversations["conv-drop"], undefined);
     assert.ok(useApp.getState().deleted_conversation_ids.includes("conv-drop"));
+  } finally {
+    fetchMock.restore();
+  }
+});
+
+// ---- PowerPoint export after an unsaved edit exports the saved version ----
+
+test("export right after an edit sends the artifact that contains the edit", async () => {
+  const source = htmlArtifact("art_v1");
+  resetStore([conversation("conv-export", {
+    artifacts: { [source.artifact_id]: source },
+    active_artifact_id: source.artifact_id,
+  })]);
+  let exported: Artifact | undefined;
+  const fetchMock = installFetch((call) => {
+    if (call.url === "/api/edits/apply") {
+      return jsonResponse({
+        message: { id: "saved-1", role: "assistant", text: "", ts: 1, status: "done" },
+        artifact: htmlArtifact("art_v2", "Edited"),
+      });
+    }
+    if (call.url === "/api/artifacts/export/pptx-run") {
+      exported = (JSON.parse(String(call.body)) as { artifact: Artifact }).artifact;
+      return jsonResponse({ detail: "stop here" }, 500);
+    }
+    return jsonResponse({ detail: "unexpected" }, 404);
+  });
+  try {
+    useApp.getState().updateLayer("headline", { text: "Edited" });
+    await useApp.getState().exportArtifactPptx("art_v1").catch(() => undefined);
+    assert.ok(exported, "export request was not sent");
+    assert.equal(exported.artifact_id, "art_v2");
+    assert.equal(exported.layers[0].text, "Edited");
   } finally {
     fetchMock.restore();
   }

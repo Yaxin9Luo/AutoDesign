@@ -9802,18 +9802,23 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       const releasePptxOperation = acquirePptxOperation(convId, conv);
 
       try {
+        let savedArtifactId = artId;
         if (artId === conv.active_artifact_id) {
           await get().flushAutoSave();
           const afterSave = get();
           if (afterSave.autosave_state === "error") {
             throw new Error(afterSave.autosave_error || "Save failed before export");
           }
+          // Saving pending edits creates a new artifact and makes it active:
+          // export that one, not the version from before the edit.
+          savedArtifactId = afterSave.conversations[convId]?.active_artifact_id ?? artId;
         }
 	      const refreshedConv = get().conversations[convId];
-	      const source = cloneArtifact(refreshedConv?.artifacts[artId] ?? art);
+	      const sourceId = refreshedConv?.artifacts[savedArtifactId] ? savedArtifactId : artId;
+	      const source = cloneArtifact(refreshedConv?.artifacts[sourceId] ?? art);
 	      const userText = `Export this design as an editable PPTX: ${source.name}`;
 	      const taskPayload: MessageTaskPayload = {
-	        source_artifact_id: artId,
+	        source_artifact_id: sourceId,
 	        export_format: "pptx",
 	      };
 	      const userMsg: Message = {
@@ -9824,7 +9829,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	        status: "done",
 	        task_type: PPTX_EXPORT_TASK,
 	        task_payload: taskPayload,
-	        source_artifact_id: artId,
+	        source_artifact_id: sourceId,
 	      };
       const placeholderId = nextId("msg");
       patchConversation(convId, (c) => ({
@@ -9841,7 +9846,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	            status: "streaming",
 	            task_type: PPTX_EXPORT_TASK,
 	            task_payload: taskPayload,
-	            source_artifact_id: artId,
+	            source_artifact_id: sourceId,
 	          },
         ],
       }));
@@ -9878,7 +9883,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             status: "streaming",
             task_type: PPTX_EXPORT_TASK,
             task_payload: taskPayload,
-            source_artifact_id: artId,
+            source_artifact_id: sourceId,
           },
           progressMode: "artifact_export",
         });
@@ -9914,7 +9919,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 		                    ...res.message,
 		                    task_type: PPTX_EXPORT_TASK,
 		                    task_payload: taskPayload,
-		                    source_artifact_id: artId,
+		                    source_artifact_id: sourceId,
 		                  }
                   : m
               ),
@@ -9925,7 +9930,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             res.message.download_url,
             res.message.download_filename || `${source.name}.pptx`,
           );
-          emitArtifactEvent(convId, "artifact.downloaded", artId, {
+          emitArtifactEvent(convId, "artifact.downloaded", sourceId, {
             format: "pptx",
             run_id: ack.run_id,
           });
@@ -9960,7 +9965,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	                  status: "error",
 	                  task_type: PPTX_EXPORT_TASK,
 	                  task_payload: taskPayload,
-	                  source_artifact_id: artId,
+	                  source_artifact_id: sourceId,
                   failure: cancelled
                     ? { status: "cancelled", produced_files: [] }
                     : setupError
