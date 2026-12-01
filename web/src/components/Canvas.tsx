@@ -2597,31 +2597,3 @@ function LayerView({
 
   return null;
 }
-
-/**
- * Drag handler that listens to the synthetic event LayerView fires.
- * Mounted once at the top of Canvas mode.
- */
-export function CanvasDragBridge() {
-  const updateLayer = useApp((s) => s.updateLayer);
-  useEffect(() => {
-    const onDrag = (e: Event) => {
-      const ev = e as CustomEvent<{ layer_id: string; x: number; y: number }>;
-      const { layer_id, x, y } = ev.detail;
-      const s = useApp.getState();
-      const c = s.conversations[s.current_conversation_id];
-      const id = c?.active_artifact_id;
-      if (!c || !id) return;
-      const layer = c.artifacts[id]?.layers.find(
-        (l) => l.layer_id === layer_id
-      );
-      if (!layer || !layer.bbox) return;
-      updateLayer(layer_id, {
-        bbox: { ...layer.bbox, x, y },
-      });
-    };
-    window.addEventListener("layer:drag", onDrag);
-    return () => window.removeEventListener("layer:drag", onDrag);
-  }, [updateLayer]);
-  return null;
-}

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { languageDirection } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { Chat } from "./components/Chat";
-import { Canvas, CanvasDragBridge } from "./components/Canvas";
+import { Canvas } from "./components/Canvas";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { HistorySidebar } from "./components/HistorySidebar";
 import { SettingsDrawer } from "./components/SettingsDrawer";
@@ -69,7 +69,6 @@ export default function App() {
         {!focus && history_open && <HistorySidebar />}
         {!focus && <Chat variant="rail" />}
         <main className="relative h-full min-h-0 overflow-hidden">
-          <CanvasDragBridge />
           <Canvas />
         </main>
         {properties_open && <Sidebar />}
