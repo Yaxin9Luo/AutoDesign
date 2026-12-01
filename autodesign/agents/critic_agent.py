@@ -336,6 +336,7 @@ class CriticAgent:
 
         terminal_report: CritiqueReport | None = None
         last_response: TurnResponse | None = None
+        no_verdict_stop: str | None = None
 
         for turn in range(self.settings.critic_max_turns):
             _raise_if_cancelled(cancellation_token, "critic.before_model_turn")
@@ -406,18 +407,27 @@ class CriticAgent:
                 _raise_if_cancelled(cancellation_token, "critic.after_append_tool_results")
                 continue
 
-            if resp.stop_reason == "end_turn":
-                log("critic.end_turn_no_verdict",
-                    iter=iteration, turn=turn + 1)
-                break
+            # A turn without tool calls gives the loop nothing new to send:
+            # re-asking (after max_tokens, a refusal or a text-only reply)
+            # only repeats the same request until max_turns runs out.
+            no_verdict_stop = resp.stop_reason or "none"
+            log("critic.end_turn_no_verdict",
+                iter=iteration, turn=turn + 1, stop_reason=no_verdict_stop)
+            break
 
         if terminal_report is None:
-            terminal_report = _build_failsafe_report(
-                iteration=iteration,
-                summary=(
+            if no_verdict_stop is not None:
+                summary = (
+                    f"critic stopped without report_verdict "
+                    f"(stop_reason={no_verdict_stop}); synthesized fail"
+                )
+            else:
+                summary = (
                     f"critic max_turns ({self.settings.critic_max_turns}) "
                     "hit without report_verdict; synthesized fail"
-                ),
+                )
+            terminal_report = _build_failsafe_report(
+                iteration=iteration, summary=summary,
             )
 
         wall_s = round(time.monotonic() - wall_start, 2)
