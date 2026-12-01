@@ -1141,6 +1141,24 @@ def numeric_token_metrics(
             findings_count=1,
         ), [finding]
 
+    if not paper_text.strip():
+        # A scanned/image-only paper has no text layer: nothing can be checked, so
+        # no poster number may be counted as fabricated against it.
+        finding = EvaluationFinding(
+            "paper-text-unreadable",
+            "P1",
+            "Paper has no extractable text layer, so numeric grounding was not checked.",
+            "numeric_token_exact_match",
+            "source_grounding",
+            {"paper_path": str(paper), "error": "paper_has_no_text_layer"},
+        )
+        return MetricBundle(
+            "numeric_token_exact_match",
+            {"available": False, "artifact_numeric_token_count": len(artifact_tokens), "error": "paper_has_no_text_layer"},
+            "error",
+            findings_count=1,
+        ), [finding]
+
     paper_tokens, _paper_garbage = _parse_numeric_tokens(paper_text)
     paper_values = [tok["value"] for tok in paper_tokens]
 
@@ -1438,7 +1456,7 @@ def _match_number(token: dict[str, Any], paper_tokens: list[dict[str, Any]]) -> 
     kind_ok = _kind_compatible(kind, best["kind"])
     if rel <= GROUNDED_REL_TOL and kind_ok:
         return "grounded"
-    if (rel <= NEARMISS_REL_TOL and kind_ok) or _one_digit_off(value, best["value"]):
+    if kind_ok and (rel <= NEARMISS_REL_TOL or _one_digit_off(value, best["value"])):
         return "near_miss"
     return "ungrounded"
 
