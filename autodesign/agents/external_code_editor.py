@@ -39,7 +39,7 @@ _CONTEXT_FILES = (
     "author_input_manifest.json",
     "academic_identity_assets.json",
 )
-_CONTEXT_DIRS = ("layers", "paper_evidence_packs", "academic_identity_assets")
+_CONTEXT_DIRS = ("layers", "paper_evidence_packs")
 _SKILL_RELATIVE_PATH = Path("poster") / "paper_poster_revision" / "SKILL.md"
 _DIRECT_SKILL_ID = "poster.paper_poster_revision"
 _REVISION_BASELINE_HTML_FILES = frozenset(
