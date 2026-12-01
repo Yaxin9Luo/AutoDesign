@@ -3935,16 +3935,54 @@ def _aspect_ratio_label(canvas: dict[str, Any]) -> str:
     return f"1:{round(h / w, 3)}"
 
 
-def _cvpr_poster_size_metadata() -> dict[str, Any]:
+_STANDARD_POSTER_SHEETS: tuple[tuple[str, str, float, float], ...] = (
+    # (preset, label, long edge mm, short edge mm); matched by canvas aspect.
+    ("cvpr-landscape", "CVPR 84x42 in", 2133.6, 1066.8),
+    ("a0", "A0", 1189.0, 841.0),
+    ("36x48", "36x48 in", 1219.2, 914.4),
+)
+
+
+def _poster_size_metadata_for_canvas(canvas: dict[str, Any]) -> dict[str, Any]:
+    """Physical PDF page for the chosen canvas, with the same aspect ratio.
+
+    Canvases whose aspect matches a standard sheet (2:1 CVPR, 1:sqrt(2) A0,
+    3:4 36x48 in) print on that sheet; any other canvas prints at its pixel
+    size at the canvas dpi, so the page never stretches the poster.
+    """
+    w_px = max(1, int(canvas.get("w_px") or 1))
+    h_px = max(1, int(canvas.get("h_px") or 1))
+    landscape = w_px >= h_px
+    orientation = "landscape" if w_px > h_px else "portrait" if h_px > w_px else "square"
+    ratio = max(w_px, h_px) / min(w_px, h_px)
+    for preset, label, long_mm, short_mm in _STANDARD_POSTER_SHEETS:
+        if abs(ratio - long_mm / short_mm) > (long_mm / short_mm) * 0.005:
+            continue
+        if preset == "cvpr-landscape" and not landscape:
+            continue
+        width_mm, height_mm = (long_mm, short_mm) if landscape else (short_mm, long_mm)
+        return {
+            "preset": preset if preset == "cvpr-landscape" else f"{preset}_{orientation}",
+            "label": f"{label} {orientation}",
+            "orientation": orientation,
+            "source": "template",
+            "width_in": round(width_mm / 25.4, 4),
+            "height_in": round(height_mm / 25.4, 4),
+            "width_mm": width_mm,
+            "height_mm": height_mm,
+        }
+    dpi = float(canvas.get("dpi") or 150) or 150.0
+    width_mm = round(w_px / dpi * 25.4, 4)
+    height_mm = round(h_px / dpi * 25.4, 4)
     return {
-        "preset": "cvpr-landscape",
-        "label": "CVPR 84x42 in landscape",
-        "orientation": "landscape",
-        "source": "template",
-        "width_in": 84.0,
-        "height_in": 42.0,
-        "width_mm": 2133.6,
-        "height_mm": 1066.8,
+        "preset": "custom",
+        "label": f"canvas {w_px}x{h_px} @ {dpi:g}dpi",
+        "orientation": orientation,
+        "source": "inferred",
+        "width_in": round(w_px / dpi, 4),
+        "height_in": round(h_px / dpi, 4),
+        "width_mm": width_mm,
+        "height_mm": height_mm,
     }
 
 
@@ -16038,7 +16076,7 @@ def _build_design_spec(
                 "role": "academic_paper_poster",
                 "layout": archetype,
                 "render_mode": "authored_html",
-                "poster_size": _cvpr_poster_size_metadata(),
+                "poster_size": _poster_size_metadata_for_canvas(canvas),
                 "layout_plan": _layout_plan_from_blocks(archetype, blocks),
                 "authored_body_html": body_html,
                 "authored_css": css,

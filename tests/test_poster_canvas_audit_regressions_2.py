@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from fastapi import HTTPException
 
+from autodesign.config import Settings
+from autodesign.schema import DesignSpec
+from autodesign.tools import ToolContext
+from autodesign.tools.paper_poster_renderer import resolve_poster_size
+from autodesign.tools.propose_paper_poster_html import _build_design_spec
 from autodesign.util.canvas_planner import (
     CanvasIntentError,
     parse_canvas_intent,
@@ -116,6 +123,57 @@ class CanvasIntentContentWordsTest(unittest.TestCase):
             )
 
         self.assertEqual(rejected.exception.status_code, 422)
+
+
+class PosterPdfPageSizeTest(unittest.TestCase):
+    """The physical PDF page must follow the chosen canvas, not a fixed 2:1 sheet."""
+
+    def _resolved_size(self, brief: str) -> tuple[dict, dict]:
+        plan = plan_canvas(brief, [])
+        canvas = dict(plan["canvas"])
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            run_dir = Path(raw_tmp)
+            ctx = ToolContext(
+                settings=Settings(
+                    anthropic_api_key="sk-stub",
+                    anthropic_base_url=None,
+                    gemini_api_key="stub",
+                    designer_model="stub",
+                    critic_model="stub",
+                ),
+                run_dir=run_dir,
+                layers_dir=run_dir / "layers",
+                run_id="poster-size-regression",
+            )
+            ctx.state["canvas_plan"] = plan
+            spec = DesignSpec.model_validate(_build_design_spec(
+                {"title": "Poster"},
+                ctx,
+                canvas=canvas,
+                body_html='<h1 data-block-id="title">Poster</h1>',
+                css="",
+                blocks=[],
+            ))
+        frame = spec.html_artifact.frames[0]
+        return canvas, resolve_poster_size(spec, frame)
+
+    def test_pdf_page_aspect_matches_canvas_for_every_canvas(self) -> None:
+        cases = (
+            ("Create an academic poster", "cvpr-landscape", (2133.6, 1066.8)),
+            ("Create an A0 portrait academic poster", "a0_portrait", (841.0, 1189.0)),
+            ("Academic poster. Template: neurips-portrait", "36x48_portrait", (914.4, 1219.2)),
+            ("Academic poster, aspect ratio 5:3", "custom", None),
+        )
+        for brief, preset, page_mm in cases:
+            with self.subTest(brief=brief):
+                canvas, size = self._resolved_size(brief)
+
+                self.assertEqual(size["preset"], preset)
+                canvas_ratio = canvas["w_px"] / canvas["h_px"]
+                page_ratio = size["width_mm"] / size["height_mm"]
+                self.assertAlmostEqual(page_ratio, canvas_ratio, delta=canvas_ratio * 0.005)
+                if page_mm is not None:
+                    self.assertEqual((size["width_mm"], size["height_mm"]), page_mm)
 
 
 if __name__ == "__main__":
