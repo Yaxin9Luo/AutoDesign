@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from agent_skills._shared import portable_core as core
+from tests.test_autodesign_video_skill import _load_script
 from tests import test_autodesign_poster_agent_first_v2 as _poster_v2_tests
 from tests import test_portable_skill_run_state as _run_state_tests
 from tests.test_portable_source_curation_v2 import _png
@@ -256,6 +263,125 @@ class V2ReinitializeAfterFailedSourcePreparationTests(unittest.TestCase):
         self.assertEqual(state["state"], "initialized")
         self.assertTrue((run / "run.json").is_file())
         self.assertEqual(list(run.parent.glob(".reinit.v2-init-quarantine*")), [])
+
+
+_SKILLS_ROOT = Path(__file__).resolve().parents[1] / "agent_skills"
+
+
+class HarnessRuntimeErrorsAreReportedTests(unittest.TestCase):
+    """Expected runtime failures must end as one error line, not a traceback."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def _main(self, harness, argv: list[str]) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code = harness.main(argv)
+        return code, stderr.getvalue()
+
+    def test_ppt_main_reports_runtime_and_deck_contract_errors(self) -> None:
+        harness = _load_script(
+            "audit_ppt_harness",
+            _SKILLS_ROOT / "autodesign-ppt" / "scripts" / "ppt_harness.py",
+        )
+        for error in (
+            harness.exporter.PptContractError("deck.html has no slides"),
+            harness.browser_setup.BrowserRuntimeError("browser cache is missing"),
+            harness.ppt_setup.PptRuntimeError("ppt runtime is missing"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(harness, "_command_resume", side_effect=error):
+                    code, stderr = self._main(
+                        harness, ["resume", "--run-dir", str(self.root / "run")]
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(f"ERROR: {error}", stderr)
+
+    def test_webpage_interaction_probe_timeout_is_a_blocker(self) -> None:
+        harness = _load_script(
+            "audit_webpage_harness",
+            _SKILLS_ROOT / "autodesign-webpage" / "scripts" / "webpage_harness.py",
+        )
+        runtime = SimpleNamespace(
+            python_executable=Path(sys.executable), browsers_path=self.root / "browsers"
+        )
+        timeout = subprocess.TimeoutExpired(cmd=["probe"], timeout=120)
+        with mock.patch.object(harness.subprocess, "run", side_effect=timeout):
+            with self.assertRaises(harness.WebpageBlockedError) as raised:
+                harness._run_interaction_audit(
+                    html_path=self.root / "index.html",
+                    workspace_root=self.root,
+                    output_dir=self.root / "qa",
+                    interactions=[],
+                    content_contract={
+                        "title_claim_id": "title",
+                        "thesis_claim_id": "thesis",
+                        "sections": [],
+                        "visual_allocations": [],
+                        "missing_metadata": [],
+                    },
+                    runtime=runtime,
+                )
+        self.assertIn("timed out after 120s", str(raised.exception))
+        self.assertEqual(list((self.root / "qa").iterdir()), [])
+
+    def test_video_main_reports_undecodable_json_input(self) -> None:
+        harness = _load_script(
+            "audit_video_harness",
+            _SKILLS_ROOT / "autodesign-video" / "scripts" / "video_harness.py",
+        )
+        plan = self.root / "plan.json"
+        plan.write_bytes(b"\xff\xfe not utf-8")
+        code, stderr = self._main(harness, ["plan", str(self.root / "run"), str(plan)])
+        self.assertEqual(code, 2)
+        self.assertIn('"status": "error"', stderr)
+        with mock.patch.object(
+            harness.setup_video,
+            "doctor_video_runtime",
+            side_effect=harness.StageError("render", "renderer died", failure_class="runtime"),
+        ):
+            code, stderr = self._main(harness, ["doctor"])
+        self.assertEqual(code, 2)
+        self.assertIn("renderer died", stderr)
+
+
+class VideoClaimParserNestingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.harness = _load_script(
+            "audit_video_harness_parser",
+            _SKILLS_ROOT / "autodesign-video" / "scripts" / "video_harness.py",
+        )
+
+    def _claims(self, markup: str) -> dict[str, str]:
+        parser = self.harness._ProjectParser()
+        parser.feed(markup)
+        return {key: "".join(value) for key, value in parser.claim_text.items()}
+
+    def test_same_tag_descendant_does_not_end_the_claim(self) -> None:
+        self.assertEqual(
+            self._claims(
+                '<div data-claim-id="c1">Sparse <div>routing</div> reaches 85%</div>'
+                "<p>after</p>"
+            ),
+            {"c1": "Sparse routing reaches 85%"},
+        )
+
+    def test_void_claim_element_does_not_capture_following_text(self) -> None:
+        self.assertEqual(
+            self._claims('<p data-claim-id="c2">A <img data-claim-id="c3" src="x"> B</p> outside'),
+            {"c2": "A  B", "c3": ""},
+        )
+
+    def test_nested_claims_keep_their_own_text(self) -> None:
+        self.assertEqual(
+            self._claims('<div data-claim-id="a">x<div data-claim-id="b">y</div>z</div>w'),
+            {"a": "xz", "b": "y"},
+        )
 
 
 if __name__ == "__main__":

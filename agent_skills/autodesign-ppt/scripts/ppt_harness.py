@@ -2734,6 +2734,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         subprocess.SubprocessError,
         portable.PortableError,
         PptHarnessError,
+        browser_setup.BrowserRuntimeError,
+        ppt_setup.PptRuntimeError,
+        exporter.PptContractError,
     ) as error:
         print(f"ERROR: {portable.redact_secrets(str(error))}", file=sys.stderr)
         return 1

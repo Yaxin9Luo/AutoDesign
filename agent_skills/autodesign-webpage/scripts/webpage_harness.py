@@ -2017,6 +2017,10 @@ def _run_interaction_audit(
             detail = portable.redact_secrets(result.stderr or result.stdout or "probe failed")
             raise WebpageBlockedError(f"interaction browser probe failed: {str(detail)[:500]}")
         return _json_file(report)
+    except subprocess.TimeoutExpired as error:
+        raise WebpageBlockedError(
+            f"interaction browser probe timed out after {error.timeout:g}s"
+        ) from error
     finally:
         script.unlink(missing_ok=True)
         plan.unlink(missing_ok=True)
