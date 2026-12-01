@@ -4593,7 +4593,12 @@ def history(
             "user_isolated": True,
         }
 
-    stored = _load_web_history_summaries()
+    deleted_ids = _load_web_history_deleted_ids()
+    stored = {
+        conv_id: conv
+        for conv_id, conv in _load_web_history_summaries().items()
+        if conv_id not in deleted_ids
+    }
     imported = _import_history_from_server_events(
         limit=None,
         include_design_sessions=include_design_sessions,
@@ -4606,6 +4611,7 @@ def history(
             else _history_summary_cutoff(stored, limit)
         ),
         existing_conversation_ids=set(stored),
+        deleted_conversation_ids=deleted_ids,
     )
     merged = _merge_history_conversations(stored, imported)
     conversations = _limit_history_conversations(merged, limit)
@@ -4626,6 +4632,8 @@ def history_conversation_detail(
     stored: dict[str, Any] = {}
     if not _RUN_ACCESS_CONTROL:
         data = _load_web_history()
+        if conversation_id in _web_history_deleted_ids(data):
+            raise HTTPException(404, detail=f"conversation not found: {conversation_id}")
         conversations = data.get("conversations", {})
         raw = conversations.get(conversation_id) if isinstance(conversations, dict) else None
         if isinstance(raw, dict):
@@ -4672,12 +4680,22 @@ def save_history_conversation(req: HistoryConversationRequest) -> dict[str, Any]
 
 @app.delete("/api/history/conversations/{conversation_id}")
 def delete_history_conversation(conversation_id: str) -> dict[str, Any]:
+    """Delete a conversation for every browser of this local server.
+
+    /api/history rebuilds conversations from run directories, so removing the
+    saved snapshot is not enough: the id is also recorded in
+    ``deleted_conversation_ids`` and left out of later history responses.
+    """
     if _RUN_ACCESS_CONTROL:
         return {"ok": True, "conversation_id": conversation_id}
     with _WEB_HISTORY_LOCK:
         data = _load_web_history()
         conversations = data.setdefault("conversations", {})
         conversations.pop(conversation_id, None)
+        deleted_ids = _web_history_deleted_ids(data)
+        if conversation_id not in deleted_ids:
+            deleted_ids.append(conversation_id)
+        data["deleted_conversation_ids"] = deleted_ids
         _write_web_history(data)
     return {"ok": True, "conversation_id": conversation_id}
 
@@ -13590,6 +13608,13 @@ def _load_web_history() -> dict[str, Any]:
     return data
 
 
+def _web_history_deleted_ids(data: dict[str, Any]) -> list[str]:
+    raw = data.get("deleted_conversation_ids")
+    if not isinstance(raw, list):
+        return []
+    return [value for value in raw if isinstance(value, str) and value]
+
+
 def _write_web_history(data: dict[str, Any]) -> None:
     WEB_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = WEB_HISTORY_PATH.with_suffix(".tmp")
@@ -13600,7 +13625,10 @@ def _write_web_history(data: dict[str, Any]) -> None:
         summaries = _history_conversation_summaries(
             conversations if isinstance(conversations, dict) else {},
         )
-        _write_web_history_summary_index(summaries)
+        _write_web_history_summary_index(
+            summaries,
+            deleted_conversation_ids=_web_history_deleted_ids(data),
+        )
     except OSError:
         # The index is an optional read cache; the full snapshot is committed.
         pass
@@ -13618,12 +13646,15 @@ def _web_history_file_fingerprint() -> dict[str, int] | None:
     return {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
 
 
-def _load_web_history_summaries() -> dict[str, Any]:
-    """Load the lightweight index, rebuilding it once for legacy snapshots."""
+def _load_web_history_index() -> tuple[dict[str, Any], set[str]]:
+    """Load the lightweight index, rebuilding it once for legacy snapshots.
+
+    Returns the conversation summaries and the deleted conversation ids.
+    """
     with _WEB_HISTORY_LOCK:
         fingerprint = _web_history_file_fingerprint()
         if fingerprint is None:
-            return {}
+            return {}, set()
         index_path = _web_history_summary_index_path()
         try:
             index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -13633,21 +13664,36 @@ def _load_web_history_summaries() -> dict[str, Any]:
             isinstance(index, dict)
             and index.get("source") == fingerprint
             and isinstance(index.get("conversations"), dict)
+            and isinstance(index.get("deleted_conversation_ids"), list)
         ):
-            return index["conversations"]
+            return index["conversations"], set(index["deleted_conversation_ids"])
 
         data = _load_web_history()
         conversations = data.get("conversations", {})
         summaries = _history_conversation_summaries(
             conversations if isinstance(conversations, dict) else {},
         )
-        _write_web_history_summary_index(summaries, fingerprint=fingerprint)
-        return summaries
+        deleted_ids = _web_history_deleted_ids(data)
+        _write_web_history_summary_index(
+            summaries,
+            deleted_conversation_ids=deleted_ids,
+            fingerprint=fingerprint,
+        )
+        return summaries, set(deleted_ids)
+
+
+def _load_web_history_summaries() -> dict[str, Any]:
+    return _load_web_history_index()[0]
+
+
+def _load_web_history_deleted_ids() -> set[str]:
+    return _load_web_history_index()[1]
 
 
 def _write_web_history_summary_index(
     conversations: dict[str, Any],
     *,
+    deleted_conversation_ids: list[str],
     fingerprint: dict[str, int] | None = None,
 ) -> None:
     source = fingerprint if fingerprint is not None else _web_history_file_fingerprint()
@@ -13657,7 +13703,15 @@ def _write_web_history_summary_index(
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
-        json.dumps({"v": 1, "source": source, "conversations": conversations}, ensure_ascii=False),
+        json.dumps(
+            {
+                "v": 1,
+                "source": source,
+                "conversations": conversations,
+                "deleted_conversation_ids": deleted_conversation_ids,
+            },
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     os.replace(tmp, path)
@@ -14078,7 +14132,9 @@ def _import_history_from_server_events(
     summary_limit: int | None = None,
     summary_min_updated_at: int | None = None,
     existing_conversation_ids: set[str] | None = None,
+    deleted_conversation_ids: set[str] | None = None,
 ) -> dict[str, Any]:
+    deleted_ids = deleted_conversation_ids or set()
     events = [] if demo_user_id else (_read_design_session_events() if include_design_sessions else [])
     conversations: dict[str, Any] = {}
     run_ids_seen: set[str] = set()
@@ -14096,7 +14152,7 @@ def _import_history_from_server_events(
             run_ids_seen,
             compact=compact,
         )
-        if conv is not None:
+        if conv is not None and conv_id not in deleted_ids:
             conversations[conv_id] = conv
 
     if compact and summary_limit is not None:
@@ -14135,7 +14191,7 @@ def _import_history_from_server_events(
             if run_id in run_ids_seen:
                 continue
             conv = _conversation_from_disk_run(run_id, compact=True)
-            if conv is None:
+            if conv is None or conv["id"] in deleted_ids:
                 continue
             conversations[conv["id"]] = conv
             known_conversation_ids.add(conv["id"])
@@ -14150,7 +14206,7 @@ def _import_history_from_server_events(
             if run_id in run_ids_seen:
                 continue
             conv = _conversation_from_disk_run(run_id, compact=compact)
-            if conv is not None:
+            if conv is not None and conv["id"] not in deleted_ids:
                 conversations[conv["id"]] = conv
     return conversations
 

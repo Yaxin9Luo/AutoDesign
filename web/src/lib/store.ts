@@ -56,6 +56,7 @@ import {
   cancelPaperBundleRequest,
   cancelRunRequest,
   createPaperBundle,
+  deleteServerConversation,
   fetchOpenResearchProject,
   fetchHealth,
   fetchPosterCanvasPresets,
@@ -7521,6 +7522,24 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       if (targetBundle?.kind === "parent") {
         void get().cancelPaperBundle(id);
       }
+      // The server rebuilds history from run directories under
+      // `server_run_<run id>`, so those ids are deleted along with the
+      // conversation ids, here and on the server for other browsers.
+      const deletedIds = new Set([id, ...childIds]);
+      for (const conversationId of [id, ...childIds]) {
+        const conversation = get().conversations[conversationId];
+        if (!conversation) continue;
+        const runIds = new Set<string>();
+        if (conversation.run_id) runIds.add(conversation.run_id);
+        if (conversation.history_last_run?.run_id) {
+          runIds.add(conversation.history_last_run.run_id);
+        }
+        for (const message of conversation.messages) {
+          const runId = runIdFromMessage(message);
+          if (runId) runIds.add(runId);
+        }
+        for (const runId of runIds) deletedIds.add(`server_run_${runId}`);
+      }
       set((s) => {
         const next = { ...s.conversations };
         delete next[id];
@@ -7538,13 +7557,12 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             nextActive = fresh.id;
           }
         }
-	        const deleted = new Set([id, ...childIds]);
 	        return {
 	          conversations: next,
 	          current_conversation_id: nextActive,
 	          deleted_conversation_ids: [
-	            ...s.deleted_conversation_ids.filter((deletedId) => !deleted.has(deletedId)),
-	            ...deleted,
+	            ...s.deleted_conversation_ids.filter((deletedId) => !deletedIds.has(deletedId)),
+	            ...deletedIds,
 	          ].slice(-MAX_DELETED_CONVERSATION_IDS),
 	          mode: "chat",
 	          selected_layer_id: null,
@@ -7555,6 +7573,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	          area_revision_focus_id: null,
 	        };
       });
+      for (const deletedId of deletedIds) {
+        // Best effort: the local delete already happened and the browser
+        // still remembers the id if the server cannot be reached.
+        void deleteServerConversation(deletedId).catch(() => undefined);
+      }
     },
 
     loadDemoDeck: () => {

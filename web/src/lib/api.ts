@@ -442,22 +442,6 @@ export async function fetchServerHistoryConversation(
   };
 }
 
-export async function saveServerConversation(
-  conversation: Conversation,
-): Promise<void> {
-  const res = await fetch("/api/history/conversation", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...keyHeaders(),
-    },
-    body: JSON.stringify({ conversation }),
-  });
-  if (!res.ok) {
-    throw await asApiError(res, "/api/history/conversation");
-  }
-}
-
 export async function deleteServerConversation(
   conversation_id: string,
 ): Promise<void> {

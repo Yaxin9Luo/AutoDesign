@@ -185,5 +185,83 @@ class SharedChromiumLaunchPolicyTests(unittest.TestCase):
         self.assertEqual(fake.chromium.launches, [{"args": ["--no-sandbox"]}])
 
 
+class DeletedConversationServerHistoryTests(unittest.TestCase):
+    def _write_run(self, runs_dir, run_id: str) -> None:
+        final_dir = runs_dir / run_id / "final"
+        final_dir.mkdir(parents=True)
+        (final_dir / "poster.html").write_text(
+            "<html><body>poster</body></html>", encoding="utf-8"
+        )
+
+    def test_deleted_run_backed_conversation_stays_deleted(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from scripts import web_server
+
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            root = Path(raw_tmp)
+            runs_dir = root / "runs"
+            self._write_run(runs_dir, "run_keep")
+            self._write_run(runs_dir, "run_drop")
+            history_path = root / "web_history.json"
+            history_path.write_text(json.dumps({
+                "v": 1,
+                "conversations": {
+                    "conv_saved": {
+                        "id": "conv_saved",
+                        "title": "Saved",
+                        "created_at": 1,
+                        "updated_at": 2,
+                        "messages": [],
+                        "artifacts": {},
+                        "active_artifact_id": None,
+                    },
+                },
+            }), encoding="utf-8")
+            with (
+                mock.patch.object(web_server, "RUNS_DIR", runs_dir),
+                mock.patch.object(web_server, "WEB_HISTORY_PATH", history_path),
+                mock.patch.object(web_server, "_RUN_ACCESS_CONTROL", False),
+            ):
+                before = web_server.history(SimpleNamespace(), limit=25)
+                self.assertIn("server_run_run_drop", before["conversations"])
+
+                web_server.delete_history_conversation("server_run_run_drop")
+                web_server.delete_history_conversation("conv_saved")
+                after = web_server.history(SimpleNamespace(), limit=25)
+                with self.assertRaises(web_server.HTTPException) as raised:
+                    web_server.history_conversation_detail(
+                        "server_run_run_drop", SimpleNamespace()
+                    )
+                stored = json.loads(history_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(set(after["conversations"]), {"server_run_run_keep"})
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertEqual(
+            stored["deleted_conversation_ids"],
+            ["server_run_run_drop", "conv_saved"],
+        )
+
+    def test_delete_is_a_no_op_under_per_user_isolation(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from scripts import web_server
+
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            history_path = Path(raw_tmp) / "web_history.json"
+            with (
+                mock.patch.object(web_server, "WEB_HISTORY_PATH", history_path),
+                mock.patch.object(web_server, "_RUN_ACCESS_CONTROL", True),
+            ):
+                result = web_server.delete_history_conversation("server_run_x")
+            self.assertFalse(history_path.exists())
+        self.assertEqual(result, {"ok": True, "conversation_id": "server_run_x"})
+
+
 if __name__ == "__main__":
     unittest.main()
