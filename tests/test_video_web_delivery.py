@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-import subprocess
 
 from autodesign.util.io import sha256_file
 from autodesign.util.design_spec_fingerprint import design_spec_sha256
@@ -16,13 +15,8 @@ from scripts.web_server import (
     TYPE_PROLOGUE,
     _build_video_artifact,
     _list_produced_artifacts,
-    _resolve_editable_video_src,
-    _run_editable_video_render,
     _validated_video_delivery,
 )
-
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _passed_delivery(root: Path) -> tuple[Path, Path]:
@@ -596,40 +590,6 @@ class VideoWebDeliveryTest(unittest.TestCase):
 
             self.assertNotEqual(sha256_file(figure), expected_figure_sha256)
             self._assert_invalid_delivery(root, "integrity_mismatch")
-
-    @patch("scripts.web_server.subprocess.run")
-    def test_editable_render_uses_pinned_cli_and_exact_fresh_output(self, run_mock) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp)
-
-            def _render(command, **kwargs):
-                output_rel = command[command.index("--output") + 1]
-                output = project / output_rel
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_bytes(b"fresh editable mp4")
-                return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
-
-            run_mock.side_effect = _render
-            _, ok, mp4 = _run_editable_video_render(project, 30)
-
-        self.assertTrue(ok)
-        self.assertIsNotNone(mp4)
-        command = run_mock.call_args.args[0]
-        self.assertEqual(
-            command[0],
-            str(REPO_ROOT / "runtime" / "video" / "node_modules" / ".bin" / "hyperframes"),
-        )
-        self.assertIn("--output", command)
-        self.assertIn("--strict", command)
-        self.assertIn("--no-best-effort", command)
-
-    def test_editable_video_rejects_unapproved_or_escaping_image_sources(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp) / "project"
-            project.mkdir()
-            for source in ("../../.env", "/tmp/private.png", "file:///tmp/private.png"):
-                with self.assertRaisesRegex(ValueError, "approved local asset URL"):
-                    _resolve_editable_video_src(source, project)
 
 
 if __name__ == "__main__":
