@@ -165,8 +165,6 @@ SectionNumberPolicy = Literal["renumber", "strip", "preserve"]
 DesignerAuthorMode = Literal["internal", "external"]
 DesignerAuthorHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
 CodeEditorHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
-IdentityLogoAgentMode = Literal["auto", "off", "required"]
-IdentityLogoAgentHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
 OpenResearchSubmitterMode = Literal["off", "custom"]
 
 POSTER_HARNESS_MODES = frozenset({"cheap", "standard", "quality", "dogfood"})
@@ -695,7 +693,7 @@ def harness_subprocess_env(
         if not name.startswith(legacy_prefix):
             continue
         suffix = name[len(legacy_prefix):]
-        if suffix.startswith(("IDENTITY_LOGO_AGENT", "PLANNER_AUTHOR")):
+        if suffix.startswith("PLANNER_AUTHOR"):
             continue
         env.setdefault(f"AUTODESIGN_{suffix}", value)
     planner_prefix = "DESIGN_ANYTHING_PLANNER_AUTHOR"
@@ -823,38 +821,6 @@ def _parse_designer_author_harness(
         "z-ai-code": "zcode",
     }
     return aliases.get(value, default)  # type: ignore[return-value]
-
-
-def _parse_identity_logo_agent_mode(
-    raw: str | None,
-    *,
-    default: IdentityLogoAgentMode = "off",
-) -> IdentityLogoAgentMode:
-    value = (raw or "").strip().lower()
-    aliases = {
-        "": default,
-        "auto": "auto",
-        "on": "auto",
-        "enabled": "auto",
-        "1": "auto",
-        "true": "auto",
-        "required": "required",
-        "strict": "required",
-        "off": "off",
-        "disabled": "off",
-        "0": "off",
-        "false": "off",
-        "no": "off",
-    }
-    return aliases.get(value, default)  # type: ignore[return-value]
-
-
-def _parse_identity_logo_agent_harness(
-    raw: str | None,
-    *,
-    default: IdentityLogoAgentHarness = "codex",
-) -> IdentityLogoAgentHarness:
-    return _parse_designer_author_harness(raw, default=default)  # type: ignore[return-value]
 
 
 def _parse_openresearch_submitter_mode(
@@ -1484,101 +1450,6 @@ def code_editor_command_for_harness(
     return ""
 
 
-def identity_logo_agent_command_for_harness(
-    harness: str | None,
-    model: str | None = None,
-    *,
-    explicit_cmd: str | None = None,
-) -> str:
-    """Return the subprocess command for the identity-logo discovery agent."""
-
-    explicit = (explicit_cmd or "").strip()
-    if explicit:
-        return explicit
-    resolved_harness = _parse_identity_logo_agent_harness(harness)
-    model = (model or "").strip()
-    if resolved_harness == "custom":
-        return ""
-    if resolved_harness == "codex":
-        cmd = [
-            _resolve_cmd_binary(
-                "DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_CODEX_BIN",
-                "codex",
-            ),
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "workspace-write",
-            "-C",
-            ".",
-        ]
-        if model:
-            cmd.extend(["--model", model])
-        return shlex.join(cmd)
-    if resolved_harness == "claude":
-        return _claude_prompt_file_command(
-            _resolve_cmd_binary("DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_CLAUDE_BIN", "claude"),
-            model=model,
-        )
-    if resolved_harness == "deepseek":
-        return _deepseek_harness_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "opencode":
-        wrapper = REPO_ROOT / "autodesign" / "agents" / "opencode_identity_logo_agent.py"
-        cmd = [
-            sys.executable,
-            str(wrapper),
-            "--opencode-bin",
-            _resolve_cmd_binary("DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_OPENCODE_BIN", "opencode"),
-        ]
-        if model:
-            cmd.extend(["--model", model])
-        if _parse_bool_value(
-            os.getenv("DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_OPENCODE_SKIP_PERMISSIONS", ""),
-            default=True,
-        ):
-            cmd.append("--dangerously-skip-permissions")
-        return shlex.join(cmd)
-    if resolved_harness == "kimi":
-        return _kimi_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "mimo":
-        return _mimo_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "pi":
-        return _pi_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "zcode":
-        return _zcode_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    return ""
-
-
 def effective_poster_harness_mode(settings: Any | None = None) -> str:
     """Return the current per-run poster harness mode.
 
@@ -1722,16 +1593,6 @@ class Settings:
     code_editor_model: str | None = None
     code_editor_timeout_s: int = 600
     code_editor_max_attempts: int = 2
-
-    # Deprecated no-op compatibility for older identity-logo settings.
-    # Paper-poster ingest no longer builds or stages academic identity assets.
-    identity_logo_agent_mode: IdentityLogoAgentMode = "off"
-    identity_logo_agent_harness: IdentityLogoAgentHarness = "codex"
-    identity_logo_agent_cmd: str = ""
-    identity_logo_agent_model: str | None = None
-    identity_logo_agent_timeout_s: int = 240
-    identity_logo_agent_max_entities: int = 6
-    identity_logo_agent_max_candidates: int = 12
 
     # OpenResearch GUI submission. AutoDesign only stages paper context and
     # calls a configured GUI harness; OpenResearch owns reproduction work.
@@ -2161,13 +2022,6 @@ def load_settings() -> Settings:
     )
     code_editor_timeout = _parse_int_env_any(_project_env_keys("CODE_EDITOR_TIMEOUT_SECONDS"), 600)
     code_editor_max_attempts = _parse_int_env_any(_project_env_keys("CODE_EDITOR_MAX_ATTEMPTS"), 2)
-    identity_logo_agent_mode: IdentityLogoAgentMode = "off"
-    identity_logo_agent_harness: IdentityLogoAgentHarness = "codex"
-    identity_logo_agent_model = None
-    identity_logo_agent_cmd = ""
-    identity_logo_agent_timeout = 240
-    identity_logo_agent_max_entities = 6
-    identity_logo_agent_max_candidates = 12
     openresearch_api_url = _project_env_first(
         "OPENRESEARCH_API_URL",
         aliases=("OPEN_DESIGN_OPENRESEARCH_API_URL",),
@@ -2310,13 +2164,6 @@ def load_settings() -> Settings:
         code_editor_model=code_editor_model,
         code_editor_timeout_s=code_editor_timeout,
         code_editor_max_attempts=code_editor_max_attempts,
-        identity_logo_agent_mode=identity_logo_agent_mode,
-        identity_logo_agent_harness=identity_logo_agent_harness,
-        identity_logo_agent_cmd=identity_logo_agent_cmd,
-        identity_logo_agent_model=identity_logo_agent_model,
-        identity_logo_agent_timeout_s=identity_logo_agent_timeout,
-        identity_logo_agent_max_entities=identity_logo_agent_max_entities,
-        identity_logo_agent_max_candidates=identity_logo_agent_max_candidates,
         openresearch_api_url=openresearch_api_url,
         openresearch_token=openresearch_token,
         openresearch_timeout_s=openresearch_timeout,

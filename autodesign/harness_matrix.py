@@ -196,9 +196,6 @@ def run_harness_matrix(
     harnesses: list[HarnessMatrixCellSpec] | None = None,
     attempts: int = 12,
     timeout_s: int = 3600,
-    identity_logo_agent: str = "off",
-    identity_logo_agent_harness: str = "codex",
-    identity_logo_agent_timeout_s: int = 240,
     concurrency: str = "by_harness",
     reuse_ingest_run: str | None = None,
     env_overrides: dict[str, str] | None = None,
@@ -208,7 +205,6 @@ def run_harness_matrix(
     on_update: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run one paper-poster generation cell per harness and persist a ledger."""
-    del identity_logo_agent, identity_logo_agent_harness, identity_logo_agent_timeout_s
 
     paper = Path(paper_path).expanduser().resolve()
     if not paper.exists() or not paper.is_file():

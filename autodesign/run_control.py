@@ -62,7 +62,6 @@ _PAYLOAD_DIRECTORY_ROOTS = (
     "generated-media",
     "generated_media",
     "html_first",
-    "identity_logo_agent",
     "landing_author",
     "layers",
     "manifests",

@@ -5055,7 +5055,7 @@ def _looks_like_source_paper_image(block_id: str, src: str, block: dict[str, Any
         block.get("identity_asset_id"),
         block.get("identity_asset_role"),
     )).lower()
-    if block.get("is_identity_asset") or "identity" in identity_text or "academic_identity_search" in identity_text:
+    if block.get("is_identity_asset") or "identity" in identity_text:
         return False
     text = " ".join(str(value or "") for value in (
         block_id,

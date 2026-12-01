@@ -405,7 +405,6 @@ class RunControlStoreTests(unittest.TestCase):
             "landing_author/attempt_01/index.html": b"<main>landing</main>",
             "video_author/attempt_01/project/index.html": b"<main>video</main>",
             "code_editor/attempt_01/edit.json": b'{"edit": 1}',
-            "identity_logo_agent/attempt_01/logo.svg": b"<svg/>",
             "attempt_selection_work/selection.json": b'{"selected": 1}',
             "attempt_candidates/selection.json": b'{"selected_candidate": 1}',
             "attempt_materialization/attempt_01/input.json": b'{"input": 1}',

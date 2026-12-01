@@ -2523,7 +2523,6 @@ def build_poster_plan_contract(
     *,
     canvas_plan: dict[str, Any] | None = None,
     rendered_layers: dict[str, dict[str, Any]] | None = None,
-    academic_identity_assets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the binding paper-poster done-definition.
 

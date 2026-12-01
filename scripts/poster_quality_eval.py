@@ -1545,7 +1545,7 @@ def _layout_signature_is_identity(block: dict[str, Any]) -> bool:
         str(block.get(key) or "")
         for key in ("role", "source", "source_id", "asset_type", "block_id")
     ).lower()
-    return "identity" in haystack or "academic_identity_search" in haystack
+    return "identity" in haystack
 
 
 def _quantized_bbox(raw: Any, cw: int, ch: int) -> tuple[int, int, int, int]:
@@ -2947,7 +2947,7 @@ def _is_identity_dom_layer(layer: dict[str, Any]) -> bool:
         str(layer.get(key) or "")
         for key in ("layer_id", "role", "source", "source_id", "asset_type")
     ).lower()
-    return "identity" in haystack or "academic_identity_search" in haystack
+    return "identity" in haystack
 
 
 def _final_json_path(run_dir: Path, filename: str) -> Path | None:
