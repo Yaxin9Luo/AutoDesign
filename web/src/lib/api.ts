@@ -18,7 +18,6 @@ import type {
   BackendInfo,
   Canvas,
   Conversation,
-  HarnessMatrix,
   Message,
   OpenResearchArtifactState,
   PendingEditsPayload,
@@ -284,49 +283,6 @@ export async function testCodingAgent(
     throw await asApiError(res, "/api/coding-agent/smoke");
   }
   return (await res.json()) as CodingAgentSmokeResponse;
-}
-
-export interface StartHarnessMatrixRequest {
-  paper_path: string;
-  prompt: string;
-  template: string;
-  harnesses: Array<{ id: string; model?: string }>;
-  attempts: number;
-  timeout_s: number;
-  concurrency: "by_harness";
-  reuse_ingest_run?: string | null;
-}
-
-export async function startHarnessMatrix(req: StartHarnessMatrixRequest): Promise<HarnessMatrix> {
-  const res = await fetch("/api/harness-matrix", {
-    method: "POST",
-    headers: {
-      ...keyHeaders(),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(req),
-  });
-  if (!res.ok) throw await asApiError(res, "harness matrix start failed");
-  const j = (await res.json()) as { matrix: HarnessMatrix };
-  return j.matrix;
-}
-
-export async function fetchHarnessMatrix(matrix_id: string): Promise<HarnessMatrix> {
-  const res = await fetch(`/api/harness-matrix/${encodeURIComponent(matrix_id)}`, {
-    headers: keyHeaders(),
-  });
-  if (!res.ok) throw await asApiError(res, "harness matrix fetch failed");
-  return (await res.json()) as HarnessMatrix;
-}
-
-export async function cancelHarnessMatrix(matrix_id: string): Promise<HarnessMatrix> {
-  const res = await fetch(`/api/harness-matrix/${encodeURIComponent(matrix_id)}/cancel`, {
-    method: "POST",
-    headers: keyHeaders(),
-  });
-  if (!res.ok) throw await asApiError(res, "harness matrix cancel failed");
-  const j = (await res.json()) as { matrix: HarnessMatrix };
-  return j.matrix;
 }
 
 // ---------- /api/harness/login (Connect account) ----------
