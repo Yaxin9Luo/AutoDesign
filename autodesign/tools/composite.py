@@ -38,6 +38,7 @@ from .paper_poster_renderer import (
     render_authored_paper_poster,
     should_use_authored_paper_poster,
 )
+from .propose_design_spec import _persist_design_spec_snapshot
 from .pptx_renderer import (
     _legacy_slot_bbox,
     render_slide_preview_png,
@@ -181,7 +182,6 @@ def _maybe_retain_dogfood_best_authored_paper_poster(
             "payload": copy.deepcopy(payload),
             "composition": _composition_state_record(ctx.state.get("composition")),
             "design_spec": _copy_state_value(ctx.state.get("design_spec")),
-            "spec_revision_count": ctx.state.get("spec_revision_count"),
             "last_design_feedback": _copy_state_value(ctx.state.get("last_design_feedback")),
         }
         log(
@@ -201,14 +201,31 @@ def _maybe_retain_dogfood_best_authored_paper_poster(
     composition_record = best.get("composition")
     if isinstance(composition_record, dict):
         ctx.state["composition"] = CompositionArtifacts(**composition_record)
-    if best.get("design_spec") is not None:
-        ctx.state["design_spec"] = _copy_state_value(best.get("design_spec"))
-    if best.get("spec_revision_count") is not None:
-        ctx.state["spec_revision_count"] = best.get("spec_revision_count")
+    restored_revision: int | None = None
+    best_spec = best.get("design_spec")
+    if best_spec is not None:
+        # Persist the rewound spec as a new revision so design_spec.json, the
+        # state hash and the revision counter stay one consistent base for the
+        # next propose/apply commit (and for resume rehydration).
+        try:
+            commit = _persist_design_spec_snapshot(best_spec, ctx=ctx, is_revision=True)
+        except Exception as exc:  # noqa: BLE001 - keep the latest committed spec active
+            log(
+                "composite.dogfood_best_spec_restore_failed",
+                best_iteration=best.get("iteration"),
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        else:
+            ctx.state["design_spec"] = _copy_state_value(best_spec)
+            ctx.state["spec_revision_count"] = commit.revision
+            ctx.state["design_spec_sha256"] = commit.design_spec_sha256
+            restored_revision = commit.revision
     if best.get("last_design_feedback") is not None:
         ctx.state["last_design_feedback"] = _copy_state_value(best.get("last_design_feedback"))
 
     restored = copy.deepcopy(best.get("payload") or payload)
+    if restored_revision is not None:
+        restored["spec_revision"] = restored_revision
     restored["dogfood_best_candidate_retained"] = True
     restored["dogfood_rejected_iteration"] = int(payload.get("iteration") or 0)
     restored["dogfood_rejected_rank"] = list(rank)
