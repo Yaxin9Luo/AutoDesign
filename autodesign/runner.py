@@ -3365,15 +3365,18 @@ def _extract_pdf_text_for_claim_graph(pdf: Path) -> str:
     work — the extractor only needs raw text to ground evidence quotes."""
     import fitz  # pymupdf
 
-    from .util.pdf import extract_page_text
+    from .util.pdf import extract_page_text, truncate_page_text
     from .tools.ingest_document import _paper_body_page_window
 
     doc = fitz.open(pdf)
     try:
-        all_page_texts = extract_page_text(doc)
+        full_page_texts = extract_page_text(doc, max_chars_per_page=None)
     finally:
         doc.close()
-    page_window = _paper_body_page_window(all_page_texts)
+    # Find the References heading on the full text: on a dense page it can sit
+    # past the per-page cap that the kept text uses.
+    page_window = _paper_body_page_window(full_page_texts)
+    all_page_texts = [truncate_page_text(text) for text in full_page_texts]
     body_page_count = int(page_window.get("body_page_count") or len(all_page_texts))
     page_texts = all_page_texts[:body_page_count]
     log(

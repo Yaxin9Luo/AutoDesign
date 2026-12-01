@@ -194,6 +194,14 @@ class ReferencesAfterPageTextCapTests(_IngestTestBase):
         self.assertEqual(windows[0]["references_start_page"], 5)
         self.assertEqual(windows[0]["body_page_count"], 4)
 
+    def test_claim_graph_text_stops_before_late_references(self) -> None:
+        from autodesign.runner import _extract_pdf_text_for_claim_graph
+
+        text = _extract_pdf_text_for_claim_graph(self._paper_with_late_references_heading())
+
+        self.assertIn("Our method improves accuracy", text)
+        self.assertNotIn("A paper title. In Proc. CVPR", text)
+
 
 class CaptionRecoveryPageTextReuseTests(_IngestTestBase):
     def _paper(self) -> Path:
