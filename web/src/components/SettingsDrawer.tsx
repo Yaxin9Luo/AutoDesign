@@ -1472,24 +1472,10 @@ function OpenResearchTab({
         </summary>
         <div className="mt-4 space-y-4">
           <TextField
-            label={t("Submitter command")}
-            value={cfg.submitter_cmd ?? ""}
-            onChange={(v) => patch({ submitter_cmd: v })}
-            placeholder={t("leave blank for auto-detect")}
-            mono
-          />
-          <TextField
             label={t("Submitter timeout seconds")}
             value={cfg.submitter_timeout_s ?? ""}
             onChange={(v) => patch({ submitter_timeout_s: v.replace(/[^\d]/g, "") })}
             placeholder="900"
-            mono
-          />
-          <TextField
-            label={t("API URL")}
-            value={cfg.api_url ?? ""}
-            onChange={(v) => patch({ api_url: v })}
-            placeholder={profile?.api_url || "https://api.openresearch.sh"}
             mono
           />
         </div>

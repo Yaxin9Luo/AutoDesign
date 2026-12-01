@@ -138,3 +138,37 @@ test("Explicit pipeline models configure helper roles without overriding Designe
     assert.equal(headers[name], "helper-vision-model", name);
   }
 });
+
+test("OpenResearch settings send only headers the server reads", () => {
+  // scripts/web_server.py _HEADER_TO_ENV maps exactly these OpenResearch headers.
+  const serverRead = new Set([
+    "X-OpenResearch-Submitter",
+    "X-OpenResearch-Org-Id",
+    "X-OpenResearch-Repo",
+    "X-OpenResearch-Token",
+    "X-OpenResearch-Submitter-Timeout",
+  ]);
+  localStorage.clear();
+  // Settings saved by an older build still carry the two removed fields.
+  localStorage.setItem("autodesign.config.v2", JSON.stringify({
+    v: 2,
+    config: {
+      keys: {},
+      bases: {},
+      models: {},
+      openresearch: {
+        enabled: true,
+        org_id: "org",
+        repo_full_name: "owner/repo",
+        token: "tok",
+        api_url: "https://example.invalid",
+        submitter_cmd: "codex exec -",
+        submitter_timeout_s: "900",
+      },
+    },
+  }));
+  const headers = configHeaders(readConfig());
+  const sent = Object.keys(headers).filter((name) => name.startsWith("X-OpenResearch-"));
+  assert.deepEqual(sent.filter((name) => !serverRead.has(name)), []);
+  assert.equal(sent.length, serverRead.size);
+});

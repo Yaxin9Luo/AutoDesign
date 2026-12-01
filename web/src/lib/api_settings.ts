@@ -61,8 +61,6 @@ export interface OpenResearchConfig {
   org_id?: string;
   repo_full_name?: string;
   token?: string;
-  api_url?: string;
-  submitter_cmd?: string;
   submitter_timeout_s?: string;
 }
 
@@ -286,14 +284,10 @@ function pruneOpenResearch(raw: OpenResearchConfig): OpenResearchConfig {
   const org_id = raw.org_id?.trim();
   const repo_full_name = raw.repo_full_name?.trim();
   const token = raw.token?.trim();
-  const api_url = raw.api_url?.trim();
-  const submitter_cmd = raw.submitter_cmd?.trim();
   const submitter_timeout_s = raw.submitter_timeout_s?.trim();
   if (org_id) out.org_id = org_id;
   if (repo_full_name) out.repo_full_name = repo_full_name;
   if (token) out.token = token;
-  if (api_url) out.api_url = api_url;
-  if (submitter_cmd) out.submitter_cmd = submitter_cmd;
   if (submitter_timeout_s) out.submitter_timeout_s = submitter_timeout_s;
   return out;
 }
@@ -325,8 +319,6 @@ export function configHeaders(cfg: ApiConfig): Record<string, string> {
   if (O.org_id) h["X-OpenResearch-Org-Id"] = O.org_id;
   if (O.repo_full_name) h["X-OpenResearch-Repo"] = O.repo_full_name;
   if (O.token) h["X-OpenResearch-Token"] = O.token;
-  if (O.api_url) h["X-OpenResearch-Api-Url"] = O.api_url;
-  if (O.submitter_cmd) h["X-OpenResearch-Submitter-Cmd"] = O.submitter_cmd;
   if (O.submitter_timeout_s) {
     h["X-OpenResearch-Submitter-Timeout"] = O.submitter_timeout_s;
   }
