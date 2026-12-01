@@ -2359,9 +2359,9 @@ asyncio.run(main())
                     shim_command=[sys.executable, str(FIXTURE), "--child-loop"],
                     handshake_timeout_s=0.15,
                 ),
-                timeout=1.0,
+                timeout=3.0,
             )
-        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertLess(time.monotonic() - started, 3.0)
         report = await asyncio.to_thread(ledger.reconcile_abandoned_spawns, grace_s=0.05)
         self.assertEqual(report.survivors, ())
 

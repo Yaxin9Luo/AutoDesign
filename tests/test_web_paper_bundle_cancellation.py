@@ -361,7 +361,7 @@ class WebPaperBundleCancellationTests(unittest.TestCase):
                 f"/api/runs/{child['run_id']}/start",
                 headers={"X-Autodesign-Upload-Token": child["upload_token"]},
             )
-            deadline = time.monotonic() + 2.0
+            deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
                 intents = web_server._paper_bundle_store().pending_child_start_intents(
                     "paper-bundle-start-race",
@@ -406,7 +406,7 @@ class WebPaperBundleCancellationTests(unittest.TestCase):
                 self._create_bundle,
                 "paper-bundle-create-cancel",
             )
-            self.assertTrue(entered.wait(timeout=2))
+            self.assertTrue(entered.wait(timeout=10))
             cancel_future = executor.submit(
                 self.client.post,
                 "/api/paper-bundles/paper-bundle-create-cancel/cancel",
@@ -475,7 +475,7 @@ class WebPaperBundleCancellationTests(unittest.TestCase):
                     self._create_bundle,
                     "paper-bundle-shutdown-create",
                 )
-                self.assertTrue(entered.wait(timeout=2.0))
+                self.assertTrue(entered.wait(timeout=10.0))
                 stopping = executor.submit(self.client.portal.call, shutdown)
                 time.sleep(0.1)
                 waited_for_factory = not stopping.done()

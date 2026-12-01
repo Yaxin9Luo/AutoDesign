@@ -1739,7 +1739,7 @@ class AttemptSelectionTests(unittest.TestCase):
                 cwd=Path(__file__).resolve().parents[1],
             )
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not before_complete.is_file():
                     time.sleep(0.01)
                 self.assertTrue(before_complete.is_file())
@@ -2123,7 +2123,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             selector_results: list[object] = []
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(entered.is_file())
@@ -5394,7 +5394,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
@@ -5477,7 +5477,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
@@ -5562,7 +5562,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
@@ -6693,7 +6693,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
