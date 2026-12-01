@@ -683,8 +683,8 @@ class LayerNode(BaseModel):
 
     # v2.8.0 Claim graph coverage — slide-only (kind="slide"). Holds the
     # ClaimGraph node ids (T*/M*/E*/I*) that this slide presents to the
-    # audience. Populated by the planner when `Brief.claim_graph` is
-    # non-None; consumed by the v2.7.3 critic's `claim_coverage` rule to
+    # audience. Populated by the planner when a claim graph was
+    # extracted; consumed by the v2.7.3 critic's `claim_coverage` rule to
     # detect missing tensions / mechanisms / evidence. Empty list = no
     # coverage claimed (the v2.7.3 baseline behavior — critic skips
     # claim_coverage when the deck-wide union of `covers` is empty).
@@ -814,27 +814,6 @@ class DeckPlan(BaseModel):
     source: str = "unknown"
     outline: list[DeckPlanOutlineItem] = Field(default_factory=list)
     document_signals: dict[str, Any] = Field(default_factory=dict)
-
-
-class Brief(BaseModel):
-    """v2.8.0 — typed envelope for the planner's input.
-
-    Until v2.8.0 the brief travelled as raw `str` (+ a separate `attachments`
-    list passed alongside it through `runner.py`). The new `Brief` model
-    mirrors that shape so the runner / planner can carry the optional
-    `claim_graph` extracted before designer.start without inventing yet
-    another out-of-band channel. Existing code paths still pass the brief
-    string verbatim into `DesignerLoop.run`; `Brief` is a typed reference
-    object the runner stores alongside `ctx.state` for tools that need it
-    (designer prompt + critic).
-
-    `attachments` carries the resolved file paths (str so the model is
-    JSON-serialisable; runner converts from Path).
-    """
-    text: str
-    attachments: list[str] = Field(default_factory=list)
-    template: str | None = None
-    claim_graph: ClaimGraph | None = None
 
 
 class DesignSpec(BaseModel):

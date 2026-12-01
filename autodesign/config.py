@@ -1755,48 +1755,9 @@ class Settings:
         return "openrouter" if self.anthropic_base_url else "anthropic"
 
     @property
-    def planner_model(self) -> str:
-        return self.designer_model
-
-    @property
     def planner_provider(self) -> ProviderChoice:
+        # Read by `llm_backend.make_backend` through its default role="planner".
         return self.designer_provider
-
-    @property
-    def planner_author_mode(self) -> DesignerAuthorMode:
-        return self.designer_author_mode
-
-    @property
-    def planner_author_harness(self) -> DesignerAuthorHarness:
-        return self.designer_author_harness
-
-    @property
-    def planner_author_cmd(self) -> str:
-        return self.designer_author_cmd
-
-    @property
-    def planner_author_model(self) -> str | None:
-        return self.designer_author_model
-
-    @property
-    def planner_author_timeout_s(self) -> int:
-        return self.designer_author_timeout_s
-
-    @property
-    def planner_author_max_attempts(self) -> int:
-        return self.designer_author_max_attempts
-
-    @property
-    def planner_author_poster_stable_s(self) -> float:
-        return self.designer_author_poster_stable_s
-
-    @property
-    def planner_thinking_budget(self) -> int:
-        return self.designer_thinking_budget
-
-    @property
-    def max_planner_turns(self) -> int:
-        return self.max_designer_turns
 
 
 def load_settings() -> Settings:
@@ -2237,51 +2198,6 @@ def _parse_image_provider(raw: str) -> ImageProviderChoice:
     if raw in ("or", "seedream", "bytedance", "doubao"):
         return "openrouter"
     return "auto"
-
-
-def resolve_font(family: str | None, weight: str = "regular",
-                 settings: "Settings | None" = None) -> Path | None:
-    """Resolve ``(family, weight)`` to an on-disk font path, or None.
-
-    v2.4.2 forward-compat API. Most consumers still use the flat
-    ``settings.fonts.get(family)`` lookup; this helper wraps it with two
-    niceties:
-    - Accepts legacy suffix-encoded names (``"NotoSansSC-Bold"`` →
-      family=``NotoSansSC``, weight=``bold``). Downstream code can move
-      to the ``(family, weight)`` pair incrementally.
-    - Falls back to the plain-family key when no weight-specific file is
-      registered (e.g. ``resolve_font("Inter", weight="bold")`` returns
-      ``Inter-Variable.ttf`` because the variable TTF covers all cuts).
-    - Returns ``None`` (not an exception) when nothing matches.
-    """
-    if not family:
-        return None
-    cfg = settings or load_settings()
-    registry = cfg.fonts
-
-    family_clean = family.strip()
-    if not family_clean:
-        return None
-
-    # Legacy "Family-Weight" shortcut — if the exact key is registered,
-    # prefer it for old artifact manifests.
-    if family_clean in registry:
-        return cfg.fonts_dir / registry[family_clean]
-
-    # Split trailing -Bold / -Regular / -Medium etc. onto the weight axis.
-    if "-" in family_clean:
-        base, _, suffix = family_clean.rpartition("-")
-        if suffix.lower() in {"regular", "bold", "medium", "light",
-                              "thin", "black", "semibold", "extralight"}:
-            weight = suffix.lower()
-            family_clean = base
-
-    weighted_key = f"{family_clean}-{weight.capitalize()}" if weight != "regular" else family_clean
-    for candidate in (weighted_key, family_clean):
-        path = registry.get(candidate)
-        if path:
-            return cfg.fonts_dir / path
-    return None
 
 
 def _parse_int_env(name: str, default: int) -> int:
