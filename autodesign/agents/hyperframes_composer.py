@@ -46,9 +46,11 @@ _NETWORK_REFERENCE_RE = re.compile(
     r"\b(?:src|href|poster)\s*=\s*['\"]\s*//|"
     r"\burl\(\s*['\"]?\s*//|"
     r"@import\s+['\"]\s*//|"
-    r"data:",
+    r"\bdata:(?:(?:\s*[\w!#$&^.+-]+/[\w!#$&^.+-]+)?\s*[;,]|['\"`])",
     re.IGNORECASE,
 )
+# Attributes that carry spoken or displayed prose, never a fetchable asset.
+_PROSE_ATTRIBUTES = frozenset({"data-narration", "alt", "title", "aria-label"})
 _NETWORK_API_RE = re.compile(
     r"\b(?:fetch|WebSocket|EventSource|XMLHttpRequest)\s*\(",
     re.IGNORECASE,
@@ -322,7 +324,10 @@ class _AuthoredVideoParser(HTMLParser):
         self.audio_attrs: list[dict[str, str]] = []
         self.asset_refs: list[str] = []
         self.script_chunks: list[str] = []
+        # Markup, scripts and styles without prose, for network checks.
+        self.code_chunks: list[str] = []
         self._in_script = False
+        self._in_style = False
 
     def handle_starttag(
         self,
@@ -332,6 +337,13 @@ class _AuthoredVideoParser(HTMLParser):
         normalized = {name.lower(): value or "" for name, value in attrs}
         if tag.lower() == "script":
             self._in_script = True
+        if tag.lower() == "style":
+            self._in_style = True
+        self.code_chunks.extend(
+            f'{name}="{value}"'
+            for name, value in normalized.items()
+            if name not in _PROSE_ATTRIBUTES
+        )
         for name in ("src", "href", "poster", "data-composition-src"):
             if normalized.get(name):
                 self.asset_refs.append(normalized[name])
@@ -359,10 +371,14 @@ class _AuthoredVideoParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag.lower() == "script":
             self._in_script = False
+        if tag.lower() == "style":
+            self._in_style = False
 
     def handle_data(self, data: str) -> None:
         if self._in_script:
             self.script_chunks.append(data)
+        if self._in_script or self._in_style:
+            self.code_chunks.append(data)
 
 
 def _float_attr(attrs: dict[str, str], name: str) -> float | None:
@@ -482,18 +498,21 @@ def validate_authored_video_html(
     errors: list[str] = []
     if not lowered.lstrip().startswith("<!doctype html"):
         errors.append("authored HTML must start with <!doctype html>")
-    if _NETWORK_REFERENCE_RE.search(html_content):
-        errors.append("external or data URL assets are forbidden")
-    if _NETWORK_API_RE.search(html_content):
-        errors.append("network APIs are forbidden in authored HTML")
-    if _has_dynamic_asset_assignment(html_content):
-        errors.append("dynamic asset assignment is forbidden in authored video HTML")
     parser = _AuthoredVideoParser()
     try:
         parser.feed(html_content)
         parser.close()
+        # Narration and on-screen text may quote URLs or say "data:".
+        code_surface = "\n".join(parser.code_chunks)
     except Exception as exc:
         errors.append(f"authored HTML could not be parsed structurally: {exc}")
+        code_surface = html_content
+    if _NETWORK_REFERENCE_RE.search(code_surface):
+        errors.append("external or data URL assets are forbidden")
+    if _NETWORK_API_RE.search(code_surface):
+        errors.append("network APIs are forbidden in authored HTML")
+    if _has_dynamic_asset_assignment(html_content):
+        errors.append("dynamic asset assignment is forbidden in authored video HTML")
 
     for raw_ref in [*parser.asset_refs, *_CSS_URL_RE.findall(html_content)]:
         ref = raw_ref.strip()

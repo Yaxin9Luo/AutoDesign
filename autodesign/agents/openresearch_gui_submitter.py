@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import signal
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from ..process_supervision import process_identity, terminate_process_identities
 from ..util.io import atomic_write_json
 
 
@@ -171,19 +173,28 @@ def submit_openresearch_gui(
         "started_at_monotonic": started,
     }
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             argv,
-            input=submitter_prompt,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             cwd=str(job_dir),
             env=env,
-            timeout=timeout_s,
-            capture_output=True,
-            check=False,
+            start_new_session=(os.name == "posix"),
         )
+        try:
+            proc_stdout, proc_stderr = proc.communicate(submitter_prompt, timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_tree(proc)
+            try:
+                exc.stdout, exc.stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
         elapsed_s = time.monotonic() - started
-        stdout_path.write_text(proc.stdout or "", encoding="utf-8")
-        stderr_path.write_text(proc.stderr or "", encoding="utf-8")
+        stdout_path.write_text(proc_stdout or "", encoding="utf-8")
+        stderr_path.write_text(proc_stderr or "", encoding="utf-8")
         process_payload.update(
             {
                 "returncode": proc.returncode,
@@ -293,6 +304,24 @@ def _read_done(path: Path) -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Stop the submitter and every process it started, not only the child."""
+    try:
+        identity = process_identity(proc.pid)
+    except OSError:
+        identity = None
+    if identity is not None:
+        terminate_process_identities([identity], root_pid=proc.pid, grace_s=2.0)
+    elif os.name == "posix":
+        # The submitter already exited; its session's process group may not have.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if proc.poll() is None:
+        proc.kill()
 
 
 def _decode_text(value: str | bytes | None) -> str:

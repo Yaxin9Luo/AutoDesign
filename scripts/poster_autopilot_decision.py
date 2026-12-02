@@ -76,7 +76,6 @@ TARGET_FILES = {
     ],
     "renderer_export": [
         "autodesign/tools/propose_paper_poster_html.py",
-        "autodesign/tools/html_artifact_renderer.py",
         "autodesign/tools/composite.py",
     ],
     "visual_curation": [

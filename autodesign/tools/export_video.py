@@ -144,6 +144,7 @@ def _run_video_process(
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
         )
     else:
         process = spawn_registered_process(
@@ -159,9 +160,8 @@ def _run_video_process(
     try:
         stdout_bytes, stderr_bytes = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        if process_ledger is None:
-            process.kill()
-        else:
+        record = None
+        if process_ledger is not None:
             snapshot = process_ledger.read()
             record = next(
                 (
@@ -171,13 +171,16 @@ def _run_video_process(
                 ),
                 None,
             )
-            identity = record.identity if record is not None else process_identity(process.pid)
-            terminate_process_identities(
-                (identity,),
-                root_pid=process.pid,
-                grace_s=0.5,
-                owner_nonces=(record.nonce,) if record is not None else (),
-            )
+        identity = record.identity if record is not None else process_identity(process.pid)
+        # Kill the whole tree (descendants and the new session's group), not
+        # only the direct child: grandchildren holding the pipes would keep
+        # communicate() blocked after the timeout.
+        terminate_process_identities(
+            (identity,),
+            root_pid=process.pid,
+            grace_s=0.5,
+            owner_nonces=(record.nonce,) if record is not None else (),
+        )
         stdout_bytes, stderr_bytes = process.communicate()
         raise subprocess.TimeoutExpired(
             command,
@@ -392,8 +395,9 @@ def _build_design_md(
 
     # Typography block
     if typography:
-        title_font = getattr(typography, "title_font", None) or "Inter"
-        body_font = getattr(typography, "subtitle_font", None) or "Inter"
+        # DesignSpec.typography is a dict[str, str].
+        title_font = typography.get("title_font") or "Inter"
+        body_font = typography.get("subtitle_font") or "Inter"
         typo_block = f"- Title / headlines: `{title_font}`\n- Body / labels: `{body_font}`"
     else:
         typo_block = "- Use `Inter` for headlines and labels"
@@ -2729,7 +2733,10 @@ def _probe_video(
             [
                 "ffprobe",
                 "-v", "error",
-                "-count_frames",
+                # Count demuxed packets (one per frame for H.264 in MP4)
+                # instead of decoding every frame: -count_frames takes over
+                # 30 s on a 10-minute 1080p render.
+                "-count_packets",
                 "-show_streams",
                 "-show_format",
                 "-of", "json",
@@ -2788,7 +2795,7 @@ def _probe_video(
                 f"audio stream duration {audio_duration_s:.3f}s is shorter than "
                 f"container duration {duration_s:.3f}s"
             )
-        frame_count = int(video.get("nb_read_frames") or video.get("nb_frames"))
+        frame_count = int(video.get("nb_read_packets") or video.get("nb_frames"))
         minimum_frames = math.floor(duration_s * 30) - 2
         if frame_count < minimum_frames:
             raise ValueError(

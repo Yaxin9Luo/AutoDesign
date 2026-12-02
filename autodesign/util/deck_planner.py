@@ -50,8 +50,10 @@ _FULL_FORMAL_TOKENS = (
     "完整正式会议报告",
 )
 _EXACT_SLIDE_COUNT_PATTERNS = (
-    r"(?<![\d:])(\d{1,2})\s*[- ]?\s*(?:slides?\b|幻灯片|页|张|page(?:s)?\b)",
-    r"(?:slides?\b|幻灯片|页数|页|张|pages?\b|deck\b)\s*(?:count|数量|数)?\s*[:=：]?\s*(\d{1,2})(?!\d)",
+    r"(?<![\d:第])(?<!第 )(\d{1,2})\s*[- ]?\s*(?:slides?\b|幻灯片|页|张|page(?:s)?\b)",
+    # A bare "page 7" / "slide 3" names a page or slide, not a count: require
+    # a count word or an explicit separator after the noun.
+    r"(?:页数\s*[:=：]?|(?:slides?\b|幻灯片|页|张|pages?\b|deck\b)\s*(?:(?:count|数量|数)\s*[:=：]?|[:=：]))\s*(\d{1,2})(?!\d)",
     r"(?:做|生成|create|make)\s*(\d{1,2})\s*(?:页|张|slides?\b|pages?\b)",
 )
 
@@ -479,7 +481,12 @@ def _plan(
 def _is_deck_intent(brief: str, canvas_plan: dict[str, Any] | None) -> bool:
     if canvas_plan and canvas_plan.get("artifact_type") == "deck":
         return True
-    return _has_any((brief or "").lower(), _DECK_TOKENS)
+    text = (brief or "").lower()
+    # ASCII tokens must start a word so "representation" is not "presentation".
+    return any(
+        re.search(r"(?<![a-z])" + re.escape(tok), text) if tok.isascii() else tok in text
+        for tok in _DECK_TOKENS
+    )
 
 
 def _deck_subtype(brief: str, attachments: list[Path]) -> str:

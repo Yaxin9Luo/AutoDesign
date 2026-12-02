@@ -36,6 +36,7 @@ Markdown and image branches are untouched.
 from __future__ import annotations
 
 import json
+import dataclasses
 import os
 import re
 import shutil
@@ -92,6 +93,7 @@ from ..util.pdf import (
     pdf_table_crop_quality_flags,
     recover_caption_anchored_visuals,
     render_page_png,
+    truncate_page_text,
 )
 from ..util.paper_visual_storyboard import build_paper_visual_storyboard
 from ..util.source_visual_eligibility import (
@@ -2620,9 +2622,12 @@ def _ingest_pdf(fp: Path, ctx: ToolContext) -> dict[str, Any]:
             # 0. Page text is cheap and lets us stop before appendix,
             # supplement, and references before rendering/caption matching.
             _raise_if_ingest_cancelled(ctx, "ingest.pdf.before_page_text")
-            all_page_texts = extract_page_text(doc)
+            # Find the References/appendix cut on full page text: a heading
+            # past the per-page prompt cap would otherwise be missed.
+            full_page_texts = extract_page_text(doc, max_chars_per_page=None)
+            all_page_texts = [truncate_page_text(text) for text in full_page_texts]
             _raise_if_ingest_cancelled(ctx, "ingest.pdf.after_page_text")
-            page_window = _paper_body_page_window(all_page_texts)
+            page_window = _paper_body_page_window(full_page_texts)
             _enforce_pdf_page_cap(page_window)
             identity_text = _identity_metadata_snippets(all_page_texts, page_window)
             body_page_count = int(page_window["body_page_count"] or len(all_page_texts))
@@ -4040,7 +4045,7 @@ def _match_one_caption(
     # ends up on the next page due to column overflow).
     near: list[tuple[int, dict[str, Any]]] = [
         (i, f) for i, f in enumerate(all_figs)
-        if abs(int(f.get("page", 0)) - candidate.page) <= 1
+        if abs(_safe_int(f.get("page"), default=0) - candidate.page) <= 1
     ]
     pool = near if near else list(enumerate(all_figs))
     # Indices in `pool` are *relative* to the pool list we show the VLM;
@@ -4104,139 +4109,6 @@ def _match_one_caption(
         "short_caption": str(result.get("short_caption", "") or "")[:40],
         "sub_panels": [],
     }
-
-
-def _register_sub_panels(
-    *,
-    parent_layer_id: str,
-    parent_path: Path,
-    parent_caption: str,
-    panels: list[dict[str, Any]],
-    ctx: ToolContext,
-    pdf_path: Path,
-    source_page: int | None,
-    source_pdf_sha256: str | None = None,
-    parent_bbox_pdf_points: tuple[float, float, float, float] | None = None,
-) -> list[str]:
-    """Crop each VLM-detected sub-panel out of the parent figure PNG and
-    register as its own `rendered_layers` entry. Returns the list of newly
-    created layer_ids (empty list when `panels` is empty or all panels
-    fail validation).
-
-    The sub-panel layer_id is `{parent}_{label}` (e.g. `ingest_fig_02_a`)
-    so the naming convention carries the parent relationship without
-    needing a new schema field. Failed crops (bbox outside source, Pillow
-    error) are skipped silently with a log event.
-    """
-    if not panels:
-        return []
-
-    from PIL import Image as _Image
-
-    try:
-        parent_img = _Image.open(parent_path)
-        parent_img.load()  # force decode so we can close the file handle
-    except Exception as e:
-        log("ingest.pdf.sub_panel.open_fail",
-            parent=parent_layer_id, error=str(e))
-        return []
-
-    pw, ph = parent_img.size
-    registered: list[str] = []
-    for panel in panels:
-        label = panel.get("label", "")
-        x0, y0, x1, y1 = panel["bbox"]
-        # Clamp bbox to image bounds defensively.
-        x0 = max(0, min(x0, pw - 1))
-        y0 = max(0, min(y0, ph - 1))
-        x1 = max(x0 + 1, min(x1, pw))
-        y1 = max(y0 + 1, min(y1, ph))
-        if (x1 - x0) < 20 or (y1 - y0) < 20:
-            log("ingest.pdf.sub_panel.too_small",
-                parent=parent_layer_id, label=label,
-                bbox=[x0, y0, x1, y1])
-            continue
-
-        sub_layer_id = f"{parent_layer_id}_{label}"
-        # Avoid collisions if the VLM returned dup labels.
-        if sub_layer_id in ctx.state["rendered_layers"]:
-            continue
-
-        sub_path = ctx.layers_dir / f"img_{sub_layer_id}.png"
-        try:
-            crop = parent_img.crop((x0, y0, x1, y1))
-            crop.save(sub_path, "PNG", optimize=True)
-        except Exception as e:
-            log("ingest.pdf.sub_panel.crop_fail",
-                parent=parent_layer_id, label=label, error=str(e))
-            continue
-
-        cw = x1 - x0
-        ch = y1 - y0
-        ctx.state["rendered_layers"][sub_layer_id] = {
-            "layer_id": sub_layer_id,
-            "name": f"{parent_layer_id}_{label}",
-            "kind": "image",
-            "z_index": 5,
-            "bbox": None,
-            "src_path": str(sub_path),
-            "aspect_ratio": _aspect_from_dims(cw, ch),
-            "image_size": f"{cw}x{ch}",
-            "sha256": sha256_file(sub_path),
-            "source": "ingested_pdf",
-            "source_file": str(pdf_path),
-            "source_pdf": pdf_path.name,
-            "source_pdf_sha256": source_pdf_sha256,
-            "source_page": source_page,
-            "source_bbox_pdf_points": _sub_panel_pdf_bbox(
-                parent_bbox_pdf_points,
-                (pw, ph),
-                (x0, y0, x1, y1),
-            ),
-            "caption": panel.get("caption", "") or parent_caption,
-            "caption_short": panel.get("short_caption", ""),
-            "extract_strategy": "sub_panel",
-            "caption_confidence": 0.8,   # VLM-provided bboxes we trust more than auto-cluster
-            # naming convention — no schema field; planner reads the `_a`/`_b`
-            # suffix + `extract_strategy="sub_panel"` marker.
-            "parent_layer_id": parent_layer_id,
-        }
-        registered.append(sub_layer_id)
-
-    try:
-        parent_img.close()
-    except Exception:
-        pass
-
-    log("ingest.pdf.sub_panel.register",
-        parent=parent_layer_id,
-        requested=len(panels), kept=len(registered))
-    return registered
-
-
-def _sub_panel_pdf_bbox(
-    parent_bbox_pdf_points: tuple[float, float, float, float] | None,
-    parent_size_px: tuple[int, int],
-    panel_bbox_px: tuple[int, int, int, int],
-) -> list[float] | None:
-    """Map a sub-panel crop bbox from parent PNG pixels back to PDF points."""
-    if not parent_bbox_pdf_points:
-        return None
-    pw, ph = parent_size_px
-    if pw <= 0 or ph <= 0:
-        return None
-    px0, py0, px1, py1 = panel_bbox_px
-    bx0, by0, bx1, by1 = parent_bbox_pdf_points
-    bw = bx1 - bx0
-    bh = by1 - by0
-    if bw <= 0 or bh <= 0:
-        return None
-    return [
-        round(bx0 + (px0 / pw) * bw, 2),
-        round(by0 + (py0 / ph) * bh, 2),
-        round(bx0 + (px1 / pw) * bw, 2),
-        round(by0 + (py1 / ph) * bh, 2),
-    ]
 
 
 def _refine_vector_candidate_bbox(
@@ -4324,15 +4196,13 @@ def _refine_vector_candidate_bbox(
         text_boundary=[round(v, 2) for v in lower_boundary] if lower_boundary is not None else None,
     )
     _raise_if_ingest_cancelled(ctx, "ingest.vector_refine.after_refined_log")
-    return PdfFigureCandidate(
-        page=candidate.page,
+    # `replace` keeps the anchor and source-group fields of the candidate.
+    return dataclasses.replace(
+        candidate,
         bbox_pt=(round(refined.x0, 2), round(refined.y0, 2),
                  round(refined.x1, 2), round(refined.y1, 2)),
-        path=candidate.path,
         width_px=pix.width,
         height_px=pix.height,
-        strategy=candidate.strategy,
-        xref=candidate.xref,
     )
 
 
@@ -4359,7 +4229,7 @@ def _vector_upper_page_noise_trim_y(
         if _rect_horizontal_overlap(candidate_bbox, rect) < 0.20:
             continue
         text = _clean_space(str(block[4] or ""))
-        if not _looks_like_running_page_header_text(text, rect, page_rect):
+        if not _looks_like_page_top_running_header_text(text, rect, page_rect):
             continue
         trim_candidates.append(rect.y1 + 3.0)
 
@@ -4386,7 +4256,7 @@ def _vector_upper_page_noise_trim_y(
     return trim_y
 
 
-def _looks_like_running_page_header_text(
+def _looks_like_page_top_running_header_text(
     text: str,
     rect: fitz.Rect,
     page_rect: fitz.Rect,
@@ -5019,6 +4889,18 @@ def _refined_bbox_is_useful(original: fitz.Rect, refined: fitz.Rect) -> bool:
     )
 
 
+def _next_ingest_layer_index(ctx: ToolContext, prefix: str) -> int:
+    """First `NN` after every `{prefix}NN` id already registered, so a
+    second PDF in the same run does not reuse the first PDF's ids."""
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)")
+    used = [
+        int(m.group(1))
+        for key in (ctx.state.get("rendered_layers") or {})
+        if (m := pattern.match(str(key)))
+    ]
+    return max(used, default=0) + 1
+
+
 def _register_candidates(
     *,
     candidates: list[PdfFigureCandidate],
@@ -5034,7 +4916,7 @@ def _register_candidates(
     registered: list[str] = []
     accepted_candidates = 0
     ignored_sub_panels = 0
-    next_idx = 1
+    next_idx = _next_ingest_layer_index(ctx, "ingest_fig_")
     source_pdf_sha256 = sha256_file(pdf_path)
     _raise_if_ingest_cancelled(ctx, "ingest.figure_register.after_source_hash")
     vector_doc: fitz.Document | None = None
@@ -5522,7 +5404,7 @@ def _register_tables(
     """
     _raise_if_ingest_cancelled(ctx, "ingest.table_register.start")
     registered: list[str] = []
-    next_idx = 1
+    next_idx = _next_ingest_layer_index(ctx, "ingest_table_")
     unparsed_source_tables = 0
     source_pdf_sha256 = sha256_file(pdf_path)
     _raise_if_ingest_cancelled(ctx, "ingest.table_register.after_source_hash")
@@ -9524,11 +9406,11 @@ def _dense_synthesis_sections(
         ),
         _poster_section(
             "synthesis_takeaway",
-            "Understanding Generation Unification",
+            "Synthesis Takeaway",
             recommended_text_units,
             buckets=("takeaways", "evidence"),
             visual_ids=[],
-            purpose="Understanding generation unification: close the research story with implications, strongest evidence, and what the result enables.",
+            purpose="Close the research story with implications, strongest evidence, and what the result enables.",
             bullet_limit=5,
         ),
     ]

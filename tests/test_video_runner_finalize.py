@@ -6638,7 +6638,8 @@ class Step2hNativeIdentityOwnershipRedTest(unittest.TestCase):
                         "phase_calls": (
                             "prepared",
                             "no-prior-confirmed",
-                            "reconciliation-required",
+                            "aborting",
+                            "aborted",
                         ),
                         "parent_transferred": True,
                         "parent_closed": True,

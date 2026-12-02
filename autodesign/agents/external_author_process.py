@@ -89,8 +89,11 @@ _REGISTRY: dict[str, _RegisteredProcess] = {}
 _REGISTRY_LOCK = threading.Lock()
 _POLL_EVENT = threading.Event()
 _MAX_CAPTURE_BYTES = 2 * 1024 * 1024
+# A bare `token` word names a secret (HF_TOKEN, ACCESS_TOKEN, --token), but
+# plural or tokenizer/limit names (MAX_OUTPUT_TOKENS, TOKENIZERS_PARALLELISM,
+# TOKEN_LIMIT) only count or configure tokens and must not be redacted.
 _SENSITIVE_NAME = re.compile(
-    r"(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|authorization|credential)",
+    r"(?:api[_-]?key|token(?![a-z])(?![_-]?(?:limit|count|budget|size|length|len|window|usage)(?![a-z]))|secret|password|authorization|credential)",
     re.IGNORECASE,
 )
 
@@ -904,15 +907,19 @@ def run_external_author_process(
     except BaseException:
         if process is not None and process.stdin is not None and not process.stdin.closed:
             process.stdin.close()
-        if registered.identity is not None:
-            _terminate_registered_process(registered)
-        _stop_descendant_tracker(registered, raise_errors=False)
-        if drains is not None:
-            _join_output_drains(
-                drains,
-                request=None,
-                raise_errors=False,
-            )
+        try:
+            if registered.identity is not None:
+                _terminate_registered_process(registered)
+        finally:
+            # Termination can raise ("termination unverified"); the non-daemon
+            # tracker thread must still be stopped or the interpreter hangs.
+            _stop_descendant_tracker(registered, raise_errors=False)
+            if drains is not None:
+                _join_output_drains(
+                    drains,
+                    request=None,
+                    raise_errors=False,
+                )
         raise
     finally:
         with _REGISTRY_LOCK:

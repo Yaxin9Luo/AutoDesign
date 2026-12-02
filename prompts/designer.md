@@ -189,8 +189,10 @@ Paper-poster principles:
   provenance in `data-source-id`, `data-layer-id`, `alt`, and local text.
 - Conference poster source figures/tables should be large enough to read, but
   fixed 3072x1536 boards have a strict column-height budget. Use the contract's
-  source-asset range, typically 5-8 assets with about 6 as a starting point, and
-  choose the final count from the content and available column height.
+  source-asset range, `poster_plan_contract.density_targets.source_visual_count_range`
+  (`min`/`recommended`/`max`; for `conference_editorial_flow` this is usually
+  5-8 with 6 recommended), and choose the final count from the content and
+  available column height.
   `secondary_assets` are optional only when the column still has spare height.
   Use `.asset-wide` for at most one main table/pipeline per column (90-100% width, bounded max-height),
   `.asset-large` for primary wrapped figures (about 60-68% width), and
@@ -414,8 +416,9 @@ Visual evidence wall guidance:
 - Keep the three-row identity header compact.
 - Give evidence panels readable source visuals plus nearby interpretation.
 - Prefer many readable, meaningful source assets over a few tiny screenshots or
-  a prose-heavy board. A CVPR landscape poster should usually use about 8-10
-  ingested figures/tables/native visual units when the paper provides them.
+  a prose-heavy board. Aim for the `recommended` value of
+  `poster_plan_contract.density_targets.poster_visual_unit_count_range`
+  (figures/tables plus native visual units) and never exceed its `max`.
 
 Quality feedback:
 

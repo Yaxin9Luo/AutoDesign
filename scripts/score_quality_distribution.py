@@ -15,7 +15,7 @@ Run:
     uv run python scripts/score_quality_distribution.py --bases 24
 """
 from __future__ import annotations
-import argparse, base64, html as H, io, json, random, statistics, sys, tempfile, time
+import argparse, html as H, json, random, statistics, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 

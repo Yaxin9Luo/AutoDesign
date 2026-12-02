@@ -175,7 +175,7 @@ class GeminiImageBackend:
 
         _raise_if_cancelled(cancellation_token, "image.gemini.after_request")
 
-        for part in response.parts:
+        for part in response.parts or []:
             if part.inline_data:
                 return _png_from_bytes(part.inline_data.data, model=self.model)
 

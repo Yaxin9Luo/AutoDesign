@@ -16,7 +16,7 @@ import argparse
 import random
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:

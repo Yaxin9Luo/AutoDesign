@@ -36,7 +36,6 @@ import setup_video  # noqa: E402
 
 
 FORMAT_VERSION = 1
-RELEASE_VERSION = "0.1.0"
 WIDTH = 1920
 HEIGHT = 1080
 FPS = 30
@@ -55,6 +54,10 @@ _ALLOWED_VOICES = {
     "am_adam", "am_michael", "bf_emma", "bf_isabella", "bm_george", "bm_lewis",
 }
 _LOCAL_REFERENCE_ATTRS = {"src", "href", "poster"}
+_VOID_ELEMENTS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+    "param", "source", "track", "wbr",
+}
 _REMOTE_PREFIXES = ("http://", "https://", "//", "ftp://")
 _NETWORK_SCRIPT = re.compile(
     r"requestAnimationFrame|\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|"
@@ -327,7 +330,8 @@ class _ProjectParser(HTMLParser):
         self.claim_text: dict[str, list[str]] = {}
         self._script_depth = 0
         self._scene_stack: list[str] = []
-        self._claim_stack: list[tuple[str, str]] = []
+        # Open claim elements as [tag, claim_id, open same-tag descendants].
+        self._claim_stack: list[list[Any]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         names = [name.lower() for name, _value in attrs]
@@ -362,8 +366,11 @@ class _ProjectParser(HTMLParser):
             self.meta_refreshes.append(values)
         claim_id = values.get("data-claim-id", "").strip()
         if claim_id:
-            self._claim_stack.append((tag.lower(), claim_id))
             self.claim_text.setdefault(claim_id, [])
+        if claim_id and tag.lower() not in _VOID_ELEMENTS:
+            self._claim_stack.append([tag.lower(), claim_id, 0])
+        elif self._claim_stack and self._claim_stack[-1][0] == tag.lower():
+            self._claim_stack[-1][2] += 1
         if values.get("srcset"):
             self.srcsets.append(values["srcset"])
         for name in _LOCAL_REFERENCE_ATTRS:
@@ -380,7 +387,10 @@ class _ProjectParser(HTMLParser):
         if tag.lower() == "section" and self._scene_stack:
             self._scene_stack.pop()
         if self._claim_stack and self._claim_stack[-1][0] == tag.lower():
-            self._claim_stack.pop()
+            if self._claim_stack[-1][2]:
+                self._claim_stack[-1][2] -= 1
+            else:
+                self._claim_stack.pop()
 
     def handle_data(self, data: str) -> None:
         if self._script_depth:
@@ -2473,7 +2483,10 @@ def deliver_project(
 
         probe_result = _run(
             [
-                str(runtime["ffprobe"]), "-v", "error", "-count_frames", "-show_streams",
+                # Count demuxed packets (one per frame for H.264 in MP4) instead
+                # of decoding every frame: -count_frames takes about 10 s per
+                # 3 minutes of 1080p and overruns the timeout on long talks.
+                str(runtime["ffprobe"]), "-v", "error", "-count_packets", "-show_streams",
                 "-show_format", "-of", "json", str(muxed),
             ],
             cwd=project,
@@ -3080,7 +3093,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--cache-root", type=Path)
     init = commands.add_parser("init")
     init.add_argument("run", type=Path)
-    init.add_argument("--release-version", default=RELEASE_VERSION)
+    init.add_argument("--release-version")
     init.add_argument("--archive-sha256")
     evidence = commands.add_parser("evidence")
     evidence.add_argument("run", type=Path)
@@ -3150,8 +3163,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "setup":
             result = setup_video.ensure_video_runtime(cache_root=args.cache_root).as_dict()
         elif args.command == "init":
+            release_version, archive_sha256 = core.resolve_release_provenance(
+                SKILL_ROOT, args.release_version, args.archive_sha256
+            )
             result = core.initialize_run(
-                args.run, SKILL_ROOT, release_version=args.release_version, archive_sha256=args.archive_sha256
+                args.run, SKILL_ROOT, release_version=release_version, archive_sha256=archive_sha256
             )
         elif args.command == "evidence":
             result = core.prepare_source(
@@ -3217,8 +3233,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return _result_exit_code(result)
     except (
-        OSError, json.JSONDecodeError, VideoContractError, setup_video.VideoRuntimeError,
-        core.PortableError,
+        OSError, ValueError, json.JSONDecodeError, VideoContractError, setup_video.VideoRuntimeError,
+        core.PortableError, StageError, subprocess.SubprocessError,
     ) as error:
         print(json.dumps({"status": "error", "error": str(error)}, indent=2), file=sys.stderr)
         return 2

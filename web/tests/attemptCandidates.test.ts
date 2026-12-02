@@ -5,9 +5,10 @@ import {
   candidateAction,
   isAttemptDraftEditing,
   normalizeRunAttemptState,
+  type AttemptCandidateSummary,
 } from "../src/lib/attempt_candidates.ts";
 
-const candidate = {
+const candidate: AttemptCandidateSummary = {
   candidate_id: "candidate-1",
   run_id: "run-1",
   artifact_type: "landing",
@@ -20,7 +21,7 @@ const candidate = {
   warnings: [],
   source_url: "/api/files/runs/run-1/attempt-1.html",
   preview_urls: ["/api/files/runs/run-1/attempt-1.png"],
-} as const;
+};
 
 test("normalizes candidates and preserves the durable selection phase", () => {
   const state = normalizeRunAttemptState({

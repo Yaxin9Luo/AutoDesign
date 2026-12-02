@@ -124,18 +124,31 @@ class PipelineRunner:
         # The web shim passes a pre-generated run_id so it can subscribe
         # to the SSE event channel before the run starts. CLI callers
         # leave it None and we mint one here.
-        # For --resume-run, force the run_id to the resumed run's id so
-        # events + telemetry stay in the same run directory.
+        # For --resume-run without a caller run_id (CLI), resume in place:
+        # the run_id becomes the resumed run's id so events + telemetry stay
+        # in the same run directory. A caller run_id that differs from the
+        # resumed run (web retry) forks: the resumed run's payload is copied
+        # into the new run directory and the parent is never written.
         resume_ctx: dict[str, Any] | None = None
         if resume_run:
             resume_path = resolve_run_dir(self.settings.out_dir, resume_run)
+            fork_dir = (
+                self.settings.out_dir / "runs" / run_id
+                if run_id and run_id != resume_path.name
+                else None
+            )
             resume_ctx = _load_resume_state(resume_path)
             token.raise_if_cancelled("runner.after_resume_load")
             if not isinstance(resume_ctx, dict):
                 # `_load_resume_state` returned an error RunResult; propagate it.
                 token.raise_if_cancelled("runner.before_resume_load_failure_return")
+                if fork_dir is not None:
+                    return resume_ctx.model_copy(
+                        update={"run_id": run_id, "run_dir": str(fork_dir)},
+                    )
                 return resume_ctx
-            run_id = resume_path.name
+            if fork_dir is None:
+                run_id = resume_path.name
             palette_id = _resume_palette_id(resume_ctx)
             canvas_preset_id = _resume_canvas_preset_id(resume_ctx)
             active_settings, refusal_reason = _settings_for_external_author_resume(
@@ -145,9 +158,16 @@ class PipelineRunner:
             if refusal_reason:
                 token.raise_if_cancelled("runner.before_resume_author_refusal")
                 return _resume_author_refusal_result(
-                    source_dir=resume_path,
+                    source_dir=fork_dir or resume_path,
                     resume_ctx=resume_ctx,
                     message=refusal_reason,
+                )
+            if fork_dir is not None:
+                resume_ctx = _fork_resume_source(
+                    resume_ctx,
+                    source_dir=resume_path,
+                    target_dir=fork_dir,
+                    cancellation_token=token,
                 )
         else:
             active_settings = self.settings
@@ -1591,6 +1611,12 @@ def _resume_artifact_type(
 
 
 def _resume_terminal_status(source_dir: Path) -> str:
+    """Return the pipeline's last recorded terminal status for a run.
+
+    Unsupervised (CLI) runs log it on ``run.done``. Supervised (web) runs log
+    it on ``pipeline.finished``; their ``run.done`` comes from the supervisor
+    and carries no ``terminal_status``, so it must not clear the value.
+    """
     terminal_status = ""
     events_path = source_dir / "run_events.jsonl"
     if not events_path.exists():
@@ -1598,13 +1624,17 @@ def _resume_terminal_status(source_dir: Path) -> str:
     try:
         with events_path.open("r", encoding="utf-8") as handle:
             for line in handle:
-                if "run.done" not in line:
+                if "run.done" not in line and "pipeline.finished" not in line:
                     continue
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if event.get("event") == "run.done":
+                if (
+                    isinstance(event, dict)
+                    and event.get("event") in {"run.done", "pipeline.finished"}
+                    and "terminal_status" in event
+                ):
                     terminal_status = str(event.get("terminal_status") or "")
     except OSError:
         return ""
@@ -1662,6 +1692,75 @@ def _restore_external_author_resume_state(
     ctx.state[f"{state_prefix}_last_feedback"] = resume_ctx["prior_feedback"]
     ctx.state[f"{state_prefix}_resume"] = resume_payload
     ctx.state["external_author_resume"] = resume_payload
+
+
+# Payload roots a forked resume must not inherit: the parent's delivery and
+# exports belong to the parent, and attempt candidates / selection state are
+# bound to the parent's run id.
+_RESUME_FORK_SKIPPED_ROOTS = frozenset({
+    "attempt_candidates",
+    "attempt_materialization",
+    "attempt_selection_work",
+    "exports",
+    "final",
+    "pptx-export",
+    "quarantine",
+})
+
+
+def _fork_resume_source(
+    resume_ctx: dict[str, Any],
+    *,
+    source_dir: Path,
+    target_dir: Path,
+    cancellation_token: CancellationToken,
+) -> dict[str, Any]:
+    """Copy a resumable run's payload into a new run and rebind its checkpoint.
+
+    Only the run payload is copied (the same file set the run-control store
+    inventories); control-plane files such as ``run_control.json``,
+    ``run_events.jsonl`` and ``worker_*`` stay with their own run. The
+    returned context points every attempt path at the copy, so archiving and
+    repair inputs touch only ``target_dir``.
+    """
+    from .run_control import _PAYLOAD_DIRECTORY_ROOTS, _PAYLOAD_ROOT_FILES
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for name in _PAYLOAD_DIRECTORY_ROOTS:
+        if name in _RESUME_FORK_SKIPPED_ROOTS:
+            continue
+        cancellation_token.raise_if_cancelled("runner.resume_fork_copy")
+        source = source_dir / name
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, target_dir / name, symlinks=True, dirs_exist_ok=True)
+    for name in sorted(_PAYLOAD_ROOT_FILES):
+        cancellation_token.raise_if_cancelled("runner.resume_fork_copy")
+        source = source_dir / name
+        if source.is_file() and not source.is_symlink():
+            shutil.copy2(source, target_dir / name)
+
+    def rebase(value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            relative = Path(value).relative_to(source_dir)
+        except ValueError:
+            return value
+        rebased = target_dir / relative
+        return rebased if isinstance(value, Path) else str(rebased)
+
+    forked = dict(resume_ctx)
+    forked["previous_attempt_dir"] = rebase(resume_ctx.get("previous_attempt_dir"))
+    forked["previous_output_path"] = rebase(resume_ctx.get("previous_output_path"))
+    forked["superseded_attempt_dirs"] = [
+        rebase(path) for path in list(resume_ctx.get("superseded_attempt_dirs") or [])
+    ]
+    forked["attempt_records"] = [
+        {**record, "attempt_dir": rebase(record.get("attempt_dir"))}
+        if isinstance(record, dict) else record
+        for record in list(resume_ctx.get("attempt_records") or [])
+    ]
+    return forked
 
 
 def _archive_superseded_resume_attempts(
@@ -1790,23 +1889,9 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
     if (source_dir / "final" / "poster.html").exists():
         # `final/poster.html` alone is not enough: the delivery fallback copies
         # a poster there even when validation ultimately failed. Look at the
-        # last `run.done` event to see whether the prior run actually succeeded.
-        terminal_status = ""
-        events_path = source_dir / "run_events.jsonl"
-        if events_path.exists():
-            try:
-                with events_path.open("r", encoding="utf-8") as fh:
-                    for line in fh:
-                        if "run.done" not in line:
-                            continue
-                        try:
-                            data = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if data.get("event") == "run.done":
-                            terminal_status = str(data.get("terminal_status") or "")
-            except OSError:
-                pass
+        # last pipeline terminal event to see whether the prior run actually
+        # succeeded.
+        terminal_status = _resume_terminal_status(source_dir)
         if terminal_status in {"ok", "pass"}:
             return _err(
                 "already_finalized",
@@ -3280,15 +3365,18 @@ def _extract_pdf_text_for_claim_graph(pdf: Path) -> str:
     work — the extractor only needs raw text to ground evidence quotes."""
     import fitz  # pymupdf
 
-    from .util.pdf import extract_page_text
+    from .util.pdf import extract_page_text, truncate_page_text
     from .tools.ingest_document import _paper_body_page_window
 
     doc = fitz.open(pdf)
     try:
-        all_page_texts = extract_page_text(doc)
+        full_page_texts = extract_page_text(doc, max_chars_per_page=None)
     finally:
         doc.close()
-    page_window = _paper_body_page_window(all_page_texts)
+    # Find the References heading on the full text: on a dense page it can sit
+    # past the per-page cap that the kept text uses.
+    page_window = _paper_body_page_window(full_page_texts)
+    all_page_texts = [truncate_page_text(text) for text in full_page_texts]
     body_page_count = int(page_window.get("body_page_count") or len(all_page_texts))
     page_texts = all_page_texts[:body_page_count]
     log(

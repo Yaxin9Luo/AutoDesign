@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import signal
@@ -272,19 +273,24 @@ class ZCodeCodeAgentTest(unittest.TestCase):
                     start_new_session=True,
                 )
                 deadline = time.time() + 5
+                child_pid: int | None = None
+                child_pid_path = root / "child.pid"
                 while time.time() < deadline:
                     current = json.loads(config_path.read_text(encoding="utf-8"))
                     if (
                         current.get("model") == "temporary-model"
-                        and (root / "child.pid").is_file()
+                        and child_pid_path.is_file()
                     ):
-                        break
+                        raw_pid = child_pid_path.read_text(encoding="utf-8").strip()
+                        if raw_pid.isdigit():
+                            child_pid = int(raw_pid)
+                            break
                     time.sleep(0.05)
                 else:
                     proc.kill()
                     self.fail("wrapper did not select the requested model")
 
-                child_pid = int((root / "child.pid").read_text(encoding="utf-8"))
+                assert child_pid is not None
                 os.killpg(proc.pid, termination_signal)
                 _stdout, stderr = proc.communicate(timeout=5)
 
@@ -413,6 +419,7 @@ class ZCodeCodeAgentTest(unittest.TestCase):
                     return child
 
                 with (
+                    mock.patch.object(zcode_code_agent.sys, "stdin", io.StringIO("")),
                     mock.patch.object(
                         zcode_code_agent.subprocess,
                         "Popen",
@@ -469,6 +476,7 @@ class ZCodeCodeAgentTest(unittest.TestCase):
                 cleanup_called = True
 
             with (
+                mock.patch.object(zcode_code_agent.sys, "stdin", io.StringIO("")),
                 mock.patch.object(
                     zcode_code_agent.subprocess,
                     "Popen",

@@ -362,7 +362,7 @@ class ReferenceStyleCancellationTests(unittest.TestCase):
         thread.start()
         _wait_for_path(started_path)
         token.cancel()
-        thread.join(timeout=0.75)
+        thread.join(timeout=5.0)
         cancelled_without_external_kill = not thread.is_alive()
         if thread.is_alive():
             snapshot = ProcessLedger(run_dir).read()

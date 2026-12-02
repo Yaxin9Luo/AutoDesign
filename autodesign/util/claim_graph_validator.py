@@ -13,7 +13,8 @@ Two checks, both pure functions:
 
 `validate_claim_graph(graph, paper_raw_text)` returns a list of human-
 readable error strings (empty list = pass). The runner logs the list and
-sets `Brief.claim_graph = None` on any failure.
+runs without a claim graph (`_run_claim_graph_extractor` returns None) on
+any failure.
 """
 
 from __future__ import annotations

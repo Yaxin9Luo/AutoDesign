@@ -38,6 +38,7 @@ from .paper_poster_renderer import (
     render_authored_paper_poster,
     should_use_authored_paper_poster,
 )
+from .propose_design_spec import _persist_design_spec_snapshot
 from .pptx_renderer import (
     _legacy_slot_bbox,
     render_slide_preview_png,
@@ -181,7 +182,6 @@ def _maybe_retain_dogfood_best_authored_paper_poster(
             "payload": copy.deepcopy(payload),
             "composition": _composition_state_record(ctx.state.get("composition")),
             "design_spec": _copy_state_value(ctx.state.get("design_spec")),
-            "spec_revision_count": ctx.state.get("spec_revision_count"),
             "last_design_feedback": _copy_state_value(ctx.state.get("last_design_feedback")),
         }
         log(
@@ -201,14 +201,31 @@ def _maybe_retain_dogfood_best_authored_paper_poster(
     composition_record = best.get("composition")
     if isinstance(composition_record, dict):
         ctx.state["composition"] = CompositionArtifacts(**composition_record)
-    if best.get("design_spec") is not None:
-        ctx.state["design_spec"] = _copy_state_value(best.get("design_spec"))
-    if best.get("spec_revision_count") is not None:
-        ctx.state["spec_revision_count"] = best.get("spec_revision_count")
+    restored_revision: int | None = None
+    best_spec = best.get("design_spec")
+    if best_spec is not None:
+        # Persist the rewound spec as a new revision so design_spec.json, the
+        # state hash and the revision counter stay one consistent base for the
+        # next propose/apply commit (and for resume rehydration).
+        try:
+            commit = _persist_design_spec_snapshot(best_spec, ctx=ctx, is_revision=True)
+        except Exception as exc:  # noqa: BLE001 - keep the latest committed spec active
+            log(
+                "composite.dogfood_best_spec_restore_failed",
+                best_iteration=best.get("iteration"),
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        else:
+            ctx.state["design_spec"] = _copy_state_value(best_spec)
+            ctx.state["spec_revision_count"] = commit.revision
+            ctx.state["design_spec_sha256"] = commit.design_spec_sha256
+            restored_revision = commit.revision
     if best.get("last_design_feedback") is not None:
         ctx.state["last_design_feedback"] = _copy_state_value(best.get("last_design_feedback"))
 
     restored = copy.deepcopy(best.get("payload") or payload)
+    if restored_revision is not None:
+        restored["spec_revision"] = restored_revision
     restored["dogfood_best_candidate_retained"] = True
     restored["dogfood_rejected_iteration"] = int(payload.get("iteration") or 0)
     restored["dogfood_rejected_rank"] = list(rank)
@@ -548,6 +565,7 @@ def _effective_text_extent(
     *,
     role: str | None = None,
     ctx: ToolContext | None = None,
+    measure_cache: dict[tuple[Any, ...], int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """Return (x, y, w, h_effective) — the glyph-inclusive vertical footprint
     of a `kind: "text"` layer, or None if bbox/font_size missing.
@@ -602,21 +620,59 @@ def _effective_text_extent(
     descender_h = int(fs * _TEXT_DESCENDER_MULTIPLIER) if fs > 0 else 0
     measured_h = 0
     if ctx is not None and isinstance(layer, dict) and fs > 0 and bw > 0:
-        try:
-            measured_h = measure_text_height(
-                layer.get("text") or "",
-                layer.get("font_family"),
-                fs,
-                bw,
-                ctx,
-                line_height=layer.get("line_height"),
-                letter_spacing=layer.get("letter_spacing"),
-                text_transform=layer.get("text_transform"),
-                font_weight=layer.get("font_weight"),
-            )
-        except Exception:
-            measured_h = 0
+        measured_h = _measure_text_layer_height(layer, fs, bw, ctx, measure_cache)
     return bx, by, bw, max(bh, descender_h, measured_h)
+
+
+def _measure_text_layer_height(
+    layer: dict[str, Any],
+    font_size: int,
+    width: int,
+    ctx: ToolContext,
+    cache: dict[tuple[Any, ...], int] | None = None,
+) -> int:
+    """Wrapped text height for a poster text layer; 0 when it cannot be measured.
+
+    The height depends only on the text, font knobs and width (not on x/y),
+    so callers that re-measure the same layers while moving them pass a
+    shared ``cache``.
+    """
+    key: tuple[Any, ...] | None = None
+    if cache is not None:
+        key = (
+            layer.get("text") or "",
+            layer.get("font_family"),
+            font_size,
+            width,
+            layer.get("line_height"),
+            layer.get("letter_spacing"),
+            layer.get("text_transform"),
+            layer.get("font_weight"),
+        )
+        try:
+            cached = cache.get(key)
+        except TypeError:  # unhashable style value: measure without caching
+            key = None
+            cached = None
+        if cached is not None:
+            return cached
+    try:
+        measured_h = measure_text_height(
+            layer.get("text") or "",
+            layer.get("font_family"),
+            font_size,
+            width,
+            ctx,
+            line_height=layer.get("line_height"),
+            letter_spacing=layer.get("letter_spacing"),
+            text_transform=layer.get("text_transform"),
+            font_weight=layer.get("font_weight"),
+        )
+    except Exception:
+        measured_h = 0
+    if cache is not None and key is not None:
+        cache[key] = measured_h
+    return measured_h
 
 
 def _rects_overlap(a: tuple[int, int, int, int],
@@ -868,6 +924,7 @@ def _repair_poster_text_layout(
 
     repairs: list[dict[str, Any]] = []
     changed: set[str] = set()
+    measure_cache: dict[tuple[Any, ...], int] = {}
 
     for L in text_layers:
         bbox = L.get("bbox") or {}
@@ -876,20 +933,7 @@ def _repair_poster_text_layout(
         bw = _safe_int(bbox.get("w"), 0)
         if fs <= 0 or bw <= 0:
             continue
-        try:
-            measured_h = measure_text_height(
-                L.get("text") or "",
-                L.get("font_family"),
-                fs,
-                bw,
-                ctx,
-                line_height=L.get("line_height"),
-                letter_spacing=L.get("letter_spacing"),
-                text_transform=L.get("text_transform"),
-                font_weight=L.get("font_weight"),
-            )
-        except Exception:
-            measured_h = 0
+        measured_h = _measure_text_layer_height(L, fs, bw, ctx, measure_cache)
         min_h = max(
             _safe_int(bbox.get("h"), 0),
             int(math.ceil(fs * _TEXT_DESCENDER_MULTIPLIER)),
@@ -921,9 +965,9 @@ def _repair_poster_text_layout(
             bbox = L.get("bbox") or {}
             old = dict(bbox)
             target_y = _safe_int(bbox.get("y"), 0)
+            cur_ext = _effective_text_extent(L, ctx=ctx, measure_cache=measure_cache)
             for prev in placed:
-                prev_ext = _effective_text_extent(prev, ctx=ctx)
-                cur_ext = _effective_text_extent(L, ctx=ctx)
+                prev_ext = _effective_text_extent(prev, ctx=ctx, measure_cache=measure_cache)
                 if prev_ext is None or cur_ext is None:
                     continue
                 x_ov = _horizontal_overlap(prev_ext, cur_ext)
@@ -4049,7 +4093,7 @@ def _write_svg(layers: list[dict[str, Any]], cw: int, ch: int,
         bx, by, bw, bh = bbox["x"], bbox["y"], bbox["w"], bbox["h"]
         font_size = int(L["font_size_px"])
         align = L.get("align") or "left"
-        anchor = {"left": "start", "center": "middle", "right": "end"}[align]
+        anchor = {"center": "middle", "right": "end"}.get(align, "start")
         if align == "center":
             tx = bx + bw // 2
         elif align == "right":

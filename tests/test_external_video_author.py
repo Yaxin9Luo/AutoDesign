@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import hashlib
 import json
 from pathlib import Path
@@ -13,27 +12,14 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
+from autodesign.agents import external_video_author as AUTHOR_MODULE
 from autodesign.attempt_candidates import load_attempt_candidates
 from autodesign.schema import ToolResultRecord
 from autodesign.skills.registry import SkillRegistry
 from autodesign.tools._contract import ToolContext
+from autodesign.util import video_visual_plan as PLAN_MODULE
 
 
-def _load_feature():
-    try:
-        author_module = importlib.import_module(
-            "autodesign.agents.external_video_author"
-        )
-    except ModuleNotFoundError:
-        author_module = None
-    try:
-        plan_module = importlib.import_module("autodesign.util.video_visual_plan")
-    except ModuleNotFoundError:
-        plan_module = None
-    return author_module, plan_module
-
-
-AUTHOR_MODULE, PLAN_MODULE = _load_feature()
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -360,7 +346,6 @@ def _fake_finalize_tool(name: str, args: dict[str, object], ctx: ToolContext) ->
     return ToolResultRecord(status="ok", payload={})
 
 
-@unittest.skipIf(PLAN_MODULE is None, "video author feature modules not implemented")
 class VideoVisualPlanTest(unittest.TestCase):
     def test_plan_uses_full_provenance_with_coverage_and_no_repetition(self) -> None:
         catalog = PLAN_MODULE.build_video_visual_asset_catalog(_provenance())
@@ -715,7 +700,6 @@ class VideoVisualPlanTest(unittest.TestCase):
         )
 
 
-@unittest.skipIf(AUTHOR_MODULE is None, "video author feature modules not implemented")
 class ExternalVideoAuthorTest(unittest.TestCase):
     def test_pending_user_selection_preempts_automatic_video_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as raw_tmp:
@@ -2672,12 +2656,6 @@ class ExternalVideoAuthorTest(unittest.TestCase):
             )
 
         self.assertTrue(any("external" in error or "network" in error for error in errors))
-
-
-class FeatureModuleBootstrapTest(unittest.TestCase):
-    def test_external_video_author_feature_modules_exist(self) -> None:
-        self.assertIsNotNone(AUTHOR_MODULE)
-        self.assertIsNotNone(PLAN_MODULE)
 
 
 if __name__ == "__main__":

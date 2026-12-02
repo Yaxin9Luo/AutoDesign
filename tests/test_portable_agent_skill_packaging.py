@@ -452,7 +452,7 @@ class PortableAgentSkillPackagingTests(unittest.TestCase):
                     encoding="utf-8"
                 )
             )
-            self.assertEqual(default_snapshot["release_version"], "0.1.0")
+            self.assertEqual(default_snapshot["release_version"], "0.2.0")
             self.assertIsNone(default_snapshot["archive_sha256"])
 
             explicit_run = temp / "explicit-run"

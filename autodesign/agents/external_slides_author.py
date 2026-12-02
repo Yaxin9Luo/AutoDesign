@@ -2201,11 +2201,12 @@ def _stage_runtime_skills(
         raise ValueError(
             "runtime skill snapshot is required and must contain an active-stage skill pack"
         )
+    # Files only: read-only directories would make run cleanup fail.
     staged = attempt_dir / "runtime_skills"
     if staged.is_dir():
         for path in staged.rglob("*"):
-            path.chmod(0o555 if path.is_dir() else 0o444)
-        staged.chmod(0o555)
+            if path.is_file():
+                path.chmod(0o444)
     return result
 
 
@@ -2495,7 +2496,13 @@ def _process_sensitive_values(
     env: dict[str, str] | None = None,
 ) -> list[str]:
     values: set[str] = set()
-    sensitive_name = re.compile(r"(?:api[_-]?key|token|secret|password)", re.I)
+    # A bare `token` word names a secret (HF_TOKEN, ACCESS_TOKEN, --token), but
+    # plural or tokenizer/limit names (MAX_OUTPUT_TOKENS, TOKENIZERS_PARALLELISM,
+    # TOKEN_LIMIT) only count or configure tokens and must not be redacted.
+    sensitive_name = re.compile(
+        r"(?:api[_-]?key|token(?![a-z])(?![_-]?(?:limit|count|budget|size|length|len|window|usage)(?![a-z]))|secret|password|authorization|credential)",
+        re.I,
+    )
     api_key = str(harness_api_key or "").strip()
     if len(api_key) >= 4:
         values.add(api_key)

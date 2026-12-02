@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import glob
 import hashlib
 import html
 import json
@@ -38,7 +39,7 @@ import uuid
 import warnings
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal
@@ -234,6 +235,31 @@ def _environment_profile(
             "rejected_candidates": codex["rejected_candidates"],
         },
     }
+
+
+# `/api/health` reports the environment profile on every call, and building
+# it runs `node`, `hyperframes` and `codex` probes (0.4-0.85 s). The launcher's
+# readiness probe allows 1 s, and the UI calls health on load and on every
+# settings save, so reuse a recent profile for the default environment.
+_HEALTH_ENVIRONMENT_PROFILE_TTL_S = 30.0
+_HEALTH_ENVIRONMENT_PROFILE_LOCK = threading.Lock()
+_HEALTH_ENVIRONMENT_PROFILE_CACHE: tuple[float, str, str] | None = None
+
+
+def _health_environment_profile() -> dict[str, Any]:
+    global _HEALTH_ENVIRONMENT_PROFILE_CACHE
+    path_env = os.environ.get("PATH", "")
+    with _HEALTH_ENVIRONMENT_PROFILE_LOCK:
+        cached = _HEALTH_ENVIRONMENT_PROFILE_CACHE
+        now = time.monotonic()
+        if (
+            cached is None
+            or cached[1] != path_env
+            or now - cached[0] >= _HEALTH_ENVIRONMENT_PROFILE_TTL_S
+        ):
+            cached = (now, path_env, json.dumps(_environment_profile()))
+            _HEALTH_ENVIRONMENT_PROFILE_CACHE = cached
+        return json.loads(cached[2])
 
 
 def _require_artifact_runtime(
@@ -3245,7 +3271,8 @@ def _find_uploads_by_attachment_refs(refs_json: str | None) -> list[Path]:
         except (TypeError, ValueError):
             size = -1
         candidates: list[Path] = []
-        for p in UPLOADS_DIR.rglob(name):
+        # The name comes from the client; match it literally, never as a glob.
+        for p in UPLOADS_DIR.rglob(glob.escape(name)):
             if not p.is_file():
                 continue
             if size >= 0 and p.stat().st_size != size:
@@ -3902,6 +3929,8 @@ def _coding_agent_smoke_cmd_resolution(settings: Settings | None) -> dict[str, A
             "bypassPermissions",
             "--dangerously-skip-permissions",
             "--no-session-persistence",
+            # Same stock-Claude-Code mode the author commands use.
+            "--safe-mode",
         ]
         if model:
             cmd.extend(["--model", model])
@@ -4310,7 +4339,7 @@ def _validated_web_canvas_selection(
 
 def _validated_canvas_prompt(brief: str, artifact_type: str) -> None:
     try:
-        intent = parse_canvas_intent(brief)
+        intent = parse_canvas_intent(brief, artifact_type=artifact_type)
         if (
             artifact_type != "poster"
             and intent is not None
@@ -4486,7 +4515,7 @@ def health(request: Request) -> dict[str, Any]:
             "code_editor": _code_editor_profile(effective_settings),
             "harness_capabilities": build_coding_harness_capabilities(effective_settings),
             "openresearch": _openresearch_profile(openresearch_settings),
-            "environment": _environment_profile(),
+            "environment": _health_environment_profile(),
         },
     }
 
@@ -4564,7 +4593,12 @@ def history(
             "user_isolated": True,
         }
 
-    stored = _load_web_history_summaries()
+    deleted_ids = _load_web_history_deleted_ids()
+    stored = {
+        conv_id: conv
+        for conv_id, conv in _load_web_history_summaries().items()
+        if conv_id not in deleted_ids
+    }
     imported = _import_history_from_server_events(
         limit=None,
         include_design_sessions=include_design_sessions,
@@ -4577,6 +4611,7 @@ def history(
             else _history_summary_cutoff(stored, limit)
         ),
         existing_conversation_ids=set(stored),
+        deleted_conversation_ids=deleted_ids,
     )
     merged = _merge_history_conversations(stored, imported)
     conversations = _limit_history_conversations(merged, limit)
@@ -4597,6 +4632,8 @@ def history_conversation_detail(
     stored: dict[str, Any] = {}
     if not _RUN_ACCESS_CONTROL:
         data = _load_web_history()
+        if conversation_id in _web_history_deleted_ids(data):
+            raise HTTPException(404, detail=f"conversation not found: {conversation_id}")
         conversations = data.get("conversations", {})
         raw = conversations.get(conversation_id) if isinstance(conversations, dict) else None
         if isinstance(raw, dict):
@@ -4643,12 +4680,22 @@ def save_history_conversation(req: HistoryConversationRequest) -> dict[str, Any]
 
 @app.delete("/api/history/conversations/{conversation_id}")
 def delete_history_conversation(conversation_id: str) -> dict[str, Any]:
+    """Delete a conversation for every browser of this local server.
+
+    /api/history rebuilds conversations from run directories, so removing the
+    saved snapshot is not enough: the id is also recorded in
+    ``deleted_conversation_ids`` and left out of later history responses.
+    """
     if _RUN_ACCESS_CONTROL:
         return {"ok": True, "conversation_id": conversation_id}
     with _WEB_HISTORY_LOCK:
         data = _load_web_history()
         conversations = data.setdefault("conversations", {})
         conversations.pop(conversation_id, None)
+        deleted_ids = _web_history_deleted_ids(data)
+        if conversation_id not in deleted_ids:
+            deleted_ids.append(conversation_id)
+        data["deleted_conversation_ids"] = deleted_ids
         _write_web_history(data)
     return {"ok": True, "conversation_id": conversation_id}
 
@@ -4826,7 +4873,7 @@ async def start_harness_matrix(req: HarnessMatrixRequest, request: Request) -> H
     env_overrides, _has_key = _request_env_overrides(request)
     paper = Path(req.paper_path).expanduser()
     if not paper.is_absolute():
-        paper = (REPO_ROOT / paper).resolve()
+        paper = (_REPO_ROOT / paper).resolve()
     if not paper.exists() or not paper.is_file():
         raise HTTPException(400, detail=f"paper not found: {paper}")
     if not req.prompt.strip():
@@ -5216,7 +5263,6 @@ async def design_events(req: DesignEventRequest, request: Request) -> dict[str, 
         raise HTTPException(400, detail=f"unsupported design event: {req.event}")
     if req.run_id:
         _demo_require_run_owner(req.run_id, request)
-    settings = SETTINGS if SETTINGS is not None else load_settings()
     path = append_design_event(
         _settings_or_boot(),
         req.conversation_id,
@@ -5231,7 +5277,7 @@ async def design_events(req: DesignEventRequest, request: Request) -> dict[str, 
     # needing to know about the download-as-proxy convention.
     if req.event == "artifact.downloaded":
         append_design_event(
-            settings,
+            _settings_or_boot(),
             req.conversation_id,
             "artifact.accepted",
             run_id=req.run_id,
@@ -7314,10 +7360,8 @@ async def generate(
     # Kimi on purpose are respected.
     has_pdf_attachment = any(p.suffix.lower() == ".pdf" for p in attach_paths)
     effective_template = requested_template
-    web_paper_poster_profile_applied = False
     if a_type == "poster" and has_pdf_attachment:
         req_settings = _web_paper_poster_settings(req_settings)
-        web_paper_poster_profile_applied = True
         author_cmd = _paper_poster_author_cmd_resolution(req_settings)
         if not author_cmd["available"]:
             raise HTTPException(
@@ -7348,31 +7392,11 @@ async def generate(
             from_model=req_settings.designer_model,
             to_model=_OPUS_FALLBACK,
             reason="paper_poster_kimi_stall")
-        # Re-resolve settings under the lock with DESIGNER_MODEL pinned.
-        # MUST save+restore inside the lock — `_settings_for_request`
-        # already returned and restored its own overrides; if we
-        # mutated env here without restoring, the override would leak
-        # across subsequent requests.
-        with _SETTINGS_LOCK:
-            saved = os.environ.get("DESIGNER_MODEL")
-            try:
-                os.environ["DESIGNER_MODEL"] = _OPUS_FALLBACK
-                req_settings = load_settings()
-                if web_paper_poster_profile_applied:
-                    req_settings = _web_paper_poster_settings(req_settings)
-                req_settings = _settings_with_authoring_max_attempts(
-                    req_settings,
-                    a_type,
-                    resolved_authoring_max_attempts,
-                )
-            except RuntimeError:
-                log("designer.auto_switch.failed",
-                    reason="load_settings raised — keeping Kimi designer")
-            finally:
-                if saved is None:
-                    os.environ.pop("DESIGNER_MODEL", None)
-                else:
-                    os.environ["DESIGNER_MODEL"] = saved
+        # Swap only the designer model. Provider routing is derived from the
+        # model id at call time, so the request's own keys, base URLs and
+        # per-agent overrides must be kept rather than re-read from the
+        # process environment.
+        req_settings = replace(req_settings, designer_model=_OPUS_FALLBACK)
 
     # Build the layered prologue: type → conversation context → user brief.
     # Type prologue tells planner WHAT to make; conversation prologue tells
@@ -7715,6 +7739,16 @@ async def export_artifact(
     req: ArtifactExportRequest,
     request: Request,
 ) -> ArtifactExportResponse:
+    if _DEMO_MODE and req.format == "pptx":
+        # Same gate as /api/artifacts/export/pptx-run: this path also runs
+        # the coding agent.
+        raise HTTPException(
+            403,
+            detail={
+                "code": "demo_export_disabled",
+                "message": "Agent-assisted PowerPoint export is disabled in demo mode.",
+            },
+        )
     settings = _settings_for_code_editor_request(request) if req.format == "pptx" else None
     access_user_id = _demo_user_id(request) if _RUN_ACCESS_CONTROL else None
     return await asyncio.to_thread(_export_artifact_sync, req, settings, access_user_id)
@@ -8764,291 +8798,12 @@ def _coding_agent_smoke_stderr_excerpt(stderr_path: Path, debug_path: Path, *, l
     return stderr_text or debug_text
 
 
-def _write_html_pptx_export(source: Path, out: Path, *, width: int, height: int) -> None:
-    dom = _extract_html_export_dom(source, width=width, height=height)
-    try:
-        from pptx import Presentation
-        from pptx.dml.color import RGBColor
-        from pptx.enum.shapes import MSO_SHAPE
-        from pptx.enum.text import PP_ALIGN
-        from pptx.util import Emu, Pt
-    except Exception as exc:
-        raise HTTPException(500, detail=f"PowerPoint export unavailable: {exc}") from exc
-
-    px_to_emu = 9525
-    prs = Presentation()
-    prs.slide_width = Emu(max(1, int(round(width * px_to_emu))))
-    prs.slide_height = Emu(max(1, int(round(height * px_to_emu))))
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-
-    root_bg = _css_color_to_rgb(dom.get("background"))
-    if root_bg:
-        bg = slide.background.fill
-        bg.solid()
-        bg.fore_color.rgb = RGBColor(*root_bg)
-
-    def emu(v: Any) -> Emu:
-        try:
-            n = float(v)
-        except (TypeError, ValueError):
-            n = 0.0
-        return Emu(int(round(n * px_to_emu)))
-
-    for item in (dom.get("backgrounds") or [])[:180]:
-        rect = item.get("rect") if isinstance(item, dict) else None
-        color = _css_color_to_rgb(item.get("background") if isinstance(item, dict) else None)
-        if not rect or not color:
-            continue
-        shape = slide.shapes.add_shape(
-            MSO_SHAPE.RECTANGLE,
-            emu(rect.get("x")),
-            emu(rect.get("y")),
-            emu(rect.get("w")),
-            emu(rect.get("h")),
-        )
-        shape.fill.solid()
-        shape.fill.fore_color.rgb = RGBColor(*color)
-        line_color = _css_color_to_rgb(item.get("border") if isinstance(item, dict) else None)
-        if line_color:
-            shape.line.color.rgb = RGBColor(*line_color)
-            shape.line.width = Pt(0.5)
-        else:
-            shape.line.fill.background()
-
-    with tempfile.TemporaryDirectory(prefix="opendesign-pptx-export-") as tmp:
-        tmp_dir = Path(tmp)
-        for idx, item in enumerate((dom.get("images") or [])[:80]):
-            rect = item.get("rect") if isinstance(item, dict) else None
-            src = item.get("src") if isinstance(item, dict) else None
-            if not rect or not src:
-                continue
-            img_path = _pptx_image_source(src, source.parent, tmp_dir / f"image_{idx:03d}")
-            if not img_path or not img_path.exists():
-                continue
-            try:
-                slide.shapes.add_picture(
-                    str(img_path),
-                    emu(rect.get("x")),
-                    emu(rect.get("y")),
-                    width=emu(rect.get("w")),
-                    height=emu(rect.get("h")),
-                )
-            except Exception:
-                continue
-
-        for item in (dom.get("texts") or [])[:650]:
-            if not isinstance(item, dict):
-                continue
-            rect = item.get("rect")
-            text = str(item.get("text") or "").strip()
-            if not rect or not text:
-                continue
-            box = slide.shapes.add_textbox(
-                emu(rect.get("x")),
-                emu(rect.get("y")),
-                emu(max(2, float(rect.get("w") or 2))),
-                emu(max(2, float(rect.get("h") or 2))),
-            )
-            tf = box.text_frame
-            tf.margin_left = 0
-            tf.margin_right = 0
-            tf.margin_top = 0
-            tf.margin_bottom = 0
-            tf.word_wrap = True
-            paragraph = tf.paragraphs[0]
-            align = str(item.get("align") or "").lower()
-            if align == "center":
-                paragraph.alignment = PP_ALIGN.CENTER
-            elif align == "right":
-                paragraph.alignment = PP_ALIGN.RIGHT
-            run = paragraph.add_run()
-            run.text = text
-            font = run.font
-            family = _clean_font_family(str(item.get("fontFamily") or ""))
-            if family:
-                font.name = family
-            size_px = _positive_float(item.get("fontSize")) or 12.0
-            font.size = Pt(max(4.0, min(96.0, size_px * 0.75)))
-            color = _css_color_to_rgb(item.get("color"))
-            if color:
-                font.color.rgb = RGBColor(*color)
-            weight = str(item.get("fontWeight") or "").lower()
-            font.bold = weight == "bold" or (_positive_float(weight) or 0) >= 600
-            style = str(item.get("fontStyle") or "").lower()
-            font.italic = style == "italic"
-
-        out.parent.mkdir(parents=True, exist_ok=True)
-        prs.save(str(out))
-
-
-def _extract_html_export_dom(source: Path, *, width: int, height: int) -> dict[str, Any]:
-    try:
-        from playwright.sync_api import sync_playwright
-    except Exception as exc:
-        raise HTTPException(500, detail=f"PowerPoint export needs Playwright: {exc}") from exc
-
-    script = r"""
-() => {
-  const root = document.querySelector('.paper-poster') || document.querySelector('.canvas') || document.body;
-  const rootRect = root.getBoundingClientRect();
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const transparent = (c) => !c || c === 'transparent' || /rgba\([^)]*,\s*0\)/i.test(c);
-  const rectOf = (r) => ({
-    x: Math.max(0, r.left - rootRect.left),
-    y: Math.max(0, r.top - rootRect.top),
-    w: Math.max(0, r.width),
-    h: Math.max(0, r.height),
-  });
-  const visible = (el) => {
-    const cs = getComputedStyle(el);
-    const r = el.getBoundingClientRect();
-    return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || 1) > 0.02 && r.width > 1 && r.height > 1;
-  };
-  const rootStyle = getComputedStyle(root);
-  const backgrounds = [];
-  const bgSelector = [
-    '.paper-poster', '.poster-section', '.poster-header', '.poster-title',
-    '.section-title', '.section-heading', '.metric', '.metric-card', '.badge',
-    '.callout', '.figure-card', '.table-card', 'section', 'header', 'table', 'th', 'td'
-  ].join(',');
-  Array.from(root.querySelectorAll(bgSelector)).forEach((el) => {
-    if (!visible(el)) return;
-    const cs = getComputedStyle(el);
-    if (transparent(cs.backgroundColor)) return;
-    const rect = rectOf(el.getBoundingClientRect());
-    if (rect.w * rect.h < 120) return;
-    backgrounds.push({
-      rect,
-      background: cs.backgroundColor,
-      border: transparent(cs.borderTopColor) || parseFloat(cs.borderTopWidth || '0') <= 0 ? '' : cs.borderTopColor,
-    });
-  });
-
-  const images = Array.from(root.querySelectorAll('img')).filter(visible).map((el) => ({
-    src: el.currentSrc || el.src || el.getAttribute('src') || '',
-    alt: el.alt || '',
-    rect: rectOf(el.getBoundingClientRect()),
-  }));
-
-  const texts = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const text = clean(node.textContent);
-      if (!text) return NodeFilter.FILTER_REJECT;
-      const parent = node.parentElement;
-      if (!parent || !visible(parent)) return NodeFilter.FILTER_REJECT;
-      if (parent.closest('.ld-toolbar,.ld-modal-backdrop,.od-flow-handle,.od-area-overlay')) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    }
-  });
-  while (texts.length < 650) {
-    const node = walker.nextNode();
-    if (!node) break;
-    const parent = node.parentElement;
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 1);
-    range.detach();
-    if (!rects.length) continue;
-    const cs = getComputedStyle(parent);
-    const text = clean(node.textContent);
-    rects.slice(0, 3).forEach((r) => {
-      const rect = rectOf(r);
-      if (rect.w * rect.h < 4) return;
-      texts.push({
-        text,
-        rect,
-        color: cs.color,
-        fontSize: parseFloat(cs.fontSize || '12') || 12,
-        fontFamily: cs.fontFamily,
-        fontWeight: cs.fontWeight,
-        fontStyle: cs.fontStyle,
-        align: cs.textAlign,
-      });
-    });
-  }
-  return {
-    background: rootStyle.backgroundColor || getComputedStyle(document.body).backgroundColor,
-    backgrounds,
-    images,
-    texts,
-  };
-}
-"""
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(args=["--no-sandbox"])
-            page = browser.new_page(
-                viewport={"width": max(1, int(width)), "height": max(1, int(height))},
-                device_scale_factor=1,
-            )
-            page.set_default_timeout(30_000)
-            page.goto(source.resolve().as_uri(), wait_until="load", timeout=30_000)
-            try:
-                page.wait_for_load_state("networkidle", timeout=2000)
-            except Exception:
-                pass
-            data = page.evaluate(script)
-            browser.close()
-    except Exception as exc:
-        raise HTTPException(500, detail=f"PowerPoint export failed: {exc}") from exc
-    return data if isinstance(data, dict) else {}
-
-
-def _pptx_image_source(src: str, base_dir: Path, target_prefix: Path) -> Path | None:
-    if src.startswith("data:"):
-        match = re.match(r"data:([^;,]+)?;base64,(.*)$", src, flags=re.IGNORECASE | re.DOTALL)
-        if not match:
-            return None
-        mime = match.group(1) or "image/png"
-        ext = mimetypes.guess_extension(mime) or ".png"
-        path = target_prefix.with_suffix(ext)
-        try:
-            path.write_bytes(base64.b64decode(match.group(2)))
-        except Exception:
-            return None
-        return path
-    return _resolve_html_ref_path(src, base_dir)
-
-
 def _positive_float(raw: Any) -> float | None:
     try:
         value = float(str(raw).strip())
     except (TypeError, ValueError):
         return None
     return value if value > 0 else None
-
-
-def _css_color_to_rgb(raw: Any) -> tuple[int, int, int] | None:
-    if not isinstance(raw, str):
-        return None
-    value = raw.strip()
-    if not value or value.lower() == "transparent":
-        return None
-    hex_match = re.match(r"^#([0-9a-f]{3}|[0-9a-f]{6})$", value, flags=re.IGNORECASE)
-    if hex_match:
-        h = hex_match.group(1)
-        if len(h) == 3:
-            h = "".join(ch * 2 for ch in h)
-        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    rgb_match = re.match(
-        r"^rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)(?:[,\s/]+([0-9.]+%?))?\s*\)$",
-        value,
-        flags=re.IGNORECASE,
-    )
-    if not rgb_match:
-        return None
-    alpha = rgb_match.group(4)
-    if alpha is not None:
-        try:
-            opacity = float(alpha.strip("%")) / (100.0 if alpha.endswith("%") else 1.0)
-        except ValueError:
-            opacity = 1.0
-        if opacity <= 0.05:
-            return None
-    return tuple(max(0, min(255, int(float(rgb_match.group(i))))) for i in (1, 2, 3))  # type: ignore[return-value]
 
 
 def _clean_font_family(raw: str) -> str | None:
@@ -9810,154 +9565,6 @@ async def _monitor_supervised_pipeline(
     await _reconcile_paper_bundle_for_run(run_id)
 
 
-async def _run_poster_code_edit_in_background(
-    *,
-    run_id: str,
-    source_run_id: str,
-    source_run_dir: Path,
-    source_poster_path: Path,
-    artifact: dict[str, Any],
-    instruction: str,
-    conversation_history: list[dict[str, Any]],
-    selection_context: dict[str, Any] | None,
-    required_color_system: dict[str, Any],
-    baseline_artifact_json: str,
-    state: _RunState,
-    settings: Settings,
-) -> None:
-    started_at = time.time()
-    try:
-        result = await asyncio.to_thread(
-            _run_poster_code_edit_sync,
-            run_id=run_id,
-            source_run_id=source_run_id,
-            source_run_dir=source_run_dir,
-            source_poster_path=source_poster_path,
-            artifact=artifact,
-            instruction=instruction,
-            conversation_history=conversation_history,
-            selection_context=selection_context,
-            required_color_system=required_color_system,
-            settings=settings,
-        )
-    except asyncio.CancelledError:
-        log("web.code_editor.cancelled", run_id=run_id)
-        state.error = state.error or "cancelled by user"
-        failure = _failure_from_disk(
-            run_id=run_id,
-            a_type="poster",
-            status="cancelled",
-            designer_model=state.designer_model,
-            has_pdf=False,
-            elapsed_ms=int((time.time() - started_at) * 1000),
-        )
-        state.result_message = Message(
-            id=f"msg_{run_id}",
-            role="assistant",
-            text="Poster revision cancelled.",
-            ts=int(time.time() * 1000),
-            run_id=run_id,
-            status="error",
-            failure=failure,
-        )
-        _append_event(
-            settings,
-            state.conversation_id,
-            "artifact.generation_failed",
-            run_id=run_id,
-            data={
-                "status": "cancelled",
-                "artifact_type": "poster",
-                "palette_id": state.palette_id,
-                "required_color_system": required_color_system,
-                "failure": _dump_model(failure),
-            },
-        )
-        return
-    except Exception as e:  # noqa: BLE001
-        state.error = f"{type(e).__name__}: {e}"
-        log("web.code_editor.error", run_id=run_id, error=type(e).__name__, msg=str(e)[:300])
-        _persisted_run_log("run.error", run_id, msg=state.error[:200])
-        failure = _failure_from_disk(
-            run_id=run_id,
-            a_type="poster",
-            status="error",
-            designer_model=state.designer_model,
-            has_pdf=False,
-            elapsed_ms=int((time.time() - started_at) * 1000),
-        )
-        state.result_message = Message(
-            id=f"msg_{run_id}",
-            role="assistant",
-            text=f"Poster revision failed: {state.error}",
-            ts=int(time.time() * 1000),
-            run_id=run_id,
-            status="error",
-            failure=failure,
-        )
-        _append_event(
-            settings,
-            state.conversation_id,
-            "artifact.generation_failed",
-            run_id=run_id,
-            data={
-                "status": "error",
-                "artifact_type": "poster",
-                "palette_id": state.palette_id,
-                "required_color_system": required_color_system,
-                "error": state.error[:500],
-                "failure": _dump_model(failure),
-            },
-        )
-        return
-
-    run_dir = Path(result["run_dir"])
-    artifact_response = _build_artifact_response(
-        run_dir,
-        run_id,
-        "poster",
-        baseline_artifact_json=baseline_artifact_json,
-    )
-    state.result_artifact = artifact_response
-    state.result_message = Message(
-        id=f"msg_{run_id}",
-        role="assistant",
-        text="Applied the poster revision with the external code editor.",
-        ts=int(time.time() * 1000),
-        run_id=run_id,
-        artifact_id=artifact_response.artifact_id if artifact_response else None,
-        status="done" if artifact_response else "error",
-    )
-    if artifact_response is None:
-        state.error = "poster revision completed without a publishable artifact"
-        _persisted_run_log("run.error", run_id, msg=state.error)
-        return
-
-    _append_event(
-        settings,
-        state.conversation_id,
-        "artifact.generated",
-        run_id=run_id,
-        artifact_id=artifact_response.artifact_id,
-        data={
-            "artifact_type": "poster",
-            "name": artifact_response.name,
-            "native_format": artifact_response.native_format,
-            "parent_artifact_id": artifact_response.parent_artifact_id,
-            "render_mode": "external_code_editor_revision",
-            "source_run_id": source_run_id,
-            "palette_id": state.palette_id,
-            "required_color_system": required_color_system,
-            "attempts": result.get("attempts") or [],
-            "validation_summary": result.get("validation_summary") or {},
-            "selection_context_summary": result.get("selection_context_summary"),
-            "canvas_plan": artifact_response.canvas_plan,
-            "deck_plan": artifact_response.deck_plan,
-        },
-    )
-    _persisted_run_log("run.done", run_id)
-
-
 def _run_poster_code_edit_sync(
     *,
     run_id: str,
@@ -10448,12 +10055,6 @@ def _openresearch_entry_url(org_id: str | None) -> str:
     if org_id:
         return f"https://openresearch.sh/orgs/{org_id}/projects"
     return "https://openresearch.sh/"
-
-
-def _openresearch_project_url(org_id: str | None, project_id: str | None) -> str | None:
-    if not org_id or not project_id:
-        return None
-    return f"https://openresearch.sh/orgs/{org_id}/projects/{project_id}"
 
 
 def _openresearch_project_url_from_text(text: str | None) -> str | None:
@@ -11134,35 +10735,6 @@ async def publish_run_attempt(
     )
 
 
-def _copy_poster_validation_context(
-    source_run_dir: Path,
-    target_run_dir: Path,
-) -> None:
-    for name in (
-        "paper_visual_provenance.json",
-        "paper_memory.json",
-        "paper_memory_dossier.json",
-        "paper_visual_storyboard.json",
-        "poster_content_brief.json",
-        "poster_plan_contract.json",
-        "poster_contract_preflight.json",
-        "canvas_plan.json",
-        "paper_memory.md",
-        "paper_memory_dossier.md",
-    ):
-        source_state = source_run_dir / name
-        if source_state.is_file():
-            shutil.copy2(source_state, target_run_dir / name)
-    for name in ("layers", "paper_evidence_packs"):
-        source_state = source_run_dir / name
-        if source_state.is_dir():
-            shutil.copytree(
-                source_state,
-                target_run_dir / name,
-                dirs_exist_ok=True,
-            )
-
-
 def _poster_palette_id_for_run(run_dir: Path) -> str:
     run_brief = _read_json_file(run_dir / "run_brief.json")
     palette_id = (
@@ -11683,11 +11255,6 @@ def _disk_run_lifecycle(run_dir: Path) -> tuple[str | None, int | None, bool]:
         elif event_name in _TERMINAL_EVENTS:
             terminal = event_name
     return terminal, owner_pid, started
-
-
-def _disk_run_terminal_event(run_dir: Path) -> str | None:
-    terminal, _owner_pid, _started = _disk_run_lifecycle(run_dir)
-    return terminal
 
 
 def _in_memory_run_is_active(run_id: str) -> bool:
@@ -12803,6 +12370,60 @@ async def run_artifact(run_id: str, request: Request) -> GenerateResponse:
 
 # ---------- /api/edits/apply ----------
 
+
+def _stage_apply_edits_input(
+    *,
+    src_path: Path,
+    staged_html: Path,
+    input_path: Path,
+    edits: dict[str, Any],
+    source_run_id: str,
+    artifact_type: str,
+    required_color_system: dict[str, Any] | None,
+    source_candidate_lineage: Any,
+) -> tuple[list[Any], list[Any]]:
+    """Patch the source HTML into the child run and write the worker input.
+
+    Returns the layers before and after the patch.
+    """
+    input_path.parent.mkdir(parents=True, exist_ok=True)
+    before_layers = parse_html_layers(src_path)
+    try:
+        _patch_html_for_apply_edits(
+            src_path,
+            staged_html,
+            edits,
+            source_run_id=source_run_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            400,
+            detail=f"failed to patch HTML: {exc}",
+        ) from exc
+    if artifact_type == "poster" and required_color_system:
+        _validate_required_poster_palette_html(
+            staged_html,
+            required_color_system,
+        )
+    after_layers = parse_html_layers(staged_html)
+    candidate_lineage_input = (
+        source_candidate_lineage
+        if isinstance(source_candidate_lineage, dict)
+        and source_candidate_lineage.get("status") in {"draft", "published"}
+        else {}
+    )
+    durable_replace_json(input_path, {
+        "version": 1,
+        "artifact_type": artifact_type,
+        "source_relative_path": _run_relative_path(src_path),
+        "edited_html_relative_path": _run_relative_path(staged_html),
+        "edits": edits,
+        "required_color_system": required_color_system or {},
+        "candidate_lineage": candidate_lineage_input,
+    })
+    return before_layers, after_layers
+
+
 # This is the no-LLM round-trip: the user tweaks a few text-layer fields in
 # the right-rail Sidebar, hits Apply, and we re-run the existing
 # `apply_edits` pipeline against a copy of the poster/landing HTML with
@@ -12962,41 +12583,19 @@ async def edits_apply(
             _require_derived_ancestors_not_cancelled(run_id)
             _require_derived_source_ready(run_id, "artifact_edit")
             _web_run_runtime().control_store.assert_writable(new_run_id_str)
-            input_path.parent.mkdir(parents=True, exist_ok=True)
-            before_layers = parse_html_layers(src_path)
-            try:
-                _patch_html_for_apply_edits(
-                    src_path,
-                    staged_html,
-                    edits,
-                    source_run_id=run_id,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise HTTPException(
-                    400,
-                    detail=f"failed to patch HTML: {exc}",
-                ) from exc
-            if a_type == "poster" and required_color_system:
-                _validate_required_poster_palette_html(
-                    staged_html,
-                    required_color_system,
-                )
-            after_layers = parse_html_layers(staged_html)
-            candidate_lineage_input = (
-                source_candidate_lineage
-                if isinstance(source_candidate_lineage, dict)
-                and source_candidate_lineage.get("status") in {"draft", "published"}
-                else {}
+            # Parsing and patching large HTML is CPU-bound (seconds on big
+            # posters); keep it off the event loop.
+            before_layers, after_layers = await asyncio.to_thread(
+                _stage_apply_edits_input,
+                src_path=src_path,
+                staged_html=staged_html,
+                input_path=input_path,
+                edits=edits,
+                source_run_id=run_id,
+                artifact_type=a_type,
+                required_color_system=required_color_system,
+                source_candidate_lineage=source_candidate_lineage,
             )
-            durable_replace_json(input_path, {
-                "version": 1,
-                "artifact_type": a_type,
-                "source_relative_path": _run_relative_path(src_path),
-                "edited_html_relative_path": _run_relative_path(staged_html),
-                "edits": edits,
-                "required_color_system": required_color_system or {},
-                "candidate_lineage": candidate_lineage_input,
-            })
             _require_derived_ancestors_not_cancelled(run_id)
             _web_run_runtime().control_store.assert_writable(new_run_id_str)
             await _start_reserved_derived_job(
@@ -14009,6 +13608,13 @@ def _load_web_history() -> dict[str, Any]:
     return data
 
 
+def _web_history_deleted_ids(data: dict[str, Any]) -> list[str]:
+    raw = data.get("deleted_conversation_ids")
+    if not isinstance(raw, list):
+        return []
+    return [value for value in raw if isinstance(value, str) and value]
+
+
 def _write_web_history(data: dict[str, Any]) -> None:
     WEB_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = WEB_HISTORY_PATH.with_suffix(".tmp")
@@ -14019,7 +13625,10 @@ def _write_web_history(data: dict[str, Any]) -> None:
         summaries = _history_conversation_summaries(
             conversations if isinstance(conversations, dict) else {},
         )
-        _write_web_history_summary_index(summaries)
+        _write_web_history_summary_index(
+            summaries,
+            deleted_conversation_ids=_web_history_deleted_ids(data),
+        )
     except OSError:
         # The index is an optional read cache; the full snapshot is committed.
         pass
@@ -14037,12 +13646,15 @@ def _web_history_file_fingerprint() -> dict[str, int] | None:
     return {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
 
 
-def _load_web_history_summaries() -> dict[str, Any]:
-    """Load the lightweight index, rebuilding it once for legacy snapshots."""
+def _load_web_history_index() -> tuple[dict[str, Any], set[str]]:
+    """Load the lightweight index, rebuilding it once for legacy snapshots.
+
+    Returns the conversation summaries and the deleted conversation ids.
+    """
     with _WEB_HISTORY_LOCK:
         fingerprint = _web_history_file_fingerprint()
         if fingerprint is None:
-            return {}
+            return {}, set()
         index_path = _web_history_summary_index_path()
         try:
             index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -14052,21 +13664,36 @@ def _load_web_history_summaries() -> dict[str, Any]:
             isinstance(index, dict)
             and index.get("source") == fingerprint
             and isinstance(index.get("conversations"), dict)
+            and isinstance(index.get("deleted_conversation_ids"), list)
         ):
-            return index["conversations"]
+            return index["conversations"], set(index["deleted_conversation_ids"])
 
         data = _load_web_history()
         conversations = data.get("conversations", {})
         summaries = _history_conversation_summaries(
             conversations if isinstance(conversations, dict) else {},
         )
-        _write_web_history_summary_index(summaries, fingerprint=fingerprint)
-        return summaries
+        deleted_ids = _web_history_deleted_ids(data)
+        _write_web_history_summary_index(
+            summaries,
+            deleted_conversation_ids=deleted_ids,
+            fingerprint=fingerprint,
+        )
+        return summaries, set(deleted_ids)
+
+
+def _load_web_history_summaries() -> dict[str, Any]:
+    return _load_web_history_index()[0]
+
+
+def _load_web_history_deleted_ids() -> set[str]:
+    return _load_web_history_index()[1]
 
 
 def _write_web_history_summary_index(
     conversations: dict[str, Any],
     *,
+    deleted_conversation_ids: list[str],
     fingerprint: dict[str, int] | None = None,
 ) -> None:
     source = fingerprint if fingerprint is not None else _web_history_file_fingerprint()
@@ -14076,7 +13703,15 @@ def _write_web_history_summary_index(
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
-        json.dumps({"v": 1, "source": source, "conversations": conversations}, ensure_ascii=False),
+        json.dumps(
+            {
+                "v": 1,
+                "source": source,
+                "conversations": conversations,
+                "deleted_conversation_ids": deleted_conversation_ids,
+            },
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     os.replace(tmp, path)
@@ -14497,7 +14132,9 @@ def _import_history_from_server_events(
     summary_limit: int | None = None,
     summary_min_updated_at: int | None = None,
     existing_conversation_ids: set[str] | None = None,
+    deleted_conversation_ids: set[str] | None = None,
 ) -> dict[str, Any]:
+    deleted_ids = deleted_conversation_ids or set()
     events = [] if demo_user_id else (_read_design_session_events() if include_design_sessions else [])
     conversations: dict[str, Any] = {}
     run_ids_seen: set[str] = set()
@@ -14515,7 +14152,7 @@ def _import_history_from_server_events(
             run_ids_seen,
             compact=compact,
         )
-        if conv is not None:
+        if conv is not None and conv_id not in deleted_ids:
             conversations[conv_id] = conv
 
     if compact and summary_limit is not None:
@@ -14554,7 +14191,7 @@ def _import_history_from_server_events(
             if run_id in run_ids_seen:
                 continue
             conv = _conversation_from_disk_run(run_id, compact=True)
-            if conv is None:
+            if conv is None or conv["id"] in deleted_ids:
                 continue
             conversations[conv["id"]] = conv
             known_conversation_ids.add(conv["id"])
@@ -14569,7 +14206,7 @@ def _import_history_from_server_events(
             if run_id in run_ids_seen:
                 continue
             conv = _conversation_from_disk_run(run_id, compact=compact)
-            if conv is not None:
+            if conv is not None and conv["id"] not in deleted_ids:
                 conversations[conv["id"]] = conv
     return conversations
 
@@ -16571,627 +16208,6 @@ def _video_scene_durations(run_dir: Path) -> list[float]:
     return []
 
 
-_EDITABLE_VIDEO_COMPOSITION_ID = "editable-video-demo"
-_EDITABLE_VIDEO_W = 1920
-_EDITABLE_VIDEO_H = 1080
-_EDITABLE_VIDEO_HYPERFRAMES_JSON = {
-    "$schema": "https://hyperframes.heygen.com/schema/hyperframes.json",
-    "registry": "https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry",
-    "paths": {
-        "blocks": "compositions",
-        "components": "compositions/components",
-        "assets": "assets",
-    },
-}
-
-
-async def _render_editable_video_in_background(
-    *,
-    run_id: str,
-    artifact: dict[str, Any],
-    state: _RunState,
-    conversation_id: str,
-    baseline_artifact_json: str | None,
-) -> None:
-    """No-agent editable video render task used by /api/video/render."""
-    started_at = time.time()
-    run_dir = RUNS_DIR / run_id
-    proj_dir = run_dir / "hyperframes-editable-demo"
-    settings_path = _settings_or_boot()
-    try:
-        _persisted_run_log(
-            "run.start",
-            run_id,
-            pid=os.getpid(),
-            artifact_type="video",
-            source="editable_video_demo",
-        )
-        _append_event(
-            settings_path,
-            conversation_id,
-            "artifact.render_started",
-            run_id=run_id,
-            artifact_id=str(artifact.get("artifact_id") or ""),
-            data={"artifact_type": "video", "source": "editable_video_demo"},
-        )
-        await asyncio.to_thread(
-            _write_editable_video_project,
-            artifact,
-            run_id,
-            run_dir,
-            proj_dir,
-        )
-        project = artifact.get("video_project") if isinstance(artifact.get("video_project"), dict) else {}
-        fps = int(_positive_float(project.get("fps"), 30, min_value=1, max_value=120))
-        log("export_video.render.start", run_id=run_id, fps=fps, project=str(proj_dir))
-        render_output, render_ok, mp4_path = await asyncio.to_thread(
-            _run_editable_video_render,
-            proj_dir,
-            fps,
-        )
-        if not render_ok or mp4_path is None or not mp4_path.exists():
-            message = (render_output or "HyperFrames render did not produce an MP4.").strip()
-            state.error = message[:1000]
-            log("export_video.render.error", run_id=run_id, error=message[:500])
-            state.result_message = Message(
-                id=f"msg_{run_id}",
-                role="assistant",
-                text=f"Video render failed: {state.error}",
-                ts=int(time.time() * 1000),
-                run_id=run_id,
-                status="error",
-                failure=Failure(
-                    status="error",
-                    phase="rendering",
-                    agent_last_note=state.error,
-                    produced_files=_list_produced_artifacts(run_id),
-                    elapsed_ms=int((time.time() - started_at) * 1000),
-                ),
-            )
-            _append_event(
-                settings_path,
-                conversation_id,
-                "artifact.generation_failed",
-                run_id=run_id,
-                data={
-                    "status": "error",
-                    "artifact_type": "video",
-                    "source": "editable_video_demo",
-                    "error": state.error,
-                    "canvas_plan": _read_canvas_plan(run_dir),
-                    "deck_plan": _read_deck_plan(run_dir),
-                },
-            )
-            _persisted_run_log("run.error", run_id, msg=state.error[:200])
-            return
-
-        log("export_video.render.done", run_id=run_id, mp4=str(mp4_path))
-        artifact_resp = _build_video_artifact_from_path(
-            run_dir,
-            run_id,
-            mp4_path,
-            baseline_artifact_json=baseline_artifact_json,
-        )
-        if artifact_resp is None:
-            raise RuntimeError("MP4 exists but artifact response could not be built")
-        state.result_artifact = artifact_resp
-        state.result_message = Message(
-            id=f"msg_{run_id}",
-            role="assistant",
-            text="Rendered editable video MP4.",
-            ts=int(time.time() * 1000),
-            run_id=run_id,
-            artifact_id=artifact_resp.artifact_id,
-            status="done",
-        )
-        _append_event(
-            settings_path,
-            conversation_id,
-            "artifact.generated",
-            run_id=run_id,
-            artifact_id=artifact_resp.artifact_id,
-            data={
-                "artifact_type": "video",
-                "name": artifact_resp.name,
-                "native_format": "mp4",
-                "source": "editable_video_demo",
-                "canvas_plan": artifact_resp.canvas_plan,
-                "deck_plan": artifact_resp.deck_plan,
-            },
-        )
-        _persisted_run_log("run.done", run_id)
-    except Exception as e:  # noqa: BLE001
-        state.error = f"{type(e).__name__}: {e}"
-        log("web.video.render.error", run_id=run_id, error=type(e).__name__, msg=str(e)[:200])
-        state.result_message = Message(
-            id=f"msg_{run_id}",
-            role="assistant",
-            text=f"Video render failed: {state.error}",
-            ts=int(time.time() * 1000),
-            run_id=run_id,
-            status="error",
-            failure=Failure(
-                status="error",
-                phase="rendering",
-                agent_last_note=state.error,
-                produced_files=_list_produced_artifacts(run_id),
-                elapsed_ms=int((time.time() - started_at) * 1000),
-            ),
-        )
-        _append_event(
-            settings_path,
-            conversation_id,
-            "artifact.generation_failed",
-            run_id=run_id,
-            data={
-                "status": "error",
-                "artifact_type": "video",
-                "source": "editable_video_demo",
-                "error": state.error[:500],
-                "canvas_plan": _read_canvas_plan(run_dir),
-                "deck_plan": _read_deck_plan(run_dir),
-            },
-        )
-        _persisted_run_log("run.error", run_id, msg=state.error[:200])
-
-
-def _write_editable_video_project(
-    artifact: dict[str, Any],
-    run_id: str,
-    run_dir: Path,
-    proj_dir: Path,
-) -> None:
-    if proj_dir.exists():
-        shutil.rmtree(proj_dir)
-    (proj_dir / "assets").mkdir(parents=True, exist_ok=True)
-    (proj_dir / "renders").mkdir(parents=True, exist_ok=True)
-    (run_dir / "final").mkdir(parents=True, exist_ok=True)
-
-    manifest = _editable_video_manifest(artifact, proj_dir)
-    (proj_dir / "meta.json").write_text(
-        json.dumps(
-            {
-                "id": _EDITABLE_VIDEO_COMPOSITION_ID,
-                "name": "Editable Video Demo",
-                "run_id": run_id,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    (proj_dir / "hyperframes.json").write_text(
-        json.dumps(_EDITABLE_VIDEO_HYPERFRAMES_JSON, indent=2),
-        encoding="utf-8",
-    )
-    (proj_dir / "scene_manifest.json").write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    (proj_dir / "index.html").write_text(
-        _editable_video_index_html(manifest),
-        encoding="utf-8",
-    )
-
-
-def _editable_video_manifest(artifact: dict[str, Any], proj_dir: Path) -> dict[str, Any]:
-    project = artifact.get("video_project") if isinstance(artifact.get("video_project"), dict) else {}
-    raw_scenes = project.get("scenes") if isinstance(project.get("scenes"), list) else []
-    raw_layers = artifact.get("layers") if isinstance(artifact.get("layers"), list) else []
-    layers = [l for l in raw_layers if isinstance(l, dict)]
-    layer_by_id = {
-        str(l.get("layer_id")): l
-        for l in layers
-        if l.get("layer_id") is not None
-    }
-
-    scenes: list[dict[str, Any]] = []
-    start_s = 0.0
-    for idx, raw_scene in enumerate(raw_scenes):
-        if not isinstance(raw_scene, dict):
-            continue
-        frame_layer_id = str(raw_scene.get("frame_layer_id") or "")
-        frame_layer = layer_by_id.get(frame_layer_id)
-        frame_bbox = _editable_layer_bbox(frame_layer)
-        if frame_layer is None or frame_bbox is None:
-            continue
-        duration_s = _positive_float(
-            raw_scene.get("duration_s"),
-            4.0,
-            min_value=0.5,
-            max_value=120.0,
-        )
-        scene_layers: list[dict[str, Any]] = []
-        for layer in layers:
-            if layer.get("visible") is False:
-                continue
-            bbox = _editable_layer_bbox(layer)
-            if bbox is None:
-                continue
-            if str(layer.get("layer_id")) != frame_layer_id:
-                if not _bbox_intersects(bbox, frame_bbox):
-                    continue
-                if layer.get("kind") == "background" and (
-                    bbox["w"] > frame_bbox["w"] * 1.05
-                    or bbox["h"] > frame_bbox["h"] * 1.05
-                ):
-                    continue
-            scene_layers.append(
-                _export_editable_video_layer(layer, bbox, frame_bbox, proj_dir)
-            )
-        scenes.append({
-            "scene_id": str(raw_scene.get("scene_id") or f"scene-{idx + 1}"),
-            "name": str(raw_scene.get("name") or f"Scene {idx + 1}"),
-            "frame_layer_id": frame_layer_id,
-            "transition": str(raw_scene.get("transition") or "cut"),
-            "track_index": idx + 1,
-            "start_s": round(start_s, 3),
-            "duration_s": round(duration_s, 3),
-            "layers": sorted(scene_layers, key=lambda l: float(l.get("z_index") or 0)),
-        })
-        start_s += duration_s
-
-    if not scenes:
-        raise ValueError("editable video has no valid scenes to render")
-
-    fps = int(_positive_float(project.get("fps"), 30, min_value=1, max_value=120))
-    return {
-        "composition_id": _EDITABLE_VIDEO_COMPOSITION_ID,
-        "width": _EDITABLE_VIDEO_W,
-        "height": _EDITABLE_VIDEO_H,
-        "fps": fps,
-        "duration_s": round(start_s, 3),
-        "scenes": scenes,
-    }
-
-
-def _export_editable_video_layer(
-    layer: dict[str, Any],
-    bbox: dict[str, float],
-    frame_bbox: dict[str, float],
-    proj_dir: Path,
-) -> dict[str, Any]:
-    sx = _EDITABLE_VIDEO_W / frame_bbox["w"]
-    sy = _EDITABLE_VIDEO_H / frame_bbox["h"]
-    scale = min(sx, sy)
-    out = dict(layer)
-    out["bbox"] = {
-        "x": round((bbox["x"] - frame_bbox["x"]) * sx, 3),
-        "y": round((bbox["y"] - frame_bbox["y"]) * sy, 3),
-        "w": round(bbox["w"] * sx, 3),
-        "h": round(bbox["h"] * sy, 3),
-    }
-    out["z_index"] = float(layer.get("z_index") or 0)
-    if isinstance(layer.get("font_size_px"), (int, float)):
-        out["font_size_px"] = round(float(layer["font_size_px"]) * scale, 3)
-    if isinstance(layer.get("letter_spacing"), (int, float)):
-        out["letter_spacing"] = round(float(layer["letter_spacing"]) * scale, 3)
-    if isinstance(layer.get("corner_radius"), (int, float)):
-        out["corner_radius"] = round(float(layer["corner_radius"]) * scale, 3)
-    if isinstance(layer.get("stroke_width"), (int, float)):
-        out["stroke_width"] = round(float(layer["stroke_width"]) * scale, 3)
-    shadow = layer.get("shadow")
-    if isinstance(shadow, dict):
-        out["shadow"] = {
-            **shadow,
-            "dx": round(float(shadow.get("dx") or 0) * scale, 3),
-            "dy": round(float(shadow.get("dy") or 0) * scale, 3),
-            "blur": round(float(shadow.get("blur") or 0) * scale, 3),
-        }
-    if isinstance(layer.get("src"), str):
-        out["src"] = _resolve_editable_video_src(layer["src"], proj_dir)
-    return out
-
-
-def _editable_video_index_html(manifest: dict[str, Any]) -> str:
-    comp_id = _attr(manifest["composition_id"])
-    total = _css_num(float(manifest["duration_s"]))
-    scenes_html = "\n".join(
-        _render_editable_video_scene(scene)
-        for scene in manifest["scenes"]
-    )
-    timeline_script = _editable_video_timeline_script(manifest)
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Editable Video Demo</title>
-  <style>
-    html, body {{
-      margin: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: #17130f;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    }}
-    #root {{
-      position: relative;
-      width: {_EDITABLE_VIDEO_W}px;
-      height: {_EDITABLE_VIDEO_H}px;
-      overflow: hidden;
-      background: #17130f;
-    }}
-    .scene {{
-      position: absolute;
-      inset: 0;
-      width: {_EDITABLE_VIDEO_W}px;
-      height: {_EDITABLE_VIDEO_H}px;
-      overflow: hidden;
-      opacity: 1;
-    }}
-    .layer {{
-      box-sizing: border-box;
-      position: absolute;
-    }}
-    .text-layer {{
-      overflow: hidden;
-      white-space: pre-wrap;
-    }}
-    img.layer {{
-      display: block;
-    }}
-  </style>
-</head>
-<body>
-  <div id="root" data-composition-id="{comp_id}" data-start="0" data-width="{_EDITABLE_VIDEO_W}" data-height="{_EDITABLE_VIDEO_H}" data-duration="{total}">
-{scenes_html}
-  </div>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
-  <script>
-{timeline_script}
-  </script>
-</body>
-</html>
-"""
-
-
-def _render_editable_video_scene(scene: dict[str, Any]) -> str:
-    scene_id = _attr(scene["scene_id"])
-    start = _css_num(float(scene["start_s"]))
-    duration = _css_num(float(scene["duration_s"]))
-    track = int(_positive_float(scene.get("track_index"), 1, min_value=1, max_value=999))
-    layers_html = "\n".join(
-        _render_editable_video_layer(layer)
-        for layer in scene.get("layers", [])
-        if isinstance(layer, dict)
-    )
-    return f"""    <section id="{scene_id}" class="clip scene" data-start="{start}" data-duration="{duration}" data-track-index="{track}">
-{layers_html}
-    </section>"""
-
-
-def _render_editable_video_layer(layer: dict[str, Any]) -> str:
-    kind = str(layer.get("kind") or "shape")
-    layer_id = _attr(layer.get("layer_id") or "")
-    name = _attr(layer.get("name") or layer.get("layer_id") or "")
-    style = _base_layer_style(layer)
-    if kind == "text":
-        effects = layer.get("effects") if isinstance(layer.get("effects"), dict) else {}
-        text_style = [
-            style,
-            f"font-family:{_safe_css(layer.get('font_family'), 'Inter, Arial, sans-serif')}",
-            f"font-size:{_css_num(layer.get('font_size_px') or 36)}px",
-            f"font-weight:{int(_positive_float(layer.get('font_weight'), 400, min_value=100, max_value=1000))}",
-            f"font-style:{'italic' if layer.get('font_style') == 'italic' else 'normal'}",
-            f"line-height:{_css_num(layer.get('line_height') or 1.12)}",
-            f"letter-spacing:{_css_num(layer.get('letter_spacing') or 0)}px",
-            f"text-align:{_safe_choice(layer.get('align'), {'left', 'center', 'right'}, 'left')}",
-            f"text-transform:{'uppercase' if layer.get('text_transform') == 'uppercase' else 'none'}",
-            f"color:{_safe_css(effects.get('fill'), '#17130f')}",
-        ]
-        return (
-            f'      <div class="layer text-layer" data-layer-id="{layer_id}" '
-            f'data-name="{name}" style="{_attr(";".join(text_style))}">'
-            f"{html.escape(str(layer.get('text') or ''))}</div>"
-        )
-    if kind == "image":
-        src = _attr(layer.get("src") or "")
-        fit = _safe_choice(layer.get("fit"), {"cover", "contain", "fill"}, "cover")
-        pos = layer.get("object_position") if isinstance(layer.get("object_position"), dict) else {}
-        ox = _positive_float(pos.get("x"), 0.5, min_value=0, max_value=1) * 100
-        oy = _positive_float(pos.get("y"), 0.5, min_value=0, max_value=1) * 100
-        img_style = [
-            style,
-            f"object-fit:{fit}",
-            f"object-position:{_css_num(ox)}% {_css_num(oy)}%",
-            f"border-radius:{_css_num(layer.get('corner_radius') or 0)}px",
-            f"opacity:{_css_num(_positive_float(layer.get('opacity'), 1, min_value=0, max_value=1))}",
-            _shadow_style(layer),
-        ]
-        return (
-            f'      <img class="layer image-layer" data-layer-id="{layer_id}" '
-            f'data-name="{name}" src="{src}" alt="{name}" '
-            f'style="{_attr(";".join(p for p in img_style if p))}">'
-        )
-    shape_style = [
-        style,
-        f"background:{_safe_css(layer.get('fill_color'), 'transparent')}",
-        _shape_radius_style(layer),
-        f"opacity:{_css_num(_positive_float(layer.get('opacity'), 1, min_value=0, max_value=1))}",
-        _border_style(layer),
-        _shadow_style(layer),
-    ]
-    return (
-        f'      <div class="layer shape-layer" data-layer-id="{layer_id}" '
-        f'data-name="{name}" style="{_attr(";".join(p for p in shape_style if p))}"></div>'
-    )
-
-
-def _editable_video_timeline_script(manifest: dict[str, Any]) -> str:
-    lines = [
-        '    window.__timelines = window.__timelines || {};',
-        '    if (window.gsap) {',
-        '      const tl = window.gsap.timeline({ paused: true });',
-        '      tl.set(".scene", { autoAlpha: 0 }, 0);',
-    ]
-    for scene in manifest["scenes"]:
-        scene_id = json.dumps(str(scene["scene_id"]))
-        start = _css_num(float(scene["start_s"]))
-        end = _css_num(float(scene["start_s"]) + float(scene["duration_s"]))
-        lines.append(f"      tl.set(document.getElementById({scene_id}), {{ autoAlpha: 1 }}, {start});")
-        lines.append(f"      tl.set(document.getElementById({scene_id}), {{ autoAlpha: 0 }}, {end});")
-    lines.extend([
-        f'      window.__timelines[{json.dumps(manifest["composition_id"])}] = tl;',
-        "    }",
-    ])
-    return "\n".join(lines)
-
-
-def _run_editable_video_render(
-    proj_dir: Path,
-    fps: int,
-) -> tuple[str, bool, Path | None]:
-    from autodesign.tools.export_video import resolve_hyperframes_binary
-
-    started_ns = time.time_ns()
-    expected_mp4 = proj_dir / "renders" / f"editable-{started_ns}.mp4"
-    expected_mp4.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        proc = subprocess.run(
-            [
-                str(resolve_hyperframes_binary()),
-                "render",
-                "--fps", str(fps),
-                "--resolution", "landscape",
-                "--strict",
-                "--no-best-effort",
-                "--output", str(expected_mp4.relative_to(proj_dir)),
-                ".",
-            ],
-            cwd=proj_dir,
-            env={**os.environ, "HYPERFRAMES_PYTHON": sys.executable},
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        combined = (proc.stdout or "") + (proc.stderr or "")
-        ok = proc.returncode == 0
-        log(
-            "web.video.hyperframes.render",
-            returncode=proc.returncode,
-            ok=ok,
-            fps=fps,
-            output_chars=len(combined),
-        )
-        mp4_path: Path | None = None
-        if ok and expected_mp4.is_file():
-            stat = expected_mp4.stat()
-            if stat.st_size > 0 and stat.st_mtime_ns + 2_000_000_000 >= started_ns:
-                mp4_path = expected_mp4
-        ok = ok and mp4_path is not None
-        return combined.strip(), ok, mp4_path
-    except FileNotFoundError:
-        return "pinned HyperFrames CLI not found; run npm install in web/", False, None
-    except subprocess.TimeoutExpired:
-        return "HyperFrames render timed out after 300 s", False, None
-    except Exception as e:  # noqa: BLE001
-        return f"{type(e).__name__}: {e}", False, None
-
-
-def _editable_layer_bbox(layer: dict[str, Any] | None) -> dict[str, float] | None:
-    if not isinstance(layer, dict):
-        return None
-    raw = layer.get("bbox")
-    if not isinstance(raw, dict):
-        return None
-    try:
-        x = float(raw.get("x"))
-        y = float(raw.get("y"))
-        w = float(raw.get("w"))
-        h = float(raw.get("h"))
-    except (TypeError, ValueError):
-        return None
-    if w <= 0 or h <= 0:
-        return None
-    return {"x": x, "y": y, "w": w, "h": h}
-
-
-def _bbox_intersects(a: dict[str, float], b: dict[str, float]) -> bool:
-    return (
-        a["x"] < b["x"] + b["w"]
-        and a["x"] + a["w"] > b["x"]
-        and a["y"] < b["y"] + b["h"]
-        and a["y"] + a["h"] > b["y"]
-    )
-
-
-def _base_layer_style(layer: dict[str, Any]) -> str:
-    bbox = layer["bbox"]
-    return ";".join([
-        f"left:{_css_num(bbox['x'])}px",
-        f"top:{_css_num(bbox['y'])}px",
-        f"width:{_css_num(bbox['w'])}px",
-        f"height:{_css_num(bbox['h'])}px",
-        f"z-index:{int(float(layer.get('z_index') or 0))}",
-    ])
-
-
-def _shape_radius_style(layer: dict[str, Any]) -> str:
-    if layer.get("shape_kind") == "ellipse":
-        return "border-radius:9999px"
-    return f"border-radius:{_css_num(layer.get('corner_radius') or 0)}px"
-
-
-def _border_style(layer: dict[str, Any]) -> str:
-    width = _positive_float(layer.get("stroke_width"), 0, min_value=0, max_value=1000)
-    color = layer.get("stroke_color")
-    if width <= 0 or not color:
-        return ""
-    dash = _safe_choice(layer.get("stroke_dash"), {"solid", "dashed", "dotted"}, "solid")
-    return f"border:{_css_num(width)}px {dash} {_safe_css(color, '#17130f')}"
-
-
-def _shadow_style(layer: dict[str, Any]) -> str:
-    shadow = layer.get("shadow")
-    if not isinstance(shadow, dict):
-        return ""
-    dx = _css_num(shadow.get("dx") or 0)
-    dy = _css_num(shadow.get("dy") or 0)
-    blur = _css_num(shadow.get("blur") or 0)
-    opacity = _positive_float(shadow.get("opacity"), 0.18, min_value=0, max_value=1)
-    color = _rgba_from_hex(str(shadow.get("color") or "#17130f"), opacity)
-    return f"box-shadow:{dx}px {dy}px {blur}px {color}"
-
-
-def _rgba_from_hex(hex_color: str, opacity: float) -> str:
-    clean = hex_color.strip().lstrip("#")
-    if len(clean) != 6:
-        return f"rgba(23, 19, 15, {_css_num(opacity)})"
-    try:
-        n = int(clean, 16)
-    except ValueError:
-        return f"rgba(23, 19, 15, {_css_num(opacity)})"
-    return f"rgba({(n >> 16) & 255}, {(n >> 8) & 255}, {n & 255}, {_css_num(opacity)})"
-
-
-def _resolve_editable_video_src(src: str, proj_dir: Path) -> str:
-    clean = src.split("?", 1)[0]
-    if clean.startswith("/api/files/runs/"):
-        raise ValueError(
-            "legacy editable-video assembly cannot authorize run-scoped assets"
-        )
-    mappings = [
-        ("/api/files/editor-assets/", EDITOR_ASSETS_DIR, "editor-assets"),
-    ]
-    for prefix, root, folder in mappings:
-        if not clean.startswith(prefix):
-            continue
-        rel = clean[len(prefix):].lstrip("/")
-        source = (root / rel).resolve()
-        root_resolved = root.resolve()
-        if not _path_inside(source, root_resolved) or not source.is_file():
-            raise ValueError("editable video image source is unavailable")
-        dest_name = "-".join(Path(rel).parts)[-96:] or source.name
-        dest_dir = proj_dir / "assets" / folder
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / dest_name
-        shutil.copy2(source, dest)
-        return f"assets/{folder}/{dest.name}"
-    raise ValueError("editable video image source must use an approved local asset URL")
-
-
 def _path_inside(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -17200,7 +16216,7 @@ def _path_inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _positive_float(
+def _clamped_float(
     value: Any,
     default: float,
     *,
@@ -17769,7 +16785,7 @@ def _failure_from_disk(
 ) -> Failure:
     """Build a Failure when a run was cancelled or threw an exception.
     Walks the run dir for produced files."""
-    run_dir = (SETTINGS.out_dir / "runs" / run_id) if SETTINGS else Path()
+    run_dir = _settings_or_boot() / "runs" / run_id
     produced = _list_produced_artifacts(run_id)
     diagnostics = (
         _failure_diagnostics_from_disk(run_dir)
@@ -18243,7 +17259,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
 
     if kind == "section_height":
         section_id = str(patch.get("section_id") or "").strip()
-        height_px = _positive_int(patch.get("height_px"), minimum=80)
+        height_px = _clamped_int(patch.get("height_px"), minimum=80)
         if not section_id or height_px is None:
             return
         section = _find_poster_section(doc, section_id)
@@ -18259,8 +17275,8 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
 
     if kind == "section_size":
         section_id = str(patch.get("section_id") or "").strip()
-        width_px = _positive_int(patch.get("width_px"), minimum=120)
-        height_px = _positive_int(patch.get("height_px"), minimum=80)
+        width_px = _clamped_int(patch.get("width_px"), minimum=120)
+        height_px = _clamped_int(patch.get("height_px"), minimum=80)
         offset_x_px = _int_or_none(patch.get("offset_x_px"))
         offset_y_px = _int_or_none(patch.get("offset_y_px"))
         if not section_id or (width_px is None and height_px is None):
@@ -18353,7 +17369,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
                     column.append(section.extract())
 
 
-def _positive_int(raw: Any, *, minimum: int = 1) -> int | None:
+def _clamped_int(raw: Any, *, minimum: int = 1) -> int | None:
     try:
         value = int(float(raw))
     except (TypeError, ValueError):
@@ -18366,14 +17382,6 @@ def _int_or_none(raw: Any) -> int | None:
         return int(float(raw))
     except (TypeError, ValueError):
         return None
-
-
-def _positive_float(raw: Any) -> float | None:
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
 
 
 def _normalize_column_widths(widths: list[float]) -> list[float]:
@@ -18929,6 +17937,9 @@ async def local_web_app(spa_path: str) -> FileResponse:
         )
 
     clean = unquote(spa_path or "").lstrip("/")
+    if clean == "api" or clean.startswith("api/"):
+        # An unknown API path is a 404, not the SPA shell with a 200.
+        raise HTTPException(404, detail="Not Found")
     if clean:
         candidate = (WEB_DIST_DIR / clean).resolve()
         root = WEB_DIST_DIR.resolve()

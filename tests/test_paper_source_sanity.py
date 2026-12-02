@@ -175,7 +175,7 @@ def test_assertion_error_carries_repair_contract(tmp_path: Path) -> None:
     assert "generated poster PDF" in str(caught)
 
 
-def test_real_one_page_short_papers_are_not_rejected(
+def _check_real_one_page_short_papers_are_not_rejected(
     tmp_path: Path,
     name: str,
     width: float,
@@ -465,7 +465,7 @@ class PaperSourceSanityTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self._with_tmp(
-                    test_real_one_page_short_papers_are_not_rejected,
+                    _check_real_one_page_short_papers_are_not_rejected,
                     name,
                     width,
                     height,

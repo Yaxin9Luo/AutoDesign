@@ -1,9 +1,10 @@
 """Fetch or resolve a brand/academic identity asset.
 
-The default path resolves assets already known to the run, especially
-``academic_identity_assets`` produced by ``ingest_document``. A planner may
-also provide an explicit URL; that path is intentionally allowlisted and raster
-only, avoiding open-ended logo search inside the harness.
+The default path resolves assets already known to the run: the
+``academic_identity_assets`` state that earlier explicit-URL fetches in this
+run recorded. A planner may also provide an explicit URL; that path is
+intentionally allowlisted and raster only, avoiding open-ended logo search
+inside the harness.
 """
 
 from __future__ import annotations

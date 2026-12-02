@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import effective_poster_harness_mode
-from .llm_backend import LLMBackend, ToolCall, TurnResponse, make_backend
+from .llm_backend import LLMBackend, TurnResponse, make_backend
 from .schema import ToolResultRecord
 from .tools import TOOL_HANDLERS, TOOL_SCHEMAS, ToolContext
 from .util.design_feedback import blocking_design_findings

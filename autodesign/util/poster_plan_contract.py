@@ -1865,6 +1865,7 @@ def _contract_authored_html_skeleton(
     contract: dict[str, Any],
     *,
     color_system: dict[str, Any] | None = None,
+    canvas: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     slots = contract.get("slots") if isinstance(contract.get("slots"), list) else []
     if not slots:
@@ -1930,7 +1931,7 @@ def _contract_authored_html_skeleton(
     return {
         "version": 1,
         "html": "\n".join(html_parts),
-        "css": _contract_skeleton_css(color_system),
+        "css": _contract_skeleton_css(color_system, canvas=canvas),
         "instruction": (
             "Use this DOM/CSS as a starting point. Replace flow comments with final poster content, "
             "keep data-slot-id/data-panel-role panel roots and data-source-id/data-layer-id visual "
@@ -1946,6 +1947,7 @@ def _contract_editorial_html_skeleton(
     contract: dict[str, Any],
     *,
     color_system: dict[str, Any] | None = None,
+    canvas: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     if str(contract.get("mode") or "") != "editorial_flow_poster":
         return {}
@@ -1999,7 +2001,7 @@ def _contract_editorial_html_skeleton(
     return {
         "version": 1,
         "html": "\n".join(html_parts),
-        "css": _contract_editorial_skeleton_css(color_system),
+        "css": _contract_editorial_skeleton_css(color_system, canvas=canvas),
         "instruction": (
             "Use this as the target grammar, not as a rigid template. Author a real "
             "conference-poster editorial flow: one compact header and three vertical "
@@ -2014,10 +2016,15 @@ def _contract_editorial_html_skeleton(
     }
 
 
-def _contract_editorial_skeleton_css(color_system: dict[str, Any] | None = None) -> str:
+def _contract_editorial_skeleton_css(
+    color_system: dict[str, Any] | None = None,
+    *,
+    canvas: dict[str, Any] | None = None,
+) -> str:
     color_vars = _contract_color_css_declarations(color_system)
+    cw, ch = _contract_skeleton_canvas_px(canvas)
     return (
-        f".paper-poster{{{color_vars}width:3072px;height:1536px;overflow:hidden;"
+        f".paper-poster{{{color_vars}width:{cw}px;height:{ch}px;overflow:hidden;"
         "background:var(--poster-bg);color:var(--poster-text);"
         "font-family:\"Times New Roman\",Times,Georgia,serif;box-sizing:border-box;}"
         ".editorial-poster{height:100%;min-height:100%;display:grid;grid-template-rows:168px minmax(0,1fr);gap:18px;padding:18px;}"
@@ -2470,10 +2477,22 @@ def _safe_dom_id(value: Any, fallback: str) -> str:
     return text or fallback
 
 
-def _contract_skeleton_css(color_system: dict[str, Any] | None = None) -> str:
+def _contract_skeleton_canvas_px(canvas: dict[str, Any] | None) -> tuple[int, int]:
+    canvas = canvas if isinstance(canvas, dict) else {}
+    cw = _safe_int(canvas.get("w_px") or canvas.get("w"), 3072)
+    ch = _safe_int(canvas.get("h_px") or canvas.get("h"), 1536)
+    return (cw, ch) if cw > 0 and ch > 0 else (3072, 1536)
+
+
+def _contract_skeleton_css(
+    color_system: dict[str, Any] | None = None,
+    *,
+    canvas: dict[str, Any] | None = None,
+) -> str:
     color_vars = _contract_color_css_declarations(color_system)
+    cw, ch = _contract_skeleton_canvas_px(canvas)
     return (
-        f".paper-poster{{{color_vars}width:3072px;height:1536px;overflow:hidden;"
+        f".paper-poster{{{color_vars}width:{cw}px;height:{ch}px;overflow:hidden;"
         "background:var(--poster-bg);color:var(--poster-text);"
         "font-family:\"Times New Roman\",Times,Georgia,serif;box-sizing:border-box;}"
         ".flow-poster{display:grid;height:100%;min-height:0;max-height:100%;overflow:visible;"
@@ -2523,7 +2542,6 @@ def build_poster_plan_contract(
     *,
     canvas_plan: dict[str, Any] | None = None,
     rendered_layers: dict[str, dict[str, Any]] | None = None,
-    academic_identity_assets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the binding paper-poster done-definition.
 
@@ -2969,9 +2987,17 @@ def build_poster_plan_contract(
         else {}
     )
     authored_html_skeleton = (
-        _contract_editorial_html_skeleton(editorial_flow_contract, color_system=color_system)
+        _contract_editorial_html_skeleton(
+            editorial_flow_contract,
+            color_system=color_system,
+            canvas=canvas_plan.get("canvas"),
+        )
         if editorial_flow_contract else
-        _contract_authored_html_skeleton(layout_slot_contract, color_system=color_system)
+        _contract_authored_html_skeleton(
+            layout_slot_contract,
+            color_system=color_system,
+            canvas=canvas_plan.get("canvas"),
+        )
     )
     designer_authoring_blueprint = (
         editorial_flow_contract.get("designer_authoring_blueprint")

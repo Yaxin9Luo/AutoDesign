@@ -205,7 +205,9 @@ def render_system_explainability_fields(system_rows: Sequence[Mapping[str, Any]]
         "<th>Presentation viability ceiling</th>"
         "<th>Weak dimensions</th>"
         "</tr></thead>"
-        f"<tbody>{''.join(body) or '<tr><td colspan=\"16\">No system rows supplied.</td></tr>'}</tbody>"
+        "<tbody>"
+        + ("".join(body) or '<tr><td colspan="16">No system rows supplied.</td></tr>')
+        + "</tbody>"
         "</table>"
     )
     return {
@@ -387,7 +389,9 @@ def _same_paper_html_section(sheet_path: Path, positions: Sequence[Mapping[str, 
         "<p class='small'>The contact sheet image is anonymous; system labels are shown only in this report section.</p>"
         f"<img src='{_esc(sheet_path.name)}' alt='Anonymous same-paper comparison contact sheet'>"
         "<table><thead><tr><th>Paper</th><th>Discipline</th><th>Case</th><th>Report-only system labels</th></tr></thead>"
-        f"<tbody>{''.join(rows) or '<tr><td colspan=\"4\">No comparison groups available.</td></tr>'}</tbody></table>"
+        "<tbody>"
+        + ("".join(rows) or '<tr><td colspan="4">No comparison groups available.</td></tr>')
+        + "</tbody></table>"
         "</section>"
     )
 

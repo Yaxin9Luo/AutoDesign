@@ -672,7 +672,7 @@ class IngestCancellationTests(unittest.TestCase):
         pdf_path.write_bytes(b"not-a-real-pdf")
         fake_doc = _VectorDocument(SimpleNamespace())
 
-        def extract_text(_doc):
+        def extract_text(_doc, **_kwargs):
             cancel_event.set()
             return ["paper body"]
 

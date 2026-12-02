@@ -677,6 +677,8 @@ def _shadow_style(layer: dict[str, Any]) -> str:
 
 def _rgba_from_hex(value: str, opacity: float) -> str:
     clean = value.strip().lstrip("#")
+    if len(clean) == 3:
+        clean = "".join(char * 2 for char in clean)
     try:
         number = int(clean, 16) if len(clean) == 6 else None
     except ValueError:

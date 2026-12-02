@@ -14,7 +14,8 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from autodesign.evaluator.tools import tool_vlm_judge  # noqa: E402
+from autodesign.evaluator.protocol import VLM_PROMPT_FINGERPRINT  # noqa: E402
+from autodesign.evaluator.tools import DEFAULT_BENCHMARK_JUDGE_MODEL, tool_vlm_judge  # noqa: E402
 from autodesign.util.io import atomic_write_json  # noqa: E402
 
 
@@ -53,6 +54,29 @@ def _aesthetics_from_result(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _judge_failure(result: dict[str, Any]) -> str | None:
+    """Why a judge result cannot be used as a score, or None when it can."""
+    status = str(result.get("status") or "ok")
+    if status != "ok":
+        return f"judge status {status}: {result.get('error') or 'no score'}"
+    if not isinstance(result.get("score_0_10"), (int, float)):
+        return "judge returned no numeric score_0_10"
+    return None
+
+
+def _reusable_report(report_path: Path, *, judge_model: str) -> bool:
+    """A cached report is reused only when the same judge and prompt produced it."""
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(report, dict)
+        and report.get("judge_model") == judge_model
+        and report.get("vlm_prompt_fingerprint") == VLM_PROMPT_FINGERPRINT
+    )
+
+
 def _write_candidate_report(
     *,
     out_dir: Path,
@@ -61,6 +85,7 @@ def _write_candidate_report(
     image: Path,
     paper: Path | None,
     result: dict[str, Any],
+    judge_model: str,
 ) -> None:
     candidate_name = f"{root_name}_{case}" if root_name else case
     cdir = out_dir / "candidates" / _safe_name(candidate_name)
@@ -97,6 +122,8 @@ def _write_candidate_report(
         "version": "professional-aesthetics-vlm-0.1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "aesthetics_vlm",
+        "judge_model": judge_model,
+        "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
         "candidate_name": candidate_name,
         "artifact": str(image.resolve()),
         "paper": str(paper.resolve()) if paper else None,
@@ -120,6 +147,7 @@ def main() -> int:
     parser.add_argument("--model", default=None)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    judge_model = args.model or DEFAULT_BENCHMARK_JUDGE_MODEL
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     wanted = set(args.case or [])
@@ -132,7 +160,7 @@ def main() -> int:
                 continue
             candidate_name = f"{root_name}_{case}" if root_name else case
             report_path = args.out_dir / "candidates" / _safe_name(candidate_name) / "poster_quality_report.json"
-            if report_path.exists() and not args.force:
+            if report_path.exists() and not args.force and _reusable_report(report_path, judge_model=judge_model):
                 completed += 1
                 continue
             if args.limit is not None and completed >= args.limit:
@@ -144,9 +172,15 @@ def main() -> int:
                     dimension="professional_aesthetics",
                     image=image,
                     paper_brief={},
-                    model=args.model,
+                    model=judge_model,
                     dry_run=False,
                 )
+                failure = _judge_failure(result)
+                if failure:
+                    # A failed judgment is reported, never written as a score or cached.
+                    failures.append({"candidate": candidate_name, "error": failure})
+                    print(f"ERROR {candidate_name}: {failure}", file=sys.stderr, flush=True)
+                    continue
                 _write_candidate_report(
                     out_dir=args.out_dir,
                     root_name=root_name,
@@ -154,6 +188,7 @@ def main() -> int:
                     image=image,
                     paper=paper,
                     result=result,
+                    judge_model=judge_model,
                 )
                 completed += 1
             except Exception as exc:  # noqa: BLE001 - keep batch going and report failures.
@@ -161,6 +196,8 @@ def main() -> int:
                 print(f"ERROR {candidate_name}: {exc}", file=sys.stderr, flush=True)
     atomic_write_json(args.out_dir / "professional_aesthetics_batch.json", {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "judge_model": judge_model,
+        "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
         "completed": completed,
         "failures": failures,
     })

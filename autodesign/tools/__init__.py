@@ -984,7 +984,7 @@ TOOL_SCHEMAS: list[dict] = [
         "name": "fetch_brand_asset",
         "description": (
             "Resolve a user-uploaded/fetched academic identity or brand asset. "
-            "First checks ctx.state.academic_identity_assets from ingest_document "
+            "First checks assets already fetched in this run "
             "and returns the matched rendered_layer_id/local path. Optionally "
             "downloads a raster PNG/JPEG/WebP from an explicit https source_url "
             "on an allowlisted academic/official domain; this is not open web "

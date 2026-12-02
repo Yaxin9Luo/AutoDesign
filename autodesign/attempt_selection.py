@@ -205,6 +205,7 @@ def ranked_delivery_candidates(
         browser_backend = str(
             summary.get("browser_audit_backend")
             or metrics.get("browser_audit_backend")
+            or ""
         )
         return (
             int(candidate.safety_state == "ready"),
@@ -590,7 +591,11 @@ def promote_pending_selection(
                     artifact_id=artifact_id,
                 )
                 return "complete"
-            return "in_progress"
+            # Under the lease no other owner is live. Without a matching
+            # started transaction the promoter never ran, so resume it;
+            # a started one may already have delivered and is not replayed.
+            if journal.state == "delivering" or transaction_matches:
+                return "in_progress"
         promoter_returned = False
         try:
             ctx.raise_if_cancelled("attempt_selection.before_promotion_ownership")

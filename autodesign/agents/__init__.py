@@ -12,8 +12,6 @@ Currently:
   after document ingest, before the designer emits a deck DesignSpec.
 - `PaperMemoryAgent`: curates a validated paper-memory dossier from canonical
   paper_memory chunks for designer retrieval.
-- `IdentityLogoAgent`: optional coding-agent subprocess that discovers
-  official logo candidates before poster planning.
 - `CriticAgent` (v2.7.3): forked vision critic with its own LLMBackend,
   own turn budget. Spawned per `critique` tool call
   by the planner; replaces the legacy inline `Critic` class.
@@ -36,7 +34,6 @@ _LAZY_EXPORTS = {
     "HyperFramesComposer": (".hyperframes_composer", "HyperFramesComposer"),
     "ComposerResult": (".hyperframes_composer", "ComposerResult"),
     "load_composer_system_prompt": (".hyperframes_composer", "load_composer_system_prompt"),
-    "IdentityLogoAgent": (".identity_logo_agent", "IdentityLogoAgent"),
     "PaperMemoryAgent": (".paper_memory_agent", "PaperMemoryAgent"),
     "PromptEnhancer": (".prompt_enhancer", "PromptEnhancer"),
     "EnhancerResult": (".prompt_enhancer", "EnhancerResult"),
@@ -62,7 +59,6 @@ __all__ = [
     "PromptEnhancer", "EnhancerResult",
     "ClaimGraphExtractor",
     "DeckOutlineAgent",
-    "IdentityLogoAgent",
     "ExternalDesignerAuthor",
     "ExternalLandingAuthor",
     "ExternalSlidesAuthor",

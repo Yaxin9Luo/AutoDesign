@@ -20,7 +20,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from .config import load_settings
+from .config import _parse_designer_author_harness, load_settings
 from .runner import PipelineRunner
 from .util.run_paths import resolve_run_dir
 
@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         default=False,
         help=("Skip the v2.4 Prompt Enhancer pre-planner stage. "
-              "Default: ON (Opus 4.7 rewrites raw briefs into "
+              "Default: ON (the enhancer model rewrites raw briefs into "
               "structured multi-section briefs before designer.start). "
               "Pass this flag to feed the raw brief to the planner "
               "verbatim — useful for power users with hand-crafted "
@@ -216,40 +216,6 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Safety budget for the external designer-author repair-until-pass loop.",
     )
-    run_p.add_argument(
-        "--identity-logo-agent",
-        choices=("auto", "off", "required"),
-        default=None,
-        help=(
-            "Deprecated no-op kept for compatibility. Paper-poster ingest no "
-            "longer runs automatic heading-logo discovery."
-        ),
-    )
-    run_p.add_argument(
-        "--identity-logo-agent-harness",
-        choices=("custom", "codex", "claude", "claude-code", "cloud-code", "deepseek", "deepseek-harness", "dsh", "opencode", "kimi", "mimo", "pi", "zcode"),
-        default=None,
-        help="Deprecated no-op compatibility flag for the removed identity logo stage.",
-    )
-    run_p.add_argument(
-        "--identity-logo-agent-cmd",
-        metavar="CMD",
-        default=None,
-        help="Deprecated no-op compatibility flag for the removed identity logo stage.",
-    )
-    run_p.add_argument(
-        "--identity-logo-agent-model",
-        metavar="MODEL",
-        default=None,
-        help="Deprecated no-op compatibility flag for the removed identity logo stage.",
-    )
-    run_p.add_argument(
-        "--identity-logo-agent-timeout",
-        metavar="SECONDS",
-        type=int,
-        default=None,
-        help="Deprecated no-op compatibility flag for the removed identity logo stage.",
-    )
 
     # apply-edits (round-trip edited HTML)
     ae_p = subparsers.add_parser(
@@ -294,11 +260,6 @@ def main(argv: list[str] | None = None) -> int:
             designer_author_model=getattr(args, "designer_author_model", None),
             designer_author_timeout=getattr(args, "designer_author_timeout", None),
             designer_author_max_attempts=getattr(args, "designer_author_max_attempts", None),
-            identity_logo_agent=getattr(args, "identity_logo_agent", None),
-            identity_logo_agent_harness=getattr(args, "identity_logo_agent_harness", None),
-            identity_logo_agent_cmd=getattr(args, "identity_logo_agent_cmd", None),
-            identity_logo_agent_model=getattr(args, "identity_logo_agent_model", None),
-            identity_logo_agent_timeout=getattr(args, "identity_logo_agent_timeout", None),
         )
 
     if args.subcommand == "apply-edits":
@@ -322,20 +283,8 @@ def _run_oneshot(brief: str | None, from_file: list[str],
                  designer_author_cmd: str | None = None,
                  designer_author_model: str | None = None,
                  designer_author_timeout: int | None = None,
-                 designer_author_max_attempts: int | None = None,
-                 identity_logo_agent: str | None = None,
-                 identity_logo_agent_harness: str | None = None,
-                 identity_logo_agent_cmd: str | None = None,
-                 identity_logo_agent_model: str | None = None,
-                 identity_logo_agent_timeout: int | None = None) -> int:
+                 designer_author_max_attempts: int | None = None) -> int:
     """One-shot mode — single brief (+ optional attachments) → single artifact."""
-    del (
-        identity_logo_agent,
-        identity_logo_agent_harness,
-        identity_logo_agent_cmd,
-        identity_logo_agent_model,
-        identity_logo_agent_timeout,
-    )
 
     # --resume-run is mutually exclusive with every other input flag: it
     # rehydrates raw_user_brief / attachments / template from the resumed
@@ -438,7 +387,11 @@ def _run_oneshot(brief: str | None, from_file: list[str],
     if designer_author is not None:
         settings_updates["designer_author_mode"] = designer_author
     if designer_author_harness is not None:
-        settings_updates["designer_author_harness"] = designer_author_harness
+        # `choices` accepts aliases (claude-code, dsh, ...); downstream code
+        # such as harness_subprocess_env compares canonical names.
+        settings_updates["designer_author_harness"] = _parse_designer_author_harness(
+            designer_author_harness
+        )
     if designer_author_cmd is not None:
         settings_updates["designer_author_cmd"] = designer_author_cmd
     if designer_author_model is not None:

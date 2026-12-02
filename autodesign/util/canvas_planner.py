@@ -32,9 +32,12 @@ _ACADEMIC_TOKENS = (
     "paper", "academic", "research", "conference", "neurips", "cvpr",
     "icml", "iclr", "论文", "学术", "会议",
 )
-_LANDSCAPE_PAPER_TOKENS = (
-    "landscape", "horizontal", "横版", "横向",
-)
+_CVPR_MODIFIERS_RE = r"\bcvpr(?:[\s-]+(?:\d{2,4}|style|conference|academic|paper|research))*[\s-]+"
+# "CVPR template" names the canvas outright; "CVPR poster" names it only softly
+# (an explicit orientation wins); "my CVPR paper" or "the CVPR poster session"
+# names the venue and selects nothing.
+_CVPR_TEMPLATE_RE = re.compile(_CVPR_MODIFIERS_RE + r"(?:landscape|template|preset|format)\b")
+_CVPR_POSTER_RE = re.compile(_CVPR_MODIFIERS_RE + r"(?:poster|board)s?\b(?!\s+sessions?\b)")
 _WIDE_PAPER_TOKENS = (
     "wide", "motion", "video", "qualitative", "comparison", "frame",
     "frames", "sequence", "text-to-video", "temporal", "demo",
@@ -54,11 +57,19 @@ class CanvasIntentError(ValueError):
         self.code = code
 
 
-def parse_canvas_intent(brief: str) -> dict[str, Any] | None:
-    """Parse compatible canvas directives from the current user request only."""
+def parse_canvas_intent(
+    brief: str,
+    *,
+    artifact_type: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse compatible canvas directives from the current user request only.
+
+    ``artifact_type`` is the caller's known artifact type; when given it is
+    used instead of inferring the type from the request text.
+    """
     text = _current_request_text((brief or "").lower())
     pixels = _explicit_canvas_pixel_values(text)
-    templates = _explicit_template_ids(text)
+    templates = _explicit_template_ids(text, artifact_type=artifact_type)
     ratios = _explicit_ratio_values(text)
     orientations = _explicit_orientations(text)
 
@@ -614,7 +625,11 @@ def _explicit_canvas_pixel_values(text: str) -> list[tuple[int, int]]:
     return values
 
 
-def _explicit_template_ids(text: str) -> list[str]:
+def _explicit_template_ids(
+    text: str,
+    *,
+    artifact_type: str | None = None,
+) -> list[str]:
     values: list[str] = []
     explicit_pattern = re.compile(
         r"(?:template|preset|模板|预设)\s*[:：=]\s*([a-z0-9][a-z0-9_.-]*)",
@@ -633,13 +648,20 @@ def _explicit_template_ids(text: str) -> list[str]:
         pattern = rf"(?<![a-z0-9_-]){re.escape(template_id)}(?![a-z0-9_-])"
         if re.search(pattern, text) and template_id not in values:
             values.append(template_id)
-    if re.search(r"\bcvpr\b", text) and _has_any(text, ("template", "preset", "landscape", "poster")):
-        if "cvpr-landscape" not in values:
-            values.append("cvpr-landscape")
+    if "cvpr-landscape" not in values and (
+        _CVPR_TEMPLATE_RE.search(text)
+        or (
+            not values
+            and _CVPR_POSTER_RE.search(text)
+            and (artifact_type or _infer_artifact_type(text)) == "poster"
+            and "portrait" not in _explicit_orientations(text)
+        )
+    ):
+        values.append("cvpr-landscape")
     if re.search(r"\ba0\b", text):
         a0_id = (
             "a0-landscape"
-            if _has_any(text, ("landscape", "horizontal", "横版", "横向"))
+            if "landscape" in _explicit_orientations(text)
             else "a0-portrait"
         )
         if a0_id not in values:
@@ -705,7 +727,9 @@ def _ratio_has_canvas_context(text: str, match: re.Match[str]) -> bool:
     return bool(
         re.search(rf"{explicit_cue}\s*(?:of|is|[:=])?\s*$", before)
         or re.match(rf"\s*{explicit_cue}\b", after)
-        or re.search(rf"{orientation}\s*$", before)
+        # "vertical"/"horizontal" before a ratio usually describe content
+        # ("three vertical 1:1 panels"), so only canvas orientation words count.
+        or re.search(r"(?:landscape|portrait|横版|竖版)\s*$", before)
         or re.match(rf"\s*(?:{orientation}\s+)?(?:academic\s+)?(?:poster|海报)\b", after)
         or re.search(r"(?:poster|海报)\s+in\s*(?:an?\s+)?$", before)
     )
@@ -725,12 +749,48 @@ def _pixel_match_describes_source_asset(text: str, match: re.Match[str]) -> bool
     return not re.search(r"[\n,.;!?。；，！？]|\bcanvas\b|画布", tail)
 
 
+_ORIENTATION_WORDS = {
+    "landscape": "landscape",
+    "horizontal": "landscape",
+    "portrait": "portrait",
+    "vertical": "portrait",
+}
+_ORIENTATION_WORD_RE = r"(landscape|horizontal|portrait|vertical)"
+# Nouns that name the poster/canvas itself. An orientation word only counts as
+# a canvas directive when it describes one of these (or stands alone as its own
+# clause); "vertical columns" or "portrait photos" describe content instead.
+_CANVAS_NOUN_RE = r"(?:poster|canvas|board|sheet|page|format|orientation|template|preset)s?"
+_FUNCTION_WORD_RE = r"(?:with|and|or|of|for|in|on|to|at|from|by|about|using|that|which|plus)"
+_CANVAS_ORIENTATION_PATTERNS = (
+    # "landscape poster", "portrait A0 academic poster", "landscape-format".
+    rf"(?<![\w-]){_ORIENTATION_WORD_RE}[\s-]+(?:(?!{_FUNCTION_WORD_RE}\b)[a-z0-9][\w:./×-]*\s+){{0,3}}?{_CANVAS_NOUN_RE}\b",
+    # "poster in landscape", "canvas: portrait", "orientation = landscape".
+    rf"\b{_CANVAS_NOUN_RE}\s*(?:[:=]|\b(?:in|as|is|be)\b)?\s*(?:an?\s+)?{_ORIENTATION_WORD_RE}\b"
+    r"(?=\s*(?:$|[,;.!?\n)]|(?:orientation|format|mode|layout|aspect|with|and|for|at|using)\b))",
+    # A bare clause such as "Academic poster, template: x, portrait".
+    rf"(?:^|[,;:.!?\n(])\s*(?:in\s+)?{_ORIENTATION_WORD_RE}(?:\s+(?:orientation|format|mode))?\s*(?=$|[,;.!?\n)])",
+)
+_CJK_CANVAS_ORIENTATION_PATTERNS = (
+    (r"横版", "landscape"),
+    (r"竖版", "portrait"),
+    (r"横向[^\s，。；,.;]{0,4}?(?:海报|画布|构图|版面)", "landscape"),
+    (r"竖向[^\s，。；,.;]{0,4}?(?:海报|画布|构图|版面)", "portrait"),
+)
+
+
 def _explicit_orientations(text: str) -> list[str]:
+    """Orientation words that describe the poster/canvas itself, in text order."""
+    found: list[tuple[int, str]] = []
+    for pattern in _CANVAS_ORIENTATION_PATTERNS:
+        for match in re.finditer(pattern, text):
+            found.append((match.start(), _ORIENTATION_WORDS[match.group(1)]))
+    for pattern, orientation in _CJK_CANVAS_ORIENTATION_PATTERNS:
+        for match in re.finditer(pattern, text):
+            found.append((match.start(), orientation))
     values: list[str] = []
-    if _has_any(text, _LANDSCAPE_PAPER_TOKENS):
-        values.append("landscape")
-    if _has_any(text, ("竖版", "竖向", "portrait", "vertical")):
-        values.append("portrait")
+    for _start, orientation in sorted(found):
+        if orientation not in values:
+            values.append(orientation)
     return values
 
 

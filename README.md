@@ -127,8 +127,12 @@ hosted endpoint is unavailable, use the source setup below.
 
 ### <img src="./assets/readme/icons/code.svg" width="20" alt="" align="absmiddle"> Build from source
 
-Requirements: Python 3.10+, [`uv`](https://docs.astral.sh/uv/), Node.js 22+,
+Requirements: Python 3.12+, [`uv`](https://docs.astral.sh/uv/), Node.js 22+,
 npm, and `ffmpeg`/`ffprobe` for Video.
+
+Run AutoDesign from this checkout. Prompts, skills, and assets are read from
+the repository and runs are written to its `out/`, so a non-editable
+`pip install .` is not supported.
 
 #### 1. Install
 
@@ -157,7 +161,7 @@ cd web
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). Backend health is available at
+Open [127.0.0.1:5173](http://127.0.0.1:5173). Backend health is available at
 [`/api/health`](http://127.0.0.1:8000/api/health).
 
 Upload one PDF and choose **Paper All-in-One** to launch the poster, slides,
@@ -183,6 +187,7 @@ validation feedback remain part of the result.
 uv --cache-dir .uv-cache run python -m autodesign run \
   "Create a paper poster using the reference's visual system." \
   --from-file /absolute/path/to/paper.pdf \
+  --designer-author external \
   --reference-poster /absolute/path/to/reference.png
 ```
 
@@ -545,11 +550,16 @@ uv --cache-dir .uv-cache run python -m autodesign
 Single-run output lives under `out/runs/<run_id>/`; EvaData batch output lives
 under `out/eva_poster_batches/<batch_id>/`. Both locations are ignored by Git.
 
-The canonical Python module and installed launcher are `autodesign`. The
-`design_anything` module, `design-anything` console command, `designanything`
-launcher, and `DESIGN_ANYTHING_*` environment variables are deprecated
-compatibility aliases. New configuration and automation should use
+Two commands are called `autodesign`. The installed launcher
+(`scripts/autodesign`, linked into `~/.local/bin`) adds `start`, `setup`,
+`doctor`, and `path` and passes every other command to the Python CLI. The
+Python CLI (`python -m autodesign`, also the `autodesign` console script inside
+the project environment) has only `chat`, `run`, and `apply-edits`. The
+`designanything` launcher and `DESIGN_ANYTHING_*` environment variables are
+deprecated compatibility aliases. New configuration and automation should use
 `AUTODESIGN_*`.
+
+<a id="citation"></a>
 
 ## <img src="./assets/readme/icons/file-output.svg" width="26" alt="" align="absmiddle"> Citation
 

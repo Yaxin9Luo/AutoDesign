@@ -155,6 +155,8 @@ class AnthropicBackend:
         client_kwargs: dict[str, Any] = {}
         if settings.anthropic_api_key:
             client_kwargs["api_key"] = settings.anthropic_api_key
+        elif getattr(settings, "anthropic_auth_token", None):
+            client_kwargs["auth_token"] = settings.anthropic_auth_token
         custom_headers = dict(
             getattr(settings, "anthropic_custom_headers", {}) or {},
         )
@@ -639,8 +641,11 @@ def _is_retryable_llm_error(exc: Exception) -> bool:
         status = getattr(getattr(exc, "response", None), "status_code", None)
     if status in {408, 409} or status in _LLM_RETRY_STATUS_CODES:
         return True
-    if isinstance(status, int) and status >= 500:
-        return True
+    if isinstance(status, int):
+        # A known status settles it; message text is only a fallback for
+        # errors that carry no status (a 400 quoting "250000 tokens" must
+        # not match the "500" token below).
+        return status >= 500
     text = str(exc).lower()
     return any(
         token in text

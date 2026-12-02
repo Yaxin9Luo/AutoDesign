@@ -24,7 +24,7 @@ def atomic_write_json(path: Path | str, data: Any, *, indent: int = 2) -> Path:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=indent, default=_json_default)
         os.replace(tmp, target)
-    except Exception:
+    except BaseException:  # includes RunCancelled; never leave the temp file
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise

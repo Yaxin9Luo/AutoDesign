@@ -7,7 +7,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 from autodesign.util.paper_page_diagnostics import (
     DEFAULT_REFERENCE_URLS,

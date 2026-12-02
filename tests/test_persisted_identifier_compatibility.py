@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import inspect
 from pathlib import Path
 import tempfile
@@ -14,10 +13,6 @@ from autodesign import config
 from autodesign.agents import external_designer_author
 from autodesign.tools import html_renderer
 from autodesign.util import html_artifact, logging, math_typesetting
-from autodesign.util.layout_export import (
-    LAYOUT_SCHEMA,
-    layout_state_to_json,
-)
 
 
 def _request(*, cookie: str = "", query: str = "", path: str = "/") -> Request:
@@ -156,15 +151,9 @@ class PersistedIdentifierCompatibilityTest(unittest.TestCase):
         self.assertIsNone(result)
         sync_playwright.assert_not_called()
 
-    def test_layout_export_and_browser_script_write_canonical_identifiers(self) -> None:
-        payload = json.loads(layout_state_to_json(
-            {"hero": {"tx": 1, "ty": 2, "w": 300, "h": 200}},
-            run_id="run-1",
-        ))
+    def test_browser_layout_script_writes_canonical_identifiers(self) -> None:
         script = html_renderer._edit_script([])
 
-        self.assertEqual(LAYOUT_SCHEMA, "autodesign.layout.v1")
-        self.assertEqual(payload["schema"], "autodesign.layout.v1")
         self.assertIn("'autodesign.layout.' + runId", script)
         self.assertIn("schema: 'autodesign.layout.v1'", script)
         self.assertIn("localStorage.setItem(LS_KEY", script)

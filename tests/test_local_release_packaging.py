@@ -153,6 +153,47 @@ class LocalReleasePackagingTest(unittest.TestCase):
                     )
                 )
 
+    def test_release_bundle_skips_tracked_files_missing_from_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            release_dir = Path(tmp) / "release"
+            env = os.environ.copy()
+            env["AUTODESIGN_RELEASE_DIR"] = str(release_dir)
+            env["GIT_INDEX_FILE"] = str(Path(tmp) / "git-index")
+            missing = "scripts/deleted-but-still-tracked.txt"
+            self.assertFalse((ROOT / missing).exists())
+            empty_blob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+            for git_args in (
+                ("read-tree", "HEAD"),
+                ("add", "-A"),
+                ("update-index", "--add", "--cacheinfo", f"100644,{empty_blob},{missing}"),
+            ):
+                indexed = subprocess.run(
+                    ["git", *git_args],
+                    cwd=ROOT,
+                    env=env,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(indexed.returncode, 0, indexed.stderr)
+
+            completed = subprocess.run(
+                [str(ROOT / "scripts" / "package_local_release.sh")],
+                cwd=ROOT,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(
+                completed.returncode,
+                0,
+                msg=f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}",
+            )
+            with tarfile.open(release_dir / "designanything-local.tar.gz") as archive:
+                self.assertNotIn(f"AutoDesign/{missing}", archive.getnames())
+
     def test_release_bundle_uses_canonical_root_and_launchers(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,

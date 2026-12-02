@@ -30,21 +30,14 @@ os.environ.update(payload)
 
 settings = load_settings()
 child_env = harness_subprocess_env(os.environ, harness="custom")
-canonical_logo_prefix = "AUTODESIGN_" + "IDENTITY_LOGO_AGENT"
 print(json.dumps({
     "child_designer_author": child_env.get("AUTODESIGN_DESIGNER_AUTHOR"),
-    "child_has_canonical_logo_agent": any(
-        name.startswith(f"{canonical_logo_prefix}_")
-        or name == canonical_logo_prefix
-        for name in child_env
-    ),
     "code_editor_harness": settings.code_editor_harness,
     "designer_author_harness": settings.designer_author_harness,
     "designer_author_max_attempts": settings.designer_author_max_attempts,
     "designer_author_mode": settings.designer_author_mode,
     "designer_author_timeout_s": settings.designer_author_timeout_s,
     "harness_auth_dir": str(harness_auth_dir("codex").parent),
-    "identity_logo_agent_mode": settings.identity_logo_agent_mode,
     "openresearch_api_url": settings.openresearch_api_url,
     "openresearch_default_repo_full_name": settings.openresearch_default_repo_full_name,
     "openresearch_org_id": settings.openresearch_org_id,
@@ -106,7 +99,6 @@ class EnvironmentNamespaceCompatibilityTest(unittest.TestCase):
 
         self.assertEqual(result["designer_author_mode"], "external")
         self.assertEqual(result["child_designer_author"], "external")
-        self.assertFalse(result["child_has_canonical_logo_agent"])
         self.assertEqual(result["designer_author_harness"], "claude")
         self.assertEqual(result["designer_author_timeout_s"], 41)
         self.assertEqual(result["designer_author_max_attempts"], 4)
@@ -122,18 +114,15 @@ class EnvironmentNamespaceCompatibilityTest(unittest.TestCase):
             "DESIGN_ANYTHING_DESIGNER_AUTHOR_HARNESS": "codex",
             "DESIGN_ANYTHING_DESIGNER_AUTHOR_MAX_ATTEMPTS": "12",
             "DESIGN_ANYTHING_DESIGNER_AUTHOR_TIMEOUT_SECONDS": "3600",
-            "DESIGN_ANYTHING_IDENTITY_LOGO_AGENT": "required",
         })
 
         self.assertEqual(result["designer_author_mode"], "external")
         self.assertEqual(result["child_designer_author"], "external")
-        self.assertFalse(result["child_has_canonical_logo_agent"])
         self.assertEqual(result["designer_author_harness"], "codex")
         self.assertEqual(result["designer_author_timeout_s"], 3600)
         self.assertEqual(result["designer_author_max_attempts"], 12)
         self.assertEqual(result["code_editor_harness"], "codex")
         self.assertEqual(result["poster_harness_mode"], "dogfood")
-        self.assertEqual(result["identity_logo_agent_mode"], "off")
 
     def test_planner_author_and_open_design_aliases_remain_fallbacks(self) -> None:
         result = self.run_probe({
@@ -260,11 +249,14 @@ from unittest.mock import patch
 from autodesign.agents.openresearch_gui_submitter import submit_openresearch_gui
 
 captured = {}
-def fake_run(*args, **kwargs):
-    captured.update(kwargs["env"])
-    return subprocess.CompletedProcess(args=args[0], returncode=0, stdout="", stderr="")
+class FakePopen:
+    returncode = 0
+    def __init__(self, *args, **kwargs):
+        captured.update(kwargs["env"])
+    def communicate(self, *args, **kwargs):
+        return "", ""
 
-with tempfile.TemporaryDirectory() as tmp, patch("autodesign.agents.openresearch_gui_submitter.subprocess.run", side_effect=fake_run):
+with tempfile.TemporaryDirectory() as tmp, patch("autodesign.agents.openresearch_gui_submitter.subprocess.Popen", FakePopen):
     submit_openresearch_gui(
         settings=SimpleNamespace(
             openresearch_submitter_mode="custom",
@@ -356,7 +348,6 @@ for name in list(os.environ):
     if name.startswith(("AUTODESIGN_", "DESIGN_ANYTHING_", "OPEN_DESIGN_")):
         os.environ.pop(name, None)
 os.environ.update({
-    "AUTODESIGN_ACADEMIC_IDENTITY_SEARCH": "0",
     "AUTODESIGN_ALLOW_CHROME_CHANNEL_FALLBACK": "1",
     "AUTODESIGN_INGEST_PDF_CACHE": "0",
     "AUTODESIGN_MODEL_PRICES_JSON": '{"canonical/model":{"input":2}}',
@@ -366,7 +357,6 @@ os.environ.update({
     "AUTODESIGN_POSTER_CANVAS_AUTO_EXPAND": "0",
     "AUTODESIGN_POSTER_REFERENCE_PROFILE": "editorial-flow",
     "AUTODESIGN_POSTER_TEMPLATE": "portrait",
-    "DESIGN_ANYTHING_ACADEMIC_IDENTITY_SEARCH": "1",
     "DESIGN_ANYTHING_ALLOW_CHROME_CHANNEL_FALLBACK": "0",
     "DESIGN_ANYTHING_INGEST_PDF_CACHE": "1",
     "DESIGN_ANYTHING_MODEL_PRICES_JSON": '{"legacy/model":{"input":3}}',
@@ -383,7 +373,6 @@ os.environ.update({
 })
 
 from autodesign.util import browser_render, layout_grounder, run_telemetry
-from autodesign.util.academic_identity_search import academic_identity_search_enabled
 from autodesign.util.openresearch_api import OpenResearchApiClient
 from autodesign.util.pipeline_cache import pipeline_cache_enabled
 from autodesign.tools.ingest_document import (
@@ -410,7 +399,6 @@ print(json.dumps({
         "canvas_plan": {"preset_id": "cvpr-landscape"},
     })),
     "deterministic_layout_repair": _deterministic_layout_repair_enabled(),
-    "identity_search": academic_identity_search_enabled(),
     "layout_grounder": layout_grounder._launch_chromium(p),
     "openresearch_api_url": client.api_url,
     "openresearch_token": client.token,
@@ -438,7 +426,6 @@ print(json.dumps({
             "cache_enabled": False,
             "canvas_auto_expand": False,
             "deterministic_layout_repair": False,
-            "identity_search": False,
             "layout_grounder": "chrome-fallback",
             "openresearch_api_url": "https://canonical-client.example/api",
             "openresearch_token": "canonical-token",

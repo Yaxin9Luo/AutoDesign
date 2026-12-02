@@ -175,7 +175,7 @@ test("Paper All-in-One preserves Auto or an explicit Poster canvas selection onl
 function tasksWithStatuses(statuses: PaperBundleTaskStatus[]) {
   const tasks = createInitialPaperBundleTasks("conv_parent");
   PAPER_BUNDLE_ARTIFACT_ORDER.forEach((artifactType, index) => {
-    tasks[artifactType] = { ...tasks[artifactType], status: statuses[index] };
+    tasks[artifactType].status = statuses[index];
   });
   return tasks;
 }

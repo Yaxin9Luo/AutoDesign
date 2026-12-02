@@ -6,22 +6,6 @@ its own license terms.
 
 ## Bundled in this repository
 
-### Fraunces
-
-- Files: `web/public/fonts/fraunces-*.woff2`
-- Copyright: Copyright 2020 The Fraunces Project Authors
-- Upstream: https://github.com/undercasetype/Fraunces
-- License: SIL Open Font License 1.1
-- License text: `web/public/fonts/OFL-Fraunces.txt`
-
-### Inter Tight
-
-- Files: `web/public/fonts/inter-tight-*.woff2`
-- Copyright: Copyright 2022 The Inter Project Authors
-- Upstream: https://github.com/rsms/inter-tight
-- License: SIL Open Font License 1.1
-- License text: `web/public/fonts/OFL-Inter-Tight.txt`
-
 ### KaTeX
 
 - Files: `assets/vendor/katex/`

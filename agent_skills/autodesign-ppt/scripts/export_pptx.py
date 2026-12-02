@@ -799,8 +799,9 @@ def _add_table(slide: Any, element: ExportElement, slide_id: str) -> None:
 
 
 def _slide_background(slide: SlideModel) -> str:
-    value = slide.attrs.get("data-background", "#FFFFFF")
-    return value if _HEX_COLOR.fullmatch(value) else "#FFFFFF"
+    match = _HEX_COLOR.fullmatch(slide.attrs.get("data-background", "#FFFFFF"))
+    # The contract accepts the colour with or without "#"; PIL needs it.
+    return f"#{match.group(1)}" if match else "#FFFFFF"
 
 
 def make_text_free_backgrounds(

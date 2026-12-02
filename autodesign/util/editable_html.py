@@ -77,12 +77,13 @@ def ensure_editable_html_contract(
         and node.get_text(" ", strip=True)
         and not any(id(parent) in semantic_node_ids for parent in node.parents)
     ]
+    document_order = _document_order(root)
     candidates = sorted(
         {
             id(node): node
             for node in (*semantic_nodes, *leaf_authored_nodes, *leaf_text_nodes)
         }.values(),
-        key=_document_order_key,
+        key=lambda node: document_order.get(id(node), 0),
     )
     image_nodes = [
         node
@@ -178,14 +179,12 @@ def _excluded(node: Tag) -> bool:
     )
 
 
-def _document_order_key(node: Tag) -> int:
+def _document_order(node: Tag) -> dict[int, int]:
+    """Map id(element) to its index among the whole document's descendants."""
     root = node
     while isinstance(root.parent, Tag):
         root = root.parent
-    for index, candidate in enumerate(root.descendants):
-        if candidate is node:
-            return index
-    return 0
+    return {id(candidate): index for index, candidate in enumerate(root.descendants)}
 
 
 def _set_attr(node: Tag, name: str, value: str) -> bool:

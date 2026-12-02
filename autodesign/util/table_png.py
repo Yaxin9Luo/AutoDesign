@@ -101,7 +101,7 @@ def render_table_png(
         while total_h(len(rows)) > max_height_px and font_size > 10:
             font_size -= 1
             font = _load_font(font_path, font_size)
-            bold_font = _load_font(font_path, font_size, bold=True)
+            bold_font = _load_font(bold_font_path or font_path, font_size, bold=True)
             ascent, descent = font.getmetrics()
             line_h = ascent + descent
             row_h = line_h + 10

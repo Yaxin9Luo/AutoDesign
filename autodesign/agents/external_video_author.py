@@ -2303,7 +2303,7 @@ class _SourceVisualParser(HTMLParser):
             or normalized.get("aria-hidden", "").lower() == "true"
             or "display:none" in style
             or "visibility:hidden" in style
-            or "opacity:0" in style
+            or re.search(r"(?:^|;)opacity:(?:0+(?:\.0*)?|\.0+)(?:;|!|$)", style) is not None
             or normalized.get("width", "").strip() in {"0", "0px"}
             or normalized.get("height", "").strip() in {"0", "0px"}
         )
@@ -2612,7 +2612,13 @@ def _process_sensitive_values(
     values = {
         str(getattr(settings, "harness_api_key", "") or "").strip(),
     }
-    sensitive_name = re.compile(r"(?:api[_-]?key|token|secret|password)", re.I)
+    # A bare `token` word names a secret (HF_TOKEN, ACCESS_TOKEN, --token), but
+    # plural or tokenizer/limit names (MAX_OUTPUT_TOKENS, TOKENIZERS_PARALLELISM,
+    # TOKEN_LIMIT) only count or configure tokens and must not be redacted.
+    sensitive_name = re.compile(
+        r"(?:api[_-]?key|token(?![a-z])(?![_-]?(?:limit|count|budget|size|length|len|window|usage)(?![a-z]))|secret|password|authorization|credential)",
+        re.I,
+    )
     for key, value in env.items():
         if sensitive_name.search(key) and str(value).strip():
             values.add(str(value).strip())

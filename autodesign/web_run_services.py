@@ -1087,7 +1087,11 @@ class WebRunServices:
         *,
         directories: _UploadDirectories | None,
     ) -> _UploadWriter:
-        common_flags = getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        common_flags = (
+            getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         entry_name = path.name
         existed = self._entry_exists(
             path,
@@ -1407,7 +1411,12 @@ class WebRunServices:
             raise UploadIntegrityError(f"upload file is unavailable: {path}") from exc
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise UploadIntegrityError(f"upload file is not one owned regular file: {path}")
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         try:
             if directory_fd is None:
                 descriptor = os.open(opened_name, flags)

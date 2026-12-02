@@ -81,7 +81,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--out-dir", default="out/poster_autopilot/human_effort_three_case")
     parser.add_argument("--set", dest="eval_set", default="human-effort-six-pack-v1")
     parser.add_argument("--label-set", default="paper-poster-evaluator-calibration-v2")
-    parser.add_argument("--identity-set", default="paper-poster-identity-calibration-v1")
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--harness-mode", default="dogfood", choices=["cheap", "standard", "quality", "dogfood"])
     parser.add_argument("--generate", action="store_true", help="Run API generation before evaluation.")
@@ -121,8 +120,6 @@ def _run_quality_loop(args: argparse.Namespace, *, out_dir: Path) -> tuple[Path,
         args.eval_set,
         "--label-set",
         args.label_set,
-        "--identity-set",
-        args.identity_set,
         "--out-dir",
         str(out_dir),
         "--harness-mode",

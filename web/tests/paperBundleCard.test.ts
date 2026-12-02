@@ -16,7 +16,7 @@ const { PaperBundleCard } = await vite.ssrLoadModule(
 );
 const { createPaperBundleParentState } = await vite.ssrLoadModule(
   "/src/lib/paper_bundle.ts",
-);
+) as typeof import("../src/lib/paper_bundle.ts");
 const { applyEvent, initialProgress } = await vite.ssrLoadModule(
   "/src/lib/progress.ts",
 );
@@ -39,7 +39,7 @@ test("paper bundle cards show elapsed time immediately and attempts after they s
   try {
     const parentId = "conv_parent";
     const bundle = createPaperBundleParentState(parentId, "paper.pdf");
-    const progresses = {};
+    const progresses: Record<string, unknown> = {};
 
     for (const task of Object.values(bundle.tasks)) {
       task.status = "running";
@@ -734,8 +734,8 @@ test("landing bundle preview uses a dedicated card thumbnail without cropping th
   try {
     const parentId = "conv_tall_landing_preview";
     const bundle = createPaperBundleParentState(parentId, "paper.pdf");
-    const artifactTypes = ["poster", "deck", "landing", "video"];
-    const artifacts = {};
+    const artifactTypes = ["poster", "deck", "landing", "video"] as const;
+    const artifacts: Record<string, unknown> = {};
     for (const artifactType of artifactTypes) {
       const artifactId = `art_${artifactType}`;
       bundle.tasks[artifactType].status = "complete";

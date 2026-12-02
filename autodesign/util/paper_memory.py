@@ -434,6 +434,7 @@ def merge_paper_memories(memories: list[dict[str, Any]]) -> dict[str, Any]:
                 continue
             cloned = dict(chunk)
             cloned["id"] = f"{prefix}_{chunk.get('id')}"
+            cloned["chunk_id"] = f"paper:{cloned['id']}"
             cloned["document_index"] = idx
             chunks.append(cloned)
     return {

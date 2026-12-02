@@ -1000,7 +1000,9 @@ def _caption_adjacent_to_visual(
 
 
 def _information_segments(text: str) -> list[str]:
-    normalized = re.sub(r"\s+", " ", str(text).strip())
+    # Collapse spaces but keep line breaks: they separate bullet lines.
+    normalized = re.sub(r"[^\S\n]*\n\s*", "\n", str(text).strip())
+    normalized = re.sub(r"[^\S\n]+", " ", normalized)
     if not normalized:
         return []
     normalized = re.sub(r"\b(Fig|fig|Table|table)\.\s*", r"\1 ", normalized)
@@ -1048,7 +1050,7 @@ def _evidence_bullet_count(layers: list[dict[str, Any]]) -> int:
                 keyword in lower for keyword in _EVIDENCE_KEYWORDS
             )
             has_fig_ref = bool(re.search(r"\b(?:fig(?:ure)?|table)\.?\s*\d+\b", lower))
-            has_metric = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:%|x|×|pts?|score|frames?)\b", lower))
+            has_metric = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:%|×|(?:x|pts?|score|frames?)\b)", lower))
             if has_evidence_term or has_fig_ref or has_metric:
                 count += 1
     return count
@@ -1204,7 +1206,12 @@ def _selected_academic_palette_css_block_spans(
     known_palette_vars: list[dict[str, str]],
 ) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
-    for block in re.finditer(r"(?is)([^{}]*\.paper-poster[^{}]*)\{([^{}]*)\}", html):
+    # A selector starts after a brace, after a tag's ">" or at the start, and
+    # never spans a "<": anchoring keeps the scan linear on long markup.
+    for block in re.finditer(
+        r"(?is)(?:(?<=[{}>])|\A)([^{}<]*\.paper-poster[^{}<]*)\{([^{}]*)\}",
+        html,
+    ):
         selector = block.group(1)
         if not _selector_targets_paper_poster(selector):
             continue
@@ -1403,8 +1410,13 @@ def _strip_global_token_blocks(html: str) -> str:
     """Remove global token declarations so intentional profile accents pass."""
     # Keep this selector-specific. A broad "any selector block with --tokens"
     # regex can spend too long scanning HTML with large inline data URIs.
+    # The selector must BE the global selector (".card-body" is not "body"),
+    # and it starts after a brace, after a tag's ">" or at the start, which
+    # also keeps the scan linear on long markup.
     return re.sub(
-        r"(?is)(?::root|html|body|[^{]*\[data-theme[^{]*)\s*\{[^{}]*--[^{}]*\}",
+        r"(?is)(?:(?<=[{}>])|\A)(?:\s|/\*.*?\*/)*"
+        r"(?:(?::root|html|body)(?:\s*,\s*(?::root|html|body))*|[^{}<]*\[data-theme[^{}<]*)"
+        r"\s*\{[^{}]*--[^{}]*\}",
         "",
         html,
     )

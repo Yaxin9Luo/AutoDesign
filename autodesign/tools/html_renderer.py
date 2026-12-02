@@ -477,7 +477,7 @@ def _text_html(L: dict[str, Any], ctx: ToolContext) -> str:
     shadow = effects.get("shadow") or {}
     stroke = effects.get("stroke") or {}
 
-    justify = {"left": "flex-start", "center": "center", "right": "flex-end"}[align]
+    justify = {"center": "center", "right": "flex-end"}.get(align, "flex-start")
     style_pairs: list[str] = [
         f"left:{bx}px", f"top:{by}px",
         f"width:{bw}px", f"height:{bh}px",

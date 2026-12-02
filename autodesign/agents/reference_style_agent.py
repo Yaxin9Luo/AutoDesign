@@ -1004,7 +1004,13 @@ def _reference_style_sensitive_values(
     env: dict[str, str],
 ) -> tuple[str, ...]:
     values: set[str] = set()
-    sensitive_name = re.compile(r"(?:api[_-]?key|token|secret|password|authorization)", re.I)
+    # A bare `token` word names a secret (HF_TOKEN, ACCESS_TOKEN, --token), but
+    # plural or tokenizer/limit names (MAX_OUTPUT_TOKENS, TOKENIZERS_PARALLELISM,
+    # TOKEN_LIMIT) only count or configure tokens and must not be redacted.
+    sensitive_name = re.compile(
+        r"(?:api[_-]?key|token(?![a-z])(?![_-]?(?:limit|count|budget|size|length|len|window|usage)(?![a-z]))|secret|password|authorization|credential)",
+        re.I,
+    )
     if api_key and len(api_key.strip()) >= 4:
         values.add(api_key.strip())
     for name, raw_value in env.items():

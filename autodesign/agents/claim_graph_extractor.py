@@ -183,7 +183,7 @@ class ClaimGraphExtractor:
         self.settings = settings
         self.backend: LLMBackend = make_backend(
             settings, settings.claim_graph_model,
-            role="claim_graph_extractor",
+            role="claim_graph",
         )
         self._system_prompt: str | None = None
 

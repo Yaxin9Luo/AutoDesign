@@ -18,7 +18,6 @@ import type {
   BackendInfo,
   Canvas,
   Conversation,
-  HarnessMatrix,
   Message,
   OpenResearchArtifactState,
   PendingEditsPayload,
@@ -286,49 +285,6 @@ export async function testCodingAgent(
   return (await res.json()) as CodingAgentSmokeResponse;
 }
 
-export interface StartHarnessMatrixRequest {
-  paper_path: string;
-  prompt: string;
-  template: string;
-  harnesses: Array<{ id: string; model?: string }>;
-  attempts: number;
-  timeout_s: number;
-  concurrency: "by_harness";
-  reuse_ingest_run?: string | null;
-}
-
-export async function startHarnessMatrix(req: StartHarnessMatrixRequest): Promise<HarnessMatrix> {
-  const res = await fetch("/api/harness-matrix", {
-    method: "POST",
-    headers: {
-      ...keyHeaders(),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(req),
-  });
-  if (!res.ok) throw await asApiError(res, "harness matrix start failed");
-  const j = (await res.json()) as { matrix: HarnessMatrix };
-  return j.matrix;
-}
-
-export async function fetchHarnessMatrix(matrix_id: string): Promise<HarnessMatrix> {
-  const res = await fetch(`/api/harness-matrix/${encodeURIComponent(matrix_id)}`, {
-    headers: keyHeaders(),
-  });
-  if (!res.ok) throw await asApiError(res, "harness matrix fetch failed");
-  return (await res.json()) as HarnessMatrix;
-}
-
-export async function cancelHarnessMatrix(matrix_id: string): Promise<HarnessMatrix> {
-  const res = await fetch(`/api/harness-matrix/${encodeURIComponent(matrix_id)}/cancel`, {
-    method: "POST",
-    headers: keyHeaders(),
-  });
-  if (!res.ok) throw await asApiError(res, "harness matrix cancel failed");
-  const j = (await res.json()) as { matrix: HarnessMatrix };
-  return j.matrix;
-}
-
 // ---------- /api/harness/login (Connect account) ----------
 
 export interface HarnessLoginState {
@@ -484,22 +440,6 @@ export async function fetchServerHistoryConversation(
     user_isolated: !!j.user_isolated,
     request_scope: requestScope,
   };
-}
-
-export async function saveServerConversation(
-  conversation: Conversation,
-): Promise<void> {
-  const res = await fetch("/api/history/conversation", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...keyHeaders(),
-    },
-    body: JSON.stringify({ conversation }),
-  });
-  if (!res.ok) {
-    throw await asApiError(res, "/api/history/conversation");
-  }
 }
 
 export async function deleteServerConversation(

@@ -41,8 +41,16 @@ def _ok(msg: str) -> None:
     print(f"  ok    {msg}")
 
 
+# (index, total) of the check main() is running; None when a check is called directly.
+_STEP: tuple[int, int] | None = None
+
+
+def _step(title: str) -> None:
+    print(f"[{_STEP[0]}/{_STEP[1]}] {title}" if _STEP else title)
+
+
 def check_imports() -> None:
-    print("[1/53] imports")
+    _step("imports")
     from . import chat, cli, config, designer, runner, schema, session  # noqa
     from .agents import CriticAgent, PromptEnhancer  # noqa
     from . import skills  # noqa
@@ -58,7 +66,7 @@ def check_imports() -> None:
 
 
 def check_tool_registry() -> None:
-    print("[2/53] tool registry")
+    _step("tool registry")
     from .tools import TOOL_HANDLERS, TOOL_SCHEMAS
 
     expected = {"switch_artifact_type", "propose_paper_poster_html", "propose_design_spec",
@@ -89,7 +97,7 @@ def check_tool_registry() -> None:
 
 
 def check_paper_memory_retrieval_no_api() -> None:
-    print("[2b/53] paper memory retrieval")
+    _step("paper memory retrieval")
     from types import SimpleNamespace
 
     from .tools import ToolContext
@@ -447,7 +455,7 @@ def check_paper_memory_retrieval_no_api() -> None:
 
 def check_pydantic_roundtrip() -> None:
     """Runtime schema + design-session event roundtrip."""
-    print("[3/53] runtime schema + design events")
+    _step("runtime schema + design events")
     from .config import REPO_ROOT
     from .util.design_events import (
         append_design_event, layer_edit_events, session_events_path,
@@ -583,7 +591,7 @@ def check_pydantic_roundtrip() -> None:
 
 
 def check_runtime_skills_no_api() -> None:
-    print("[3d/53] runtime skills (no API)")
+    _step("runtime skills (no API)")
     from .config import REPO_ROOT, Settings
     from .skills import inject_skill_context, load_builtin_skills, select_skills
     from .util.academic_palette import (
@@ -1005,7 +1013,7 @@ def check_runtime_skills_no_api() -> None:
 
 
 def check_quality_assets_no_api() -> None:
-    print("[3b/53] quality assets (no API)")
+    _step("quality assets (no API)")
     from .quality_assets import (
         DESIGN_REFERENCE_CARDS, VISUAL_PROFILES,
         audit_paper_poster_density, audit_paper_poster_information,
@@ -1508,7 +1516,7 @@ def check_quality_assets_no_api() -> None:
 
 
 def check_design_feedback_harness_no_api() -> None:
-    print("[3c/53] design feedback harness + repair gate (no API)")
+    _step("design feedback harness + repair gate (no API)")
     from .config import Settings
     from .runner import (
         PipelineRunner,
@@ -2074,7 +2082,7 @@ def check_design_feedback_harness_no_api() -> None:
 
 
 def check_designer_owned_authored_css_poster_no_api() -> None:
-    print("[3c2/53] designer-owned authored CSS poster flow (no API)")
+    _step("designer-owned authored CSS poster flow (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.paper_poster_renderer import (
@@ -2189,7 +2197,7 @@ def check_designer_owned_authored_css_poster_no_api() -> None:
         "name": "Local Smoke Logo",
         "kind": "image",
         "src_path": str(local_logo_path),
-        "source": "academic_identity_search",
+        "source": "brand_asset_fetch",
         "source_id": "identity_local_logo",
         "is_identity_asset": True,
         "identity_asset_id": "identity_local_logo",
@@ -5903,7 +5911,7 @@ def check_designer_owned_authored_css_poster_no_api() -> None:
 
 
 def check_poster_quality_loop_rollup_no_api() -> None:
-    print("[3d/53] poster quality loop rollup fallback (no API)")
+    _step("poster quality loop rollup fallback (no API)")
     from scripts.poster_quality_eval import _parse_generation_status, compare_candidate
     from scripts.poster_quality_loop import build_issue_rollup, build_owner_diagnosis
 
@@ -6175,7 +6183,7 @@ def check_poster_quality_loop_rollup_no_api() -> None:
 
 
 def check_poster_autopilot_decision_no_api() -> None:
-    print("[3e/53] poster autopilot decision contract (no API)")
+    _step("poster autopilot decision contract (no API)")
     from scripts.poster_autopilot_decision import build_autopilot_decision, load_gold_reference_spec
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -6254,7 +6262,7 @@ def check_poster_autopilot_decision_no_api() -> None:
 
 
 def check_poster_quality_html_reference_no_api() -> None:
-    print("[3f/53] poster quality native HTML reference (no API)")
+    _step("poster quality native HTML reference (no API)")
     from .config import REPO_ROOT
     from scripts.poster_quality_eval import (
         _brief_with_native_reference_prior,
@@ -6696,7 +6704,7 @@ def check_poster_quality_html_reference_no_api() -> None:
 
 
 def check_poster_dense_synthesis_contract_no_api() -> None:
-    print("[3g/53] poster dense synthesis runtime contract (no API)")
+    _step("poster dense synthesis runtime contract (no API)")
     import os
 
     from autodesign.tools.ingest_document import _build_poster_content_brief
@@ -7345,7 +7353,7 @@ def check_poster_dense_synthesis_contract_no_api() -> None:
 
 
 def check_recovery_title_typography_no_api() -> None:
-    print("[3g/53] recovery poster title typography (no API)")
+    _step("recovery poster title typography (no API)")
     from .tools.propose_design_spec import _recovery_title_typography
 
     long_landscape_title = (
@@ -7376,10 +7384,8 @@ def check_recovery_title_typography_no_api() -> None:
 
 
 def check_html_artifact_kernel_no_api() -> None:
-    print("[3h/53] unified HTML artifact kernel (no API)")
-    from .config import REPO_ROOT
+    _step("unified HTML artifact kernel (no API)")
     from .schema import DesignSpec, HtmlArtifactSpec
-    from .tools.html_artifact_renderer import write_html_artifact
     from .util.design_feedback import build_design_feedback
     from .util.html_artifact import (
         audit_frame_layout_plan,
@@ -7389,9 +7395,6 @@ def check_html_artifact_kernel_no_api() -> None:
         html_artifact_to_layer_graph,
         layer_graph_to_html_artifact,
     )
-
-    out_dir = REPO_ROOT / "out" / "smoke_html_artifact"
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     artifact = HtmlArtifactSpec.model_validate({
         "title": "Kernel",
@@ -7422,13 +7425,6 @@ def check_html_artifact_kernel_no_api() -> None:
             ],
         }],
     })
-    rendered = write_html_artifact(artifact, out_dir / "artifact.html")
-    html = (out_dir / "artifact.html").read_text(encoding="utf-8")
-    for needle in ("od-artifact", "od-frame", "od-layer", 'data-role="title"', 'data-slot-id="evidence_panel"', 'data-layout-archetype="split_evidence"'):
-        if needle not in html:
-            _fail(f"generic html artifact renderer missing {needle!r}")
-    if rendered.frame_count != 1 or rendered.block_count != 6:
-        _fail(f"unexpected generic renderer stats: {rendered}")
     deck_contract = audit_html_artifact_contract(DesignSpec(
         brief="good deck",
         artifact_type="deck",
@@ -7692,11 +7688,11 @@ def check_html_artifact_kernel_no_api() -> None:
     if not feedback.has_blocking_findings:
         _fail("landing html_artifact P0 findings should block")
 
-    _ok("schema, legacy adapters, generic DOM, contracts, and feedback normalization wired")
+    _ok("schema, legacy adapters, contracts, and feedback normalization wired")
 
 
 def check_paper_project_page_contract_no_api() -> None:
-    print("[3h2/53] paper project page landing contract (no API)")
+    _step("paper project page landing contract (no API)")
     from .util.html_artifact import audit_html_artifact_contract
 
     good = DesignSpec.model_validate({
@@ -7791,7 +7787,7 @@ def check_paper_project_page_contract_no_api() -> None:
 
 
 def check_paper_resource_discovery_no_api() -> None:
-    print("[3h2a/53] paper resource discovery from source text (no API)")
+    _step("paper resource discovery from source text (no API)")
     from .config import Settings
     from .tools import ToolContext
     from .tools.discover_paper_resources import discover_paper_resources_for_context
@@ -7856,7 +7852,7 @@ def check_paper_resource_discovery_no_api() -> None:
 
 
 def check_paper_project_page_render_profile_no_api() -> None:
-    print("[3h2b/53] paper project page render profile (no API)")
+    _step("paper project page render profile (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.html_renderer import write_landing_html
@@ -7981,7 +7977,7 @@ def check_paper_project_page_render_profile_no_api() -> None:
 
 
 def check_paper_project_page_enhancer_no_api() -> None:
-    print("[3h2c/53] paper project page deterministic enhancer (no API)")
+    _step("paper project page deterministic enhancer (no API)")
     from .config import Settings
     from .tools import ToolContext
     from .util.html_artifact import canonicalize_design_spec
@@ -8084,7 +8080,7 @@ def check_paper_project_page_enhancer_no_api() -> None:
 
 
 def check_paper_project_page_panel_split_no_api() -> None:
-    print("[3h2d/53] paper project page panel split and hero visual repair (no API)")
+    _step("paper project page panel split and hero visual repair (no API)")
     from .config import Settings
     from .tools import ToolContext
     from .util.html_artifact import canonicalize_design_spec
@@ -8171,7 +8167,7 @@ def check_paper_project_page_panel_split_no_api() -> None:
 
 
 def check_paper_project_source_id_hydration_no_api() -> None:
-    print("[3h2e/53] paper project source_id image hydration path (no API)")
+    _step("paper project source_id image hydration path (no API)")
     from .util.html_artifact import canonicalize_design_spec
 
     spec = DesignSpec.model_validate({
@@ -8210,7 +8206,7 @@ def check_paper_project_source_id_hydration_no_api() -> None:
 
 
 def check_paper_page_iteration_review_no_api() -> None:
-    print("[3h2f/53] paper page iteration review packet (no API)")
+    _step("paper page iteration review packet (no API)")
     from .util.paper_page_diagnostics import build_paper_page_iteration_review, write_iteration_review
 
     out_dir = Path("out/smoke_paper_page_iteration_review")
@@ -8256,7 +8252,7 @@ def check_paper_page_iteration_review_no_api() -> None:
 
 
 def check_fonts() -> None:
-    print("[4/53] fonts")
+    _step("fonts")
     from PIL import ImageFont
     from .config import REPO_ROOT
     expected = (
@@ -8284,7 +8280,7 @@ def check_fonts() -> None:
 
 
 def check_poster_plan_contract_no_api() -> None:
-    print("[3f/53] paper poster plan contract audit (no API)")
+    _step("paper poster plan contract audit (no API)")
     from .schema import DesignSpec, FrameLayoutPlan, FrameSlot, HtmlArtifactSpec, HtmlFrame
     from .util.poster_plan_contract import (
         audit_poster_plan_contract,
@@ -8590,66 +8586,6 @@ def check_poster_plan_contract_no_api() -> None:
             )],
         ),
     )
-    identity_assets = {
-        "kind": "academic_identity_assets",
-        "assets": [{
-            "asset_id": "identity_asset_stanford",
-            "entity_name": "Stanford University",
-            "label": "Stanford University",
-            "role": "institution",
-            "asset_type": "image",
-            "rendered_layer_id": "ingest_img_logo",
-            "source": "user_upload",
-            "confidence": 0.92,
-            "safe_to_place": True,
-        }],
-    }
-    rendered_with_logo = {
-        **rendered,
-        "ingest_img_logo": {
-            "kind": "image",
-            "src_path": "/tmp/stanford-logo.png",
-            "is_identity_asset": True,
-            "identity_asset_id": "identity_asset_stanford",
-        },
-    }
-    identity_contract = build_poster_plan_contract(
-        content_brief,
-        canvas_plan={
-            "preset_id": "cvpr-landscape",
-            "body_grid": {"family": "cvpr_3col", "cols": 3, "rows": 2},
-            "density_budget": {"target_visuals_min": 2, "visual_area_min": 0.1},
-        },
-        rendered_layers=rendered_with_logo,
-        academic_identity_assets=identity_assets,
-    )
-    if identity_contract.get("identity_system"):
-        _fail(f"paper poster contract should ignore deprecated identity assets: {identity_contract.get('identity_system')}")
-    identity_payload = audit_poster_plan_contract(
-        identity_contract,
-        [
-            {"layer_id": "title", "kind": "text", "role": "title", "text": "ContractNet", "bbox": {"x": 240, "y": 20, "w": 500, "h": 70}},
-            {"layer_id": "ingest_fig_01", "kind": "image", "bbox": {"x": 20, "y": 120, "w": 460, "h": 300}},
-            {"layer_id": "method_caption", "kind": "text", "text": "Method visual", "bbox": {"x": 20, "y": 430, "w": 460, "h": 30}},
-            {"layer_id": "problem_label", "kind": "text", "text": "Problem", "bbox": {"x": 30, "y": 90, "w": 200, "h": 30}},
-            {"layer_id": "method_label", "kind": "text", "text": "Method", "bbox": {"x": 30, "y": 80, "w": 200, "h": 30}},
-            {"layer_id": "evidence_label", "kind": "text", "text": "Main Evidence", "bbox": {"x": 500, "y": 80, "w": 260, "h": 30}},
-            {"layer_id": "takeaway_label", "kind": "text", "text": "Takeaway", "bbox": {"x": 20, "y": 500, "w": 260, "h": 30}},
-        ],
-        {"w_px": 1000, "h_px": 600},
-        spec=spec,
-    )
-    identity_metrics = identity_payload.get("poster_contract_metrics") or {}
-    unexpected_identity_metric_keys = {
-        "placed_identity_layer_count",
-        "verified_logo_placed_ratio",
-        "required_verified_logo_placed_ratio",
-        "identity_issue_count",
-    } & set(identity_metrics)
-    if unexpected_identity_metric_keys:
-        _fail(f"poster contract audit should not emit identity-logo metrics: {identity_payload}")
-    if any((finding.get("stage") == "identity_assets") for finding in identity_payload.get("poster_contract_findings") or []):
-        _fail(f"poster contract audit should not emit identity-logo findings: {identity_payload}")
     payload = audit_poster_plan_contract(
         contract,
         [
@@ -8768,7 +8704,7 @@ def check_poster_plan_contract_no_api() -> None:
 
 
 def check_pdf_visual_ingest_audit_no_api() -> None:
-    print("[3f2/53] pdf visual ingest audit metrics (no API)")
+    _step("pdf visual ingest audit metrics (no API)")
     import importlib.util
 
     from .config import REPO_ROOT
@@ -8879,800 +8815,8 @@ def check_pdf_visual_ingest_audit_no_api() -> None:
     _ok("audit separates backed and unbacked selected-source shortfall from selected asset quality")
 
 
-def check_academic_identity_search_resolver_no_api() -> None:
-    print("[8b/53] academic identity search resolver (no API)")
-    import shutil
-
-    from .config import REPO_ROOT
-    from .util.academic_identity_search import (
-        FetchedResource,
-        find_allowlist_rule,
-        resolve_academic_identity_assets,
-        resolve_designer_identity_logo_candidates,
-    )
-
-    out_dir = REPO_ROOT / "out" / "smoke_identity_search"
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    layers_dir = out_dir / "layers"
-    layers_dir.mkdir(parents=True, exist_ok=True)
-    allowlist_path = out_dir / "allowlist.json"
-    allowlist_path.write_text(json.dumps({
-        "version": 1,
-        "rules": [
-            {
-                "id": "testconf",
-                "entity_name": "TestConf",
-                "role": "venue",
-                "aliases": ["TestConf"],
-                "official_domains": ["testconf.org"],
-                "preferred_asset_urls": ["https://testconf.org/assets/testconf-logo.svg"],
-                "confidence": 0.86,
-            },
-            {
-                "id": "example-university",
-                "entity_name": "Example University",
-                "role": "institution",
-                "aliases": ["Example University"],
-                "official_domains": ["example.edu"],
-                "homepages": ["https://example.edu/brand"],
-                "confidence": 0.84,
-            },
-            {
-                "id": "company-google-research",
-                "entity_name": "Google Research",
-                "role": "company",
-                "aliases": ["Google Research", "Google"],
-                "official_domains": ["research.google", "google.com"],
-                "homepages": ["https://research.google/"],
-                "confidence": 0.84,
-            },
-            {
-                "id": "brand-example-university",
-                "entity_name": "Brand Example University",
-                "role": "institution",
-                "aliases": ["Brand Example University"],
-                "official_domains": ["brand-example.edu"],
-                "homepages": ["https://brand-example.edu/brand"],
-                "confidence": 0.84,
-            },
-            {
-                "id": "icon-university",
-                "entity_name": "Icon University",
-                "role": "institution",
-                "aliases": ["Icon University"],
-                "official_domains": ["icon.edu"],
-                "homepages": ["https://icon.edu/"],
-                "confidence": 0.84,
-            },
-            {
-                "id": "blocked-university",
-                "entity_name": "Blocked University",
-                "role": "institution",
-                "aliases": ["Blocked University"],
-                "official_domains": ["blocked.edu"],
-                "preferred_asset_urls": ["https://evil.example/logo.png"],
-                "confidence": 0.84,
-            },
-            {
-                "id": "venue-chi",
-                "entity_name": "CHI",
-                "role": "venue",
-                "aliases": ["CHI", "ACM CHI"],
-                "official_domains": ["sigchi.org"],
-                "confidence": 0.78,
-            },
-            {
-                "id": "institution-chiao-tung",
-                "entity_name": "National Chiao Tung University",
-                "role": "institution",
-                "aliases": ["National Chiao Tung University", "NCTU"],
-                "official_domains": ["nctu.edu.tw"],
-                "confidence": 0.78,
-            },
-        ],
-    }), encoding="utf-8")
-    custom_allowlist = json.loads(allowlist_path.read_text(encoding="utf-8"))
-    if (find_allowlist_rule("National Chiao Tung University", role="institution", allowlist=custom_allowlist) or {}).get("id") != "institution-chiao-tung":
-        _fail("institution role should not be stolen by short venue alias CHI")
-    if (find_allowlist_rule("CHI", role="venue", allowlist=custom_allowlist) or {}).get("id") != "venue-chi":
-        _fail("short venue alias CHI should still exact-match the venue rule")
-
-    svg = b"""<svg xmlns="http://www.w3.org/2000/svg" width="180" height="72">
-    <rect width="180" height="72" rx="6" fill="#111827"/>
-    <circle cx="36" cy="36" r="18" fill="#60a5fa"/>
-    <rect x="70" y="26" width="88" height="20" fill="#f8fafc"/>
-    </svg>"""
-    png_buf = BytesIO()
-    Image.new("RGBA", (160, 80), (14, 165, 233, 255)).save(png_buf, format="PNG")
-    png_bytes = png_buf.getvalue()
-    thumbnail_buf = BytesIO()
-    Image.new("RGB", (1920, 1080), (5, 5, 8)).save(thumbnail_buf, format="JPEG")
-    thumbnail_bytes = thumbnail_buf.getvalue()
-    fetch_calls: list[str] = []
-
-    def fake_fetch(url: str, max_bytes: int) -> FetchedResource:
-        fetch_calls.append(url)
-        if url == "https://testconf.org/assets/testconf-logo.svg":
-            return FetchedResource(url=url, data=svg, content_type="image/svg+xml")
-        if url == "https://example.edu/brand":
-            html = (
-                '<html><body><img class="site-logo" alt="Example University logo" '
-                'src="https://cdn.example.net/example-logo.png"></body></html>'
-            ).encode()
-            return FetchedResource(url=url, data=html, content_type="text/html")
-        if url == "https://cdn.example.net/example-logo.png":
-            return FetchedResource(url=url, data=png_bytes, content_type="image/png")
-        if url == "https://research.google/":
-            html = (
-                '<html><body><img alt="Google Research anthem film" '
-                'src="https://storage.googleapis.com/gweb-research2023-media/images/'
-                'USS0291-Google_Research_Anthem_Film_Thumbnail4_.original.jpg"></body></html>'
-            ).encode()
-            return FetchedResource(url=url, data=html, content_type="text/html")
-        if url == (
-            "https://storage.googleapis.com/gweb-research2023-media/images/"
-            "USS0291-Google_Research_Anthem_Film_Thumbnail4_.original.jpg"
-        ):
-            return FetchedResource(url=url, data=thumbnail_bytes, content_type="image/jpeg")
-        if url == "https://brand-example.edu/brand":
-            html = (
-                '<html><body><img alt="Brand Example University brand" '
-                'src="https://brand-example.edu/images/applying-the-brand-900x600.jpg"></body></html>'
-            ).encode()
-            return FetchedResource(url=url, data=html, content_type="text/html")
-        if url == "https://brand-example.edu/images/applying-the-brand-900x600.jpg":
-            return FetchedResource(url=url, data=thumbnail_bytes, content_type="image/jpeg")
-        if url == "https://icon.edu/":
-            html = (
-                '<html><head><link rel="icon" title="Icon University logo" '
-                'href="https://icon.edu/assets/icons/icon-university-app-icons-theme-white/192.png"></head></html>'
-            ).encode()
-            return FetchedResource(url=url, data=html, content_type="text/html")
-        if url == "https://icon.edu/assets/icons/icon-university-app-icons-theme-white/192.png":
-            return FetchedResource(url=url, data=png_bytes, content_type="image/png")
-        if url == "https://evil.example/logo.png":
-            return FetchedResource(url=url, data=png_bytes, content_type="image/png")
-        raise AssertionError(f"unexpected fetch: {url}")
-
-    identity_state = {
-        "kind": "academic_identity_assets",
-        "version": 1,
-        "entities": [
-            {"entity_name": "TestConf 2026", "role": "venue", "source": "manifest", "confidence": 0.82},
-            {"entity_name": "Example University", "role": "institution", "source": "brief", "confidence": 0.72},
-            {"entity_name": "Blocked University", "role": "institution", "source": "brief", "confidence": 0.72},
-            {"entity_name": "Google Research", "role": "company", "source": "affiliation", "confidence": 0.84},
-            {"entity_name": "Brand Example University", "role": "institution", "source": "brief", "confidence": 0.72},
-            {"entity_name": "Icon University", "role": "institution", "source": "brief", "confidence": 0.72},
-            {"entity_name": "Unknown College", "role": "institution", "source": "brief", "confidence": 0.72},
-        ],
-        "assets": [
-            {
-                "asset_id": "identity_badge_testconf",
-                "entity_name": "TestConf 2026",
-                "label": "TestConf 2026",
-                "role": "venue",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-            {
-                "asset_id": "identity_badge_example",
-                "entity_name": "Example University",
-                "label": "Example University",
-                "role": "institution",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-            {
-                "asset_id": "identity_badge_blocked",
-                "entity_name": "Blocked University",
-                "label": "Blocked University",
-                "role": "institution",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-            {
-                "asset_id": "identity_badge_brand_example",
-                "entity_name": "Brand Example University",
-                "label": "Brand Example University",
-                "role": "institution",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-            {
-                "asset_id": "identity_badge_icon_university",
-                "entity_name": "Icon University",
-                "label": "Icon University",
-                "role": "institution",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-            {
-                "asset_id": "identity_badge_unknown",
-                "entity_name": "Unknown College",
-                "label": "Unknown College",
-                "role": "institution",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-            {
-                "asset_id": "identity_badge_google",
-                "entity_name": "Google Research",
-                "label": "Google Research",
-                "role": "company",
-                "asset_type": "text_badge",
-                "safe_to_place": True,
-            },
-        ],
-    }
-    rendered: dict[str, dict[str, Any]] = {}
-    resolved = resolve_academic_identity_assets(
-        identity_assets=identity_state,
-        rendered_layers=rendered,
-        run_dir=out_dir,
-        layers_dir=layers_dir,
-        allowlist_path=allowlist_path,
-        fetcher=fake_fetch,
-        enabled=True,
-    )
-    assets = resolved.get("assets") or []
-    images = [asset for asset in assets if asset.get("asset_type") == "image"]
-    if len(images) != 2:
-        _fail(f"expected two resolved identity images, got {assets}")
-    by_entity = {asset.get("entity_name"): asset for asset in images}
-    testconf = by_entity.get("TestConf 2026")
-    if not testconf or testconf.get("content_type") != "image/svg+xml":
-        _fail(f"SVG preferred asset should resolve with SVG provenance: {testconf}")
-    if not str(testconf.get("local_asset_path") or "").endswith(".png"):
-        _fail(f"SVG asset should be rasterized to PNG for rendered_layers: {testconf}")
-    if not Path(str(testconf.get("source_svg_path") or "")).exists():
-        _fail(f"original SVG source should be retained beside raster output: {testconf}")
-    example = by_entity.get("Example University")
-    if not example or example.get("source_url") != "https://cdn.example.net/example-logo.png":
-        _fail(f"official page CDN logo should resolve: {example}")
-    if example.get("discovered_from_url") != "https://example.edu/brand":
-        _fail(f"CDN logo should retain official discovered_from_url: {example}")
-    for asset in images:
-        layer_id = str(asset.get("rendered_layer_id") or "")
-        rec = rendered.get(layer_id)
-        if not rec or not rec.get("is_identity_asset"):
-            _fail(f"resolved logo should register identity rendered_layer: {asset} / {rendered}")
-        if not Path(str(asset.get("local_asset_path") or "")).exists():
-            _fail(f"resolved logo local path missing: {asset}")
-
-    result_by_entity = {
-        item.get("entity_name"): item
-        for item in ((resolved.get("search") or {}).get("results") or [])
-        if isinstance(item, dict)
-    }
-    blocked = result_by_entity.get("Blocked University") or {}
-    if blocked.get("status") != "not_found":
-        _fail(f"blocked external asset should not resolve: {blocked}")
-    blocked_reasons = {item.get("reason") for item in blocked.get("rejected") or []}
-    if "asset_host_not_allowlisted" not in blocked_reasons:
-        _fail(f"blocked external asset should record reject reason: {blocked}")
-    if "https://evil.example/logo.png" in fetch_calls:
-        _fail("disallowed direct external asset should be rejected before fetch")
-    unknown = result_by_entity.get("Unknown College") or {}
-    if unknown.get("status") != "no_allowlist_rule":
-        _fail(f"unknown entities should fall back to text badge: {unknown}")
-    google = result_by_entity.get("Google Research") or {}
-    if google.get("status") != "not_found":
-        _fail(f"Google Research thumbnail should be rejected, not resolved: {google}")
-    google_reasons = {item.get("reason") for item in google.get("rejected") or []}
-    if not ({"candidate_logo_hint_missing", "non_logo_official_page_media"} & google_reasons):
-        _fail(f"Google Research video thumbnail should record non-logo rejection: {google}")
-    brand_example = result_by_entity.get("Brand Example University") or {}
-    if brand_example.get("status") != "not_found":
-        _fail(f"official brand usage image should be rejected, not resolved: {brand_example}")
-    brand_example_reasons = {item.get("reason") for item in brand_example.get("rejected") or []}
-    if "non_logo_official_page_media" not in brand_example_reasons:
-        _fail(f"official brand usage image should record non-logo rejection: {brand_example}")
-    icon_university = result_by_entity.get("Icon University") or {}
-    if icon_university.get("status") != "not_found":
-        _fail(f"official page app icon should be rejected, not resolved: {icon_university}")
-    icon_reasons = {item.get("reason") for item in icon_university.get("rejected") or []}
-    if "candidate_icon_not_logo" not in icon_reasons and "asset_path_blocked" not in icon_reasons:
-        _fail(f"official page app icon should record icon rejection: {icon_university}")
-    if "https://icon.edu/assets/icons/icon-university-app-icons-theme-white/192.png" in fetch_calls:
-        _fail("official page app icon should be rejected before fetch")
-    remaining_badges = {
-        asset.get("entity_name")
-        for asset in assets
-        if asset.get("asset_type") == "text_badge"
-    }
-    if remaining_badges != {
-        "Blocked University",
-        "Brand Example University",
-        "Google Research",
-        "Icon University",
-        "Unknown College",
-    }:
-        _fail(f"resolved entities should drop redundant text badges: {remaining_badges}")
-    metrics = resolved.get("metrics") or {}
-    status_counts = metrics.get("identity_search_status_counts") or {}
-    if (
-        metrics.get("identity_search_resolved_count") != 2
-        or metrics.get("image_asset_count") != 2
-        or status_counts.get("resolved") != 2
-        or status_counts.get("no_allowlist_rule") != 1
-        or status_counts.get("not_found") != 4
-    ):
-        _fail(f"resolver metrics should count resolved logos: {metrics}")
-    agent_logo_buf = BytesIO()
-    Image.new("RGBA", (220, 88), (255, 255, 255, 0)).save(agent_logo_buf, format="PNG")
-    agent_logo_bytes = agent_logo_buf.getvalue()
-
-    def fake_agent_fetch(url: str, max_bytes: int) -> FetchedResource:
-        if url == "https://example.edu/assets/example-university-logo.png":
-            return FetchedResource(url=url, data=agent_logo_bytes, content_type="image/png")
-        raise AssertionError(f"unexpected agent fetch: {url}")
-
-    rendered_agent: dict[str, dict[str, Any]] = {}
-    updated_agent, agent_resolution = resolve_designer_identity_logo_candidates(
-        identity_assets={
-            "kind": "academic_identity_assets",
-            "version": 1,
-            "entities": [{"entity_name": "Example University", "role": "institution"}],
-            "assets": [],
-        },
-        rendered_layers=rendered_agent,
-        run_dir=out_dir,
-        layers_dir=layers_dir,
-        candidates=[{
-            "entity_name": "Example University",
-            "role": "institution",
-            "source_url": "https://example.edu/assets/example-university-logo.png",
-            "discovered_from_url": "https://example.edu/brand",
-            "confidence": 0.93,
-            "required_to_place": True,
-        }],
-        allowlist_path=allowlist_path,
-        fetcher=fake_agent_fetch,
-        enabled=True,
-        source="identity_logo_agent",
-        resolver_name="identity_logo_agent",
-        state_key="identity_logo_agent_resolution",
-    )
-    if agent_resolution.get("resolved_count") != 1:
-        _fail(f"identity logo agent candidate should resolve: {agent_resolution}")
-    agent_image = next(
-        (asset for asset in (updated_agent.get("assets") or []) if asset.get("asset_type") == "image"),
-        None,
-    )
-    if not agent_image or agent_image.get("source") != "identity_logo_agent":
-        _fail(f"agent-resolved logo should preserve source: {updated_agent}")
-    _ok("allowlist SVG, official-page CDN, rejected external, and badge fallback paths wired")
-
-
-def check_identity_logo_agent_modes_no_api() -> None:
-    print("[8c/53] identity logo agent modes (no API)")
-    import shutil
-
-    from .agents.identity_logo_agent import IdentityLogoAgent
-    from .config import REPO_ROOT, Settings
-    from .tools import ToolContext
-
-    out_dir = REPO_ROOT / "out" / "smoke_identity_logo_agent"
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    layers_dir = out_dir / "layers"
-    layers_dir.mkdir(parents=True, exist_ok=True)
-    identity_state = {
-        "kind": "academic_identity_assets",
-        "version": 1,
-        "entities": [{
-            "entity_name": "Missing University",
-            "role": "institution",
-            "required_to_place": True,
-            "placement_intent": "verified_affiliation",
-        }],
-        "assets": [],
-    }
-
-    auto_settings = Settings(
-        anthropic_api_key="sk-stub", anthropic_base_url=None,
-        gemini_api_key="stub", designer_model="stub", critic_model="stub",
-        identity_logo_agent_mode="auto",
-        identity_logo_agent_cmd="",
-    )
-    auto_ctx = ToolContext(settings=auto_settings, run_dir=out_dir, layers_dir=layers_dir,
-                           run_id="smoke-identity-logo-auto")
-    auto_state, auto_result = IdentityLogoAgent(auto_settings).run(
-        ctx=auto_ctx,
-        identity_assets=dict(identity_state),
-    )
-    if auto_result.get("status") != "skipped_no_command" or auto_result.get("required"):
-        _fail(f"auto identity logo agent should fail open when command is missing: {auto_result}")
-    if (auto_state.get("identity_logo_agent") or {}).get("status") != "skipped_no_command":
-        _fail(f"auto skip should be recorded in identity state: {auto_state}")
-
-    required_settings = Settings(
-        anthropic_api_key="sk-stub", anthropic_base_url=None,
-        gemini_api_key="stub", designer_model="stub", critic_model="stub",
-        identity_logo_agent_mode="required",
-        identity_logo_agent_cmd="",
-    )
-    required_ctx = ToolContext(settings=required_settings, run_dir=out_dir, layers_dir=layers_dir,
-                               run_id="smoke-identity-logo-required")
-    required_state, required_result = IdentityLogoAgent(required_settings).run(
-        ctx=required_ctx,
-        identity_assets=dict(identity_state),
-    )
-    if (
-        required_result.get("status") != "error"
-        or not required_result.get("required")
-        or not required_result.get("blocking")
-    ):
-        _fail(f"required identity logo agent should record blocking error: {required_result}")
-    if (required_state.get("identity_logo_agent") or {}).get("status") != "error":
-        _fail(f"required error should be recorded in identity state: {required_state}")
-
-    custom_allowlist = out_dir / "agent_allowlist.json"
-    custom_allowlist.write_text(json.dumps({"version": 1, "rules": []}), encoding="utf-8")
-    fake_cmd = out_dir / "fake_identity_logo_agent.py"
-    fake_cmd.write_text(
-        "import json\n"
-        "from pathlib import Path\n"
-        "Path('identity_logo_candidates.json').write_text(json.dumps({\n"
-        "  'version': 1,\n"
-        "  'candidates': [{\n"
-        "    'entity_name': 'Missing University',\n"
-        "    'role': 'institution',\n"
-        "    'source_url': 'https://missing.example/logo.png',\n"
-        "    'discovered_from_url': 'https://missing.example/brand',\n"
-        "    'confidence': 0.91\n"
-        "  }]\n"
-        "}))\n",
-        encoding="utf-8",
-    )
-    passthrough_settings = Settings(
-        anthropic_api_key="sk-stub", anthropic_base_url=None,
-        gemini_api_key="stub", designer_model="stub", critic_model="stub",
-        identity_logo_agent_mode="auto",
-        identity_logo_agent_cmd=f"{sys.executable} {fake_cmd}",
-    )
-    import autodesign.agents.identity_logo_agent as identity_logo_agent_module
-
-    captured: dict[str, Any] = {}
-    original_resolver = identity_logo_agent_module.resolve_designer_identity_logo_candidates
-
-    def fake_resolver(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        captured["allowlist_path"] = kwargs.get("allowlist_path")
-        updated = dict(kwargs.get("identity_assets") or {})
-        return updated, {"status": "ok", "resolved_count": 0}
-
-    try:
-        identity_logo_agent_module.resolve_designer_identity_logo_candidates = fake_resolver
-        passthrough_ctx = ToolContext(
-            settings=passthrough_settings,
-            run_dir=out_dir,
-            layers_dir=layers_dir,
-            run_id="smoke-identity-logo-allowlist-path",
-        )
-        IdentityLogoAgent(passthrough_settings).run(
-            ctx=passthrough_ctx,
-            identity_assets=dict(identity_state),
-            allowlist_path=custom_allowlist,
-        )
-    finally:
-        identity_logo_agent_module.resolve_designer_identity_logo_candidates = original_resolver
-    if captured.get("allowlist_path") != custom_allowlist:
-        _fail(f"identity logo agent should pass custom allowlist path to materializer: {captured}")
-    _ok("identity logo agent auto/required missing-command modes wired")
-
-
-def check_academic_identity_curation_no_api() -> None:
-    print("[8d/53] academic identity offline curation runner (no API)")
-    import importlib.util
-    import shutil
-
-    from .config import REPO_ROOT
-    from .util.academic_identity_search import FetchedResource
-
-    script_path = REPO_ROOT / "scripts" / "curate_academic_identity_library.py"
-    spec = importlib.util.spec_from_file_location("curate_academic_identity_library", script_path)
-    if spec is None or spec.loader is None:
-        _fail(f"failed to load curation script: {script_path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    out_dir = REPO_ROOT / "out" / "smoke_identity_curation"
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    source_allowlist_path = out_dir / "source_allowlist.json"
-    original_allowlist = {
-        "version": 1,
-        "rules": [{
-            "id": "institution-existing-university",
-            "entity_name": "Existing University",
-            "role": "institution",
-            "aliases": ["Existing University"],
-            "official_domains": ["existing.edu"],
-            "preferred_asset_urls": ["https://existing.edu/logo.png"],
-            "confidence": 0.82,
-        }],
-    }
-    source_allowlist_path.write_text(json.dumps(original_allowlist, ensure_ascii=False, indent=2), encoding="utf-8")
-    original_bytes = source_allowlist_path.read_bytes()
-
-    png_buf = BytesIO()
-    Image.new("RGBA", (180, 72), (18, 52, 86, 255)).save(png_buf, format="PNG")
-    png_bytes = png_buf.getvalue()
-    hero_buf = BytesIO()
-    Image.new("RGB", (1600, 900), (220, 220, 220)).save(hero_buf, format="JPEG")
-    hero_bytes = hero_buf.getvalue()
-
-    def fake_fetch(url: str, max_bytes: int) -> FetchedResource:
-        if url == "https://existing.edu/logo.png":
-            return FetchedResource(url=url, data=png_bytes, content_type="image/png")
-        if url == "https://curation.edu/brand":
-            html_doc = (
-                '<html><body><img alt="Curation University logo" '
-                'src="https://curation.edu/assets/curation-logo.png"></body></html>'
-            ).encode()
-            return FetchedResource(url=url, data=html_doc, content_type="text/html")
-        if url == "https://curation.edu/assets/curation-logo.png":
-            return FetchedResource(url=url, data=png_bytes, content_type="image/png")
-        if url == "https://hero.edu/brand":
-            html_doc = (
-                '<html><body><img alt="Hero University brand" '
-                'src="https://hero.edu/images/hero-banner.jpg"></body></html>'
-            ).encode()
-            return FetchedResource(url=url, data=html_doc, content_type="text/html")
-        if url == "https://hero.edu/images/hero-banner.jpg":
-            return FetchedResource(url=url, data=hero_bytes, content_type="image/jpeg")
-        raise AssertionError(f"unexpected curation fetch: {url}")
-
-    target_rules = [
-        module._rule(
-            "institution-existing-university",
-            "Existing University",
-            "institution",
-            ["Existing"],
-            ["existing.edu"],
-            homepages=["https://existing.edu/brand"],
-        ),
-        module._rule(
-            "institution-curation-university",
-            "Curation University",
-            "institution",
-            ["Curation U"],
-            ["curation.edu"],
-            homepages=["https://curation.edu/brand"],
-        ),
-        module._rule(
-            "institution-hero-university",
-            "Hero University",
-            "institution",
-            ["Hero U"],
-            ["hero.edu"],
-            homepages=["https://hero.edu/brand"],
-        ),
-    ]
-    result = module.run_curation(
-        out_dir=out_dir,
-        target_rules=target_rules,
-        identity_logo_agent="off",
-        fetcher=fake_fetch,
-        base_allowlist_path=source_allowlist_path,
-    )
-    if source_allowlist_path.read_bytes() != original_bytes:
-        _fail("offline curation runner must not mutate source allowlist")
-    for name in ("index.html", "accepted_candidates.json", "rejected_candidates.json", "proposed_allowlist.json", "allowlist.patch"):
-        if not (out_dir / name).exists():
-            _fail(f"curation runner should write {name}")
-    accepted = json.loads((out_dir / "accepted_candidates.json").read_text(encoding="utf-8"))
-    accepted_entities = {item.get("entity_name") for item in accepted.get("candidates") or []}
-    if accepted_entities != {"Existing University", "Curation University"}:
-        _fail(f"curation should accept only verified logo assets: {accepted}")
-    rejected = json.loads((out_dir / "rejected_candidates.json").read_text(encoding="utf-8"))
-    hero_rows = [item for item in rejected.get("candidates") or [] if item.get("entity_name") == "Hero University"]
-    if not hero_rows or not any(
-        item.get("reason") in {"non_logo_official_page_media", "candidate_logo_hint_missing"}
-        for item in hero_rows
-    ):
-        _fail(f"curation should reject hero/banner media: {rejected}")
-    proposed = json.loads((out_dir / "proposed_allowlist.json").read_text(encoding="utf-8"))
-    existing_rule = next((rule for rule in proposed.get("rules") or [] if rule.get("id") == "institution-existing-university"), {})
-    if "https://existing.edu/logo.png" not in (existing_rule.get("preferred_asset_urls") or []):
-        _fail(f"curation should preserve existing preferred assets: {existing_rule}")
-    curation_rule = next((rule for rule in proposed.get("rules") or [] if rule.get("id") == "institution-curation-university"), {})
-    if "https://curation.edu/assets/curation-logo.png" not in (curation_rule.get("preferred_asset_urls") or []):
-        _fail(f"curation should add accepted source URL to proposed allowlist: {curation_rule}")
-    if not (out_dir / "allowlist.patch").read_text(encoding="utf-8").strip():
-        _fail("curation should write a non-empty allowlist patch draft")
-    if result.get("accepted_count") != 2:
-        _fail(f"curation summary should report accepted candidates: {result}")
-
-    import autodesign.agents.identity_logo_agent as identity_logo_agent_module
-
-    agent_out_dir = REPO_ROOT / "out" / "smoke_identity_curation_agent_scope"
-    if agent_out_dir.exists():
-        shutil.rmtree(agent_out_dir)
-    agent_out_dir.mkdir(parents=True, exist_ok=True)
-    fake_agent_cmd = agent_out_dir / "fake_agent.py"
-    fake_agent_cmd.write_text(
-        "import json\n"
-        "from pathlib import Path\n"
-        "Path('identity_logo_candidates.json').write_text(json.dumps({\n"
-        "  'version': 1,\n"
-        "  'candidates': [\n"
-        "    {'entity_name': 'Target Agent University', 'role': 'institution', 'source_url': 'https://target-agent.edu/logo.png'},\n"
-        "    {'entity_name': 'Unrelated University', 'role': 'institution', 'source_url': 'https://unrelated.edu/logo.png'}\n"
-        "  ]\n"
-        "}))\n",
-        encoding="utf-8",
-    )
-    original_agent_resolver = identity_logo_agent_module.resolve_designer_identity_logo_candidates
-
-    def fake_agent_resolver(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        updated = dict(kwargs.get("identity_assets") or {})
-        assets = list(updated.get("assets") or [])
-        for name in ("Target Agent University", "Unrelated University"):
-            assets.append({
-                "asset_id": f"identity_logo_{name.lower().replace(' ', '_')}",
-                "entity_name": name,
-                "role": "institution",
-                "asset_type": "image",
-                "safe_to_place": True,
-                "source_url": f"https://{name.lower().replace(' ', '-')}.edu/logo.png",
-                "discovery_method": "identity_logo_agent",
-            })
-        updated["assets"] = assets
-        return updated, {"status": "ok", "resolved_count": 2}
-
-    try:
-        identity_logo_agent_module.resolve_designer_identity_logo_candidates = fake_agent_resolver
-        agent_result = module.run_curation(
-            out_dir=agent_out_dir,
-            target_rules=[
-                module._rule(
-                    "institution-target-agent-university",
-                    "Target Agent University",
-                    "institution",
-                    ["Target Agent"],
-                    ["target-agent.edu"],
-                ),
-            ],
-            identity_logo_agent="auto",
-            identity_logo_agent_cmd=f"{sys.executable} {fake_agent_cmd}",
-            fetcher=fake_fetch,
-            base_allowlist_path=source_allowlist_path,
-        )
-    finally:
-        identity_logo_agent_module.resolve_designer_identity_logo_candidates = original_agent_resolver
-    agent_accepted = json.loads((agent_out_dir / "accepted_candidates.json").read_text(encoding="utf-8"))
-    agent_accepted_entities = {item.get("entity_name") for item in agent_accepted.get("candidates") or []}
-    if agent_accepted_entities != {"Target Agent University"} or agent_result.get("accepted_count") != 1:
-        _fail(f"agent-assisted curation should ignore unrelated agent assets: {agent_accepted}")
-    _ok("offline curation draft/report flow preserves source allowlist")
-
-
-def check_academic_identity_library_no_api() -> None:
-    print("[8e/53] academic identity curated library (no API)")
-    from urllib.parse import urlparse
-
-    from .config import REPO_ROOT
-    from .util.academic_identity import build_academic_identity_assets
-    from .util.academic_identity_search import (
-        find_allowlist_rule,
-        host_allowed_for_identity_url,
-        load_academic_identity_allowlist,
-    )
-
-    allowlist_path = REPO_ROOT / "assets" / "academic_identity" / "allowlist.json"
-    if not allowlist_path.exists():
-        _fail(f"academic identity allowlist missing: {allowlist_path}")
-    allowlist = load_academic_identity_allowlist(allowlist_path)
-    rules = allowlist.get("rules") or []
-    if len(rules) < 35:
-        _fail(f"curated allowlist should cover common entities; got {len(rules)} rules")
-
-    ids: set[str] = set()
-    for rule in rules:
-        rule_id = str(rule.get("id") or "")
-        if not rule_id or rule_id in ids:
-            _fail(f"allowlist rule ids must be unique and non-empty: {rule}")
-        ids.add(rule_id)
-        domains = [str(item).lower().strip(".") for item in (rule.get("official_domains") or [])]
-        if not domains:
-            _fail(f"allowlist rule missing official_domains: {rule}")
-        for field in ("homepages", "preferred_page_urls", "preferred_asset_urls"):
-            for url in rule.get(field) or []:
-                parsed = urlparse(str(url))
-                if parsed.scheme != "https" or not parsed.hostname:
-                    _fail(f"{rule_id}.{field} must be https URL: {url}")
-                allowed_domains = domains
-                if field == "preferred_asset_urls":
-                    allowed_domains = domains + [
-                        str(item).lower().strip(".")
-                        for item in (rule.get("allowed_asset_domains") or [])
-                    ]
-                host = parsed.hostname.lower()
-                if not any(host == domain or host.endswith("." + domain) for domain in allowed_domains):
-                    _fail(f"{rule_id}.{field} host outside official domains: {url}")
-
-    expected_matches = {
-        "NeurIPS 2026": "venue-neurips",
-        "MIT CSAIL": "lab-mit-csail",
-        "Stanford University": "institution-stanford",
-        "OpenAI": "company-openai",
-        "CVPR": "venue-cvpr",
-    }
-    for label, expected_id in expected_matches.items():
-        rule = find_allowlist_rule(label, allowlist=allowlist)
-        if not rule or rule.get("id") != expected_id:
-            _fail(f"allowlist failed to match {label!r}: {rule}")
-    if not host_allowed_for_identity_url("openai.com", entity_name="OpenAI", allowlist=allowlist):
-        _fail("OpenAI official host should be allowlisted for OpenAI")
-    if host_allowed_for_identity_url("wikimedia.org", entity_name="OpenAI", allowlist=allowlist):
-        _fail("Wikimedia should not be allowlisted as an OpenAI identity source")
-    identity_payload = build_academic_identity_assets(
-        summaries=[
-            {
-                "manifest": {
-                    "title": "Logo Smoke",
-                    "authors": ["A. Author"],
-                    "venue": "ICLR 2026",
-                    "affiliations": ["MIT", "Harvard University"],
-                },
-                "raw_text": (
-                    "Logo Smoke\nA. Author\nMIT Laboratory for Computational Physiology\n"
-                    "Beth Israel Deaconess Medical Center\nAbstract\n"
-                    "Related work mentions NeurIPS and CVPR but they are not this paper's venue."
-                ),
-            },
-            {
-                "manifest": {
-                    "title": "Second Paper",
-                    "authors": ["B. Author"],
-                    "venue": None,
-                    "affiliations": ["Microsoft Research", "Alpha University", "Beta Lab"],
-                },
-                "raw_text": "Second Paper\nB. Author\nMicrosoft Research\nAbstract\nA method paper.",
-            },
-        ],
-        rendered_layers={},
-        brief="",
-    )
-    entities = identity_payload.get("entities") or []
-    entity_names = {item.get("entity_name") for item in entities}
-    expected_entity_names = {
-        "ICLR 2026",
-        "MIT",
-        "Harvard University",
-        "Microsoft Research",
-        "Alpha University",
-        "Beta Lab",
-    }
-    if not expected_entity_names.issubset(entity_names):
-        _fail(f"identity extraction should include venue plus manifest/front-matter affiliations: {entities}")
-    if "NeurIPS" in entity_names or "CVPR" in entity_names:
-        _fail(f"related-work venue mentions should not become heading identity assets: {entities}")
-    assets = identity_payload.get("assets") or []
-    affiliation_badges = {
-        asset.get("entity_name")
-        for asset in assets
-        if asset.get("entity_name") in expected_entity_names - {"ICLR 2026"}
-        and asset.get("asset_type") == "text_badge"
-    }
-    if not (expected_entity_names - {"ICLR 2026"}).issubset(affiliation_badges):
-        _fail(f"unresolved affiliations should expose editable text badges: {assets}")
-    required_affiliations = {
-        item.get("entity_name")
-        for item in entities
-        if item.get("source") == "affiliation" and item.get("required_to_place")
-    }
-    if not (expected_entity_names - {"ICLR 2026"}).issubset(required_affiliations):
-        _fail(f"verified affiliations should be required-to-place resolver targets: {entities}")
-    _ok(f"{len(rules)} curated rules validate and common aliases resolve")
-
-
 def check_conference_poster_defaults_no_api() -> None:
-    print("[4b/53] canvas planning defaults (no API)")
+    _step("canvas planning defaults (no API)")
     from .config import REPO_ROOT, Settings, resolve_template
     from .runner import _apply_template_prologue, _select_effective_template
     from .tools import ToolContext
@@ -10121,7 +9265,7 @@ def check_conference_poster_defaults_no_api() -> None:
 
 
 def check_web_artifact_type_inference_no_api() -> None:
-    print("[4c/53] web artifact type inference (no API)")
+    _step("web artifact type inference (no API)")
     from scripts.web_server import _coerce_artifact_type
 
     cases = [
@@ -10144,7 +9288,7 @@ def check_composite_no_api() -> None:
     Also exercises switch_artifact_type → propose_design_spec plumbing
     (artifact_type fallback from ctx.state when spec omits it).
     """
-    print("[5/53] composite (no API)")
+    _step("composite (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -10356,7 +9500,7 @@ def check_composite_no_api() -> None:
 
 
 def check_paper_poster_density_composite_fallback_no_api() -> None:
-    print("[5b/53] paper poster density + preview fallback (no API)")
+    _step("paper poster density + preview fallback (no API)")
     import importlib
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
@@ -10597,7 +9741,7 @@ def check_paper_poster_density_composite_fallback_no_api() -> None:
 
 
 def check_poster_typesetting_patch_no_api() -> None:
-    print("[5b/53] poster final typesetting rhythm patch (no API)")
+    _step("poster final typesetting rhythm patch (no API)")
     import shutil
 
     from .agents.external_designer_author import _typesetting_fit_regressed
@@ -10666,7 +9810,7 @@ def check_poster_typesetting_patch_no_api() -> None:
 
 
 def check_identity_header_purity_regression_no_api() -> None:
-    print("[3c3/53] identity-header purity regression (no API)")
+    _step("identity-header purity regression (no API)")
     from bs4 import BeautifulSoup
 
     from .config import Settings
@@ -10727,7 +9871,7 @@ def check_identity_header_purity_regression_no_api() -> None:
 
 
 def check_authored_paper_poster_html_no_api() -> None:
-    print("[5c/53] authored paper poster HTML-first renderer (no API)")
+    _step("authored paper poster HTML-first renderer (no API)")
     import importlib
     import shutil
 
@@ -15355,7 +14499,7 @@ Arizona State University; Georgia State University
 
 
 def check_layout_grounder_no_api() -> None:
-    print("[5c/53] layout grounder (no API)")
+    _step("layout grounder (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -15433,7 +14577,7 @@ def check_layout_grounder_no_api() -> None:
 
 
 def check_svg_text_is_vector() -> None:
-    print("[6/53] SVG + HTML content (vector text, contenteditable, inline fonts)")
+    _step("SVG + HTML content (vector text, contenteditable, inline fonts)")
     from .config import REPO_ROOT
     has_optional_fonts = (REPO_ROOT / "assets" / "fonts").is_dir()
     # v2.1 versioned layout: composite writes to composites/iter_NN/ and
@@ -15525,7 +14669,7 @@ def check_svg_text_is_vector() -> None:
 
 def check_chat_session_roundtrip() -> None:
     """ChatSession pydantic + save/load cycle — no API calls."""
-    print("[7/53] chat session save/load")
+    _step("chat session save/load")
     from .config import REPO_ROOT
     from .session import (
         ChatMessage, ChatSession, ArtifactRef,
@@ -15586,7 +14730,7 @@ def check_chat_session_roundtrip() -> None:
 
 def check_edit_layer_no_api() -> None:
     """edit_layer semantics — subset-merge, delegates re-render, refuses non-text."""
-    print("[8/53] edit_layer (no API)")
+    _step("edit_layer (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.edit_layer import edit_layer
@@ -15711,7 +14855,7 @@ def check_edit_layer_no_api() -> None:
 
 def check_apply_design_ops_no_api() -> None:
     """apply_design_ops semantics — atomic batch + deck/poster repair primitives."""
-    print("[8b/53] apply_design_ops repair primitives (no API)")
+    _step("apply_design_ops repair primitives (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.apply_design_ops import apply_design_ops
@@ -16020,7 +15164,7 @@ def check_apply_design_ops_no_api() -> None:
 
 def check_apply_edits_roundtrip() -> None:
     """HTML → apply-edits → new PSD/SVG/HTML/preview with same semantic content."""
-    print("[9/53] apply-edits round-trip (no API)")
+    _step("apply-edits round-trip (no API)")
     from .apply_edits import apply_edits
     from .config import REPO_ROOT, Settings
     from .schema import ArtifactType, CritiqueReport
@@ -16029,7 +15173,7 @@ def check_apply_edits_roundtrip() -> None:
 
     src_html = REPO_ROOT / "out" / "smoke" / "final" / "poster.html"
     if not src_html.exists():
-        _fail("smoke HTML missing — [5/16] composite step must run first")
+        _fail("smoke HTML missing — the composite check must run first")
 
     # Simulate a user edit: bump font size, adjust typographic controls, and
     # change color on the title. Re-emit with changed data-* attrs so
@@ -16196,7 +15340,7 @@ def check_landing_mode() -> None:
     auto-upgrade. The round-trip must preserve CTA nodes with href + variant
     and citation/BibTeX text blocks.
     """
-    print("[10/53] landing mode (no API)")
+    _step("landing mode (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -16423,7 +15567,7 @@ def check_landing_mode() -> None:
 def check_design_system_styles() -> None:
     """Render a landing in each of the 6 bundled styles, verify the matching
     CSS got inlined and the style-specific signature tokens are present."""
-    print("[11/53] design-system styles (no API)")
+    _step("design-system styles (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -16524,7 +15668,7 @@ def check_landing_with_images() -> None:
     """Landing mode with image children in sections. No NBP call —
     pre-stages a stub PNG in rendered_layers and asserts the renderer
     inlines it + apply-edits round-trips the image layer."""
-    print("[12/53] landing with images (no API)")
+    _step("landing with images (no API)")
     from .apply_edits import apply_edits
     from .config import REPO_ROOT, Settings
     from .schema import ArtifactType
@@ -16647,7 +15791,7 @@ def check_landing_with_images() -> None:
 
 def check_deck_mode() -> None:
     """Deck end-to-end: deck_html spec -> deck.html + PDF + previews."""
-    print("[13/53] deck mode (no API)")
+    _step("deck mode (no API)")
     import fitz
 
     from .config import REPO_ROOT, Settings
@@ -16859,7 +16003,7 @@ def check_deck_mode() -> None:
 
 def check_deck_html_layout_contract() -> None:
     """Deck layout contract catches fixed-template failure modes."""
-    print("[14/53] deck HTML layout contract (no API)")
+    _step("deck HTML layout contract (no API)")
     from .tools.deck_html_renderer import (
         DeckHtmlPlacement,
         DeckHtmlRenderResult,
@@ -16941,7 +16085,7 @@ def check_deck_html_layout_contract() -> None:
 
 def check_provenance_validator() -> None:
     """Verify numeric claim provenance for legacy layer-graph deck content."""
-    print("[24] provenance validator (no API)")
+    _step("provenance validator (no API)")
     from .config import REPO_ROOT, Settings
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .tools import ToolContext
@@ -17046,7 +16190,7 @@ def check_provenance_validator() -> None:
 
 def check_reasoning_step_roundtrip() -> None:
     """Chat revision context is recovered from artifact refs + HTML layers."""
-    print("[14/53] chat context: artifact ref + parsed HTML layers")
+    _step("chat context: artifact ref + parsed HTML layers")
     from .chat import _build_contextual_brief
     from .config import REPO_ROOT
     from .session import ArtifactRef, ChatSession
@@ -17083,7 +16227,7 @@ def check_ingest_document_markdown() -> None:
     """Markdown ingestion: seed a stub .md with a relative image ref, verify
     ingest_document registers the image in rendered_layers + returns the raw
     text. No API — markdown path doesn't call Anthropic."""
-    print("[15/53] ingest_document markdown (no API)")
+    _step("ingest_document markdown (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.ingest_document import ingest_document
@@ -17139,7 +16283,7 @@ def check_ingest_document_markdown() -> None:
 def check_ingest_document_image() -> None:
     """Standalone image ingestion: seed a PNG, verify ingest_document copies
     into layers_dir + registers a passthrough layer with correct shape."""
-    print("[16/53] ingest_document image (no API)")
+    _step("ingest_document image (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.ingest_document import ingest_document
@@ -17226,7 +16370,7 @@ def check_ingest_document_docx() -> None:
     """Docx ingestion (v1.2.5): build a minimal Word doc with headings +
     an inline image, verify ingest_document extracts sections + figures
     without any VLM call."""
-    print("[17/53] ingest_document docx (no API)")
+    _step("ingest_document docx (no API)")
     from docx import Document
     from docx.shared import Inches
     from .config import REPO_ROOT, Settings
@@ -17301,67 +16445,11 @@ def check_ingest_document_docx() -> None:
         f"{len(m['sections'])} section(s), 1 uncaptioned icon registered and excluded before/after cache")
 
 
-def check_ingest_document_identity_logo_pipeline_removed_no_api() -> None:
-    """ingest_document should not run or persist the removed heading-logo pipeline."""
-    print("[17b/53] ingest_document identity logo pipeline removed (no API)")
-    import shutil
-
-    from docx import Document
-
-    from .config import REPO_ROOT, Settings
-    from .tools import ToolContext
-    from .tools.ingest_document import ingest_document
-
-    out_dir = REPO_ROOT / "out" / "smoke_ingest_identity_resolver"
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    layers_dir = out_dir / "layers"
-    layers_dir.mkdir(parents=True, exist_ok=True)
-    src_dir = out_dir / "src"
-    src_dir.mkdir(parents=True, exist_ok=True)
-
-    docx_path = src_dir / "identity-paper.docx"
-    doc = Document()
-    doc.add_heading("Identity Logo Pipeline Removed", level=0)
-    doc.add_paragraph("Authors from Example Lab present a compact poster pipeline.")
-    doc.add_heading("Method", level=1)
-    doc.add_paragraph("The method creates paper poster content without automatic heading logo discovery.")
-    doc.add_heading("Results", level=1)
-    doc.add_paragraph("The output contract keeps text identity in the header and does not carry logo metadata.")
-    doc.save(str(docx_path))
-
-    settings = Settings(
-        anthropic_api_key="sk-stub", anthropic_base_url=None,
-        gemini_api_key="stub", designer_model="stub", critic_model="stub",
-    )
-    ctx = ToolContext(settings=settings, run_dir=out_dir, layers_dir=layers_dir,
-                      run_id="smoke-ingest-identity")
-    ctx.state["artifact_type"] = "poster"
-    ctx.state["raw_user_brief"] = "Create an academic poster for NeurIPS 2026."
-
-    obs = ingest_document({"file_paths": [str(docx_path)]}, ctx=ctx)
-
-    if obs.status != "ok":
-        _fail(f"ingest_document(identity logo pipeline removed): {obs.error_message or obs.payload}")
-    if "academic_identity_assets" in obs.payload or "academic_identity_assets" in ctx.state:
-        _fail(f"ingest should not produce academic_identity_assets: {obs.payload}")
-    identity_json = out_dir / "academic_identity_assets.json"
-    if identity_json.exists():
-        _fail("ingest should not write academic_identity_assets.json")
-    poster_contract = obs.payload.get("poster_plan_contract") or {}
-    if "identity_system" in poster_contract:
-        _fail(f"poster contract should not carry identity logo assets: {poster_contract}")
-    preflight = obs.payload.get("poster_contract_preflight") or {}
-    if any((finding.get("stage") == "identity_assets") for finding in preflight.get("poster_contract_findings") or []):
-        _fail(f"preflight should not emit identity-logo findings: {preflight}")
-    _ok("ingest skips academic identity logo assets and contract findings")
-
-
 def check_ingest_document_pptx() -> None:
     """Pptx ingestion (v1.2.5): build a 2-slide PowerPoint with a title,
     body bullets, and an embedded picture; verify slides become sections
     and the picture becomes an ingest_fig_NN layer."""
-    print("[18/53] ingest_document pptx (no API)")
+    _step("ingest_document pptx (no API)")
     from pptx import Presentation
     from pptx.util import Inches
     from .config import REPO_ROOT, Settings
@@ -17444,7 +16532,7 @@ def check_ingest_document_pdf_structure_fallback() -> None:
     registered as ingest_fig_NN layers. This no-API smoke forces the structure
     extractor to raise and verifies the fallback manifest keeps ingestion ok.
     """
-    print("[18b/53] ingest_document PDF structure fallback (no API)")
+    _step("ingest_document PDF structure fallback (no API)")
     import importlib
     import fitz
     from .config import REPO_ROOT, Settings
@@ -17774,7 +16862,7 @@ def check_ingest_document_pdf_structure_fallback() -> None:
 
 
 def check_ingest_pdf_body_window_no_api() -> None:
-    print("[18c/53] ingest PDF body-window detection (no API)")
+    _step("ingest PDF body-window detection (no API)")
     from types import SimpleNamespace
     import importlib
     from .tools.ingest_document import (
@@ -18061,7 +17149,7 @@ def check_ingest_pdf_body_window_no_api() -> None:
 
 
 def check_pdf_dedup_prefers_clean_major_raster_no_api() -> None:
-    print("[19/53] pdf raster/vector dedup keeps clean major raster (no API)")
+    _step("pdf raster/vector dedup keeps clean major raster (no API)")
     from .util.pdf import PdfFigureCandidate, dedup_raster_vector
 
     broad_vector = PdfFigureCandidate(
@@ -18128,7 +17216,7 @@ def check_pdf_dedup_prefers_clean_major_raster_no_api() -> None:
 
 
 def check_pdf_protected_anchor_contract_no_api() -> None:
-    print("[19a/53] pdf protected anchor storyboard/contract handoff (no API)")
+    _step("pdf protected anchor storyboard/contract handoff (no API)")
     import fitz
 
     from .agents.external_designer_author import _write_author_quick_brief
@@ -18555,7 +17643,7 @@ def check_pdf_protected_anchor_contract_no_api() -> None:
 
 
 def check_pdf_captioned_visual_discovery_no_api() -> None:
-    print("[19a2/53] pdf captioned visual discovery generic behavior (no API)")
+    _step("pdf captioned visual discovery generic behavior (no API)")
     import shutil
 
     import fitz
@@ -18727,7 +17815,7 @@ def check_pdf_captioned_visual_discovery_no_api() -> None:
 
 
 def check_pdf_vector_crop_caption_refinement_no_api() -> None:
-    print("[19b/53] pdf vector crop caption/text refinement (no API)")
+    _step("pdf vector crop caption/text refinement (no API)")
     import fitz
     from .config import REPO_ROOT
     from .tools.ingest_document import (
@@ -19067,7 +18155,7 @@ def check_sub_figure_registration() -> None:
     inspection, but the production registration path must ignore
     `sub_panels` and register only the parent figure.
     """
-    print("[20/53] sub-figure crop suppression (no API)")
+    _step("sub-figure crop suppression (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.ingest_document import _register_candidates
@@ -19148,7 +18236,7 @@ def check_versioning_no_api() -> None:
       - final/ symlinks point at iter_02 (the latest)
       - tool_result.payload exposes relative_path / version / supersedes_*
     """
-    print("[21/53] versioning + revise-loop preservation (no API)")
+    _step("versioning + revise-loop preservation (no API)")
     from .config import REPO_ROOT, Settings
     from .tools import ToolContext
     from .tools.composite import composite
@@ -19296,7 +18384,7 @@ def check_section_renumber_policy() -> None:
     a deck whose planner-supplied section_number is non-monotonic and
     rewrites the labels in slide order. Three content slides come back
     as §1 / §2 / §3 (no shared title prefix → no sub-rhythm)."""
-    print("[25/53] section_number policy: renumber (no API)")
+    _step("section_number policy: renumber (no API)")
     from .util.section_renumber import apply_section_policy
 
     slides = [
@@ -19320,7 +18408,7 @@ def check_section_renumber_strip() -> None:
     """v2.7.2 smoke #26 — `apply_section_policy(policy="strip")` clears
     every SlideNode.section_number to None without touching titles or
     speaker notes."""
-    print("[26/53] section_number policy: strip (no API)")
+    _step("section_number policy: strip (no API)")
     from .util.section_renumber import apply_section_policy
 
     slides = [
@@ -19344,7 +18432,7 @@ def check_stable_id_notes_after_reorder() -> None:
     NOT the enumerate index. Build a 4-slide deck, reorder to
     [s4, s1, s3, s2], composite to .pptx, reopen and confirm each
     slide's notes match the source SlideNode it came from."""
-    print("[27/53] speaker_notes follow slide_id after reorder (no API)")
+    _step("speaker_notes follow slide_id after reorder (no API)")
     from pptx import Presentation as _Reopen
 
     from .config import REPO_ROOT, Settings
@@ -19525,7 +18613,7 @@ def _make_smoke_settings(out_root: Path) -> "Settings":  # noqa: F821
 
 
 def check_external_designer_author_no_api() -> None:
-    print("[designer-author] external designer author config + fake command (no API)")
+    _step("designer-author: external designer author config + fake command (no API)")
     import importlib
     import shutil
 
@@ -19536,7 +18624,6 @@ def check_external_designer_author_no_api() -> None:
         DEFAULT_ZCODE_HARNESS_MODEL,
         REPO_ROOT,
         code_editor_command_for_harness,
-        identity_logo_agent_command_for_harness,
         load_settings,
     )
     from .schema import ArtifactType, CritiqueReport
@@ -19571,8 +18658,6 @@ def check_external_designer_author_no_api() -> None:
         "AUTODESIGN_DESIGNER_AUTHOR_ZCODE_CMD",
         "AUTODESIGN_CODE_EDITOR_CLAUDE_BIN",
         "AUTODESIGN_CODE_EDITOR_DEEPSEEK_BIN",
-        "DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_CLAUDE_BIN",
-        "DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_DEEPSEEK_BIN",
         "MAX_CRITIQUE_ITERS",
     ]
     old_env = {key: os.environ.get(key) for key in env_keys}
@@ -19642,16 +18727,10 @@ def check_external_designer_author_no_api() -> None:
 
         assert_claude_prompt_file_command("designer author", parsed_claude.designer_author_cmd, "fake-claude")
         os.environ["AUTODESIGN_CODE_EDITOR_CLAUDE_BIN"] = "fake-code-editor-claude"
-        os.environ["DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_CLAUDE_BIN"] = "fake-logo-claude"
         assert_claude_prompt_file_command(
             "code editor",
             code_editor_command_for_harness("claude", model="sonnet"),
             "fake-code-editor-claude",
-        )
-        assert_claude_prompt_file_command(
-            "identity logo",
-            identity_logo_agent_command_for_harness("claude", model="sonnet"),
-            "fake-logo-claude",
         )
 
         os.environ["AUTODESIGN_DESIGNER_AUTHOR_HARNESS"] = "dsh"
@@ -19687,14 +18766,6 @@ def check_external_designer_author_no_api() -> None:
         for needle in ("fake-editor-dsh", "edit_prompt.md", "poster.html", "code_editor_done.json"):
             if needle not in deepseek_editor_parts:
                 _fail(f"deepseek code editor command missed {needle!r}: {deepseek_editor_parts}")
-
-        os.environ["DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_DEEPSEEK_BIN"] = "fake-logo-dsh"
-        deepseek_logo_parts = shlex.split(
-            identity_logo_agent_command_for_harness("deepseek", model="deepseek-v4-flash")
-        )
-        for needle in ("fake-logo-dsh", "identity_logo_prompt.md", "identity_logo_candidates.json"):
-            if needle not in deepseek_logo_parts:
-                _fail(f"deepseek identity logo command missed {needle!r}: {deepseek_logo_parts}")
 
         os.environ["AUTODESIGN_DESIGNER_AUTHOR_HARNESS"] = "opencode"
         os.environ["AUTODESIGN_DESIGNER_AUTHOR_MODEL"] = "zhipuai/glm-5.2"
@@ -24098,7 +23169,7 @@ def check_external_designer_author_no_api() -> None:
 
 def check_resume_run_no_api() -> None:
     """Cover --resume-run / --from-run edge cases with fixture directories."""
-    print("[resume-run] --resume-run and --from-run edge cases (no API)")
+    _step("resume-run: --resume-run and --from-run edge cases (no API)")
     import tempfile
     from .runner import _load_resume_state
     from .util.io import sha256_file
@@ -24293,7 +23364,7 @@ def check_resume_run_no_api() -> None:
 
 
 def check_poster_repair_feedback_visualization_no_api() -> None:
-    print("[designer-author-viz] poster repair feedback visualization fixture (no API)")
+    _step("designer-author-viz: poster repair feedback visualization fixture (no API)")
     import importlib.util
     import shutil
 
@@ -24449,260 +23520,6 @@ def _make_smoke_deck_spec(n_slides: int = 3) -> tuple["DesignSpec", list[Path], 
     return spec, slide_paths, run_dir
 
 
-def check_panel_polish_loop_no_api() -> None:
-    """Smoke: panel polish selects problem panels, crops them, and gates
-    local acceptance without invoking Codex."""
-    print("[28c/53] paper poster panel polish loop: manifest + acceptance gates")
-    from .config import REPO_ROOT
-    from .util.panel_polish import (
-        build_panel_polish_context,
-        compare_panel_scope,
-        panel_polish_acceptance,
-        panel_text_only_structure_report,
-        parse_panel_visual_judge,
-        parse_panel_visual_triage,
-        select_panel_polish_targets,
-        source_visual_lock_report,
-    )
-
-    run_dir = REPO_ROOT / "out" / "smoke_panel_polish_loop"
-    if run_dir.exists():
-        import shutil
-        shutil.rmtree(run_dir)
-    final_dir = run_dir / "final"
-    final_dir.mkdir(parents=True, exist_ok=True)
-    html = """
-<main class="paper-poster" data-render-mode="authored_html" style="width:1000px;height:800px">
-  <section class="panel method" data-block-id="method_panel" data-slot-id="method" data-panel-role="method_pipeline">
-    <h2>Method</h2><div data-slot-id="method_detail">Thin method note.</div><img data-block-id="method_img" src="assets/source_visuals/fig.png">
-  </section>
-  <section class="panel results" data-block-id="results_panel" data-slot-id="results" data-panel-role="main_results">
-    <h2>Results</h2><p>Dense result panel with enough benchmark analysis and interpretation to remain untouched.</p>
-  </section>
-</main>
-"""
-    (final_dir / "poster.html").write_text(html, encoding="utf-8")
-    Image.new("RGB", (1000, 800), (248, 246, 240)).save(final_dir / "preview.png")
-    dom_audit = {
-        "metrics": {
-            "root_w_px": 1000,
-            "root_h_px": 800,
-            "panel_internal_blank_band_count": 1,
-            "panel_text_thin_count": 1,
-            "image_crop_issue_count": 1,
-            "image_duplicate_group_count": 0,
-            "leaf_visible_word_count": 120,
-        },
-        "dom_layers": [
-            {
-                "block_id": "method_panel",
-                "kind": "group",
-                "role": "method_pipeline",
-                "class_name": "panel method",
-                "bbox": {"x": 20, "y": 20, "w": 460, "h": 340, "right": 480, "bottom": 360},
-                "text": "Method Thin method note.",
-            },
-            {
-                "block_id": "method_img",
-                "kind": "image",
-                "role": "image",
-                "source_id": "ingest_fig_01",
-                "source": "assets/source_visuals/fig.png",
-                "bbox": {"x": 40, "y": 120, "w": 220, "h": 120, "right": 260, "bottom": 240},
-            },
-            {
-                "block_id": "results_panel",
-                "kind": "group",
-                "role": "main_results",
-                "class_name": "panel results",
-                "bbox": {"x": 520, "y": 20, "w": 440, "h": 340, "right": 960, "bottom": 360},
-                "text": "Dense result panel with enough benchmark analysis and interpretation to remain untouched.",
-            },
-        ],
-        "dom_panel_internal_blank_band_issues": [{"label": "method_panel"}],
-        "panelTextThinIssues": [{"label": "method_panel"}],
-        "dom_image_crop_issues": [{"panel": "method_panel", "label": "method_img"}],
-    }
-    (final_dir / "paper_poster_dom_audit.json").write_text(json.dumps(dom_audit), encoding="utf-8")
-    ctx = build_panel_polish_context(
-        run_dir=run_dir,
-        final_dir=final_dir,
-        work_dir=run_dir / "panel_polish" / "iter_01",
-        max_panels=1,
-        patch_mode="text-only",
-    )
-    selected = ctx.get("selected_panels") or []
-    if not selected or selected[0].get("panel_id") != "method_panel":
-        _fail(f"panel polish should prioritize the sparse method panel: {selected}")
-    if not selected[0].get("source_visuals"):
-        _fail(f"panel polish context should expose locked source visuals: {selected[0]}")
-    crop = Path(str(selected[0].get("crop_path") or ""))
-    if not crop.exists():
-        _fail("panel polish did not write selected panel crop")
-    prompt = (run_dir / "panel_polish" / "iter_01" / "panel_polish_prompt.md").read_text(encoding="utf-8")
-    if "Patch mode is text-only" not in prompt or "do not add/remove/reorder block elements" not in prompt:
-        _fail("panel polish text-only prompt is missing structural constraints")
-    excluded_ctx = build_panel_polish_context(
-        run_dir=run_dir,
-        final_dir=final_dir,
-        work_dir=run_dir / "panel_polish" / "iter_excluded",
-        max_panels=1,
-        exclude_panel_ids={"method_panel"},
-    )
-    if excluded_ctx.get("selected_panels"):
-        _fail(f"panel polish should honor excluded panel ids: {excluded_ctx.get('selected_panels')}")
-
-    local_after = html.replace("Thin method note.", "Source-backed method note with tokenizer, backbone, and decoding details.")
-    scope = compare_panel_scope(html, local_after, selected_panel_ids={"method_panel"})
-    if scope.get("out_of_scope_changed_panel_count") != 0:
-        _fail(f"local panel edit should stay in scope: {scope}")
-    nested_after = html.replace("Thin method note.", "Nested source-backed method note.")
-    nested_scope = compare_panel_scope(html, nested_after, selected_panel_ids={"method_detail"})
-    if nested_scope.get("out_of_scope_changed_panel_count") != 0:
-        _fail(f"selected child panel target should allow its containing panel root: {nested_scope}")
-    global_after = local_after.replace("Dense result panel", "Changed result panel")
-    global_scope = compare_panel_scope(html, global_after, selected_panel_ids={"method_panel"})
-    if global_scope.get("out_of_scope_changed_panel_count") < 1:
-        _fail("panel polish scope gate should catch non-selected panel edits")
-
-    accepted = panel_polish_acceptance(
-        before_audit=dom_audit,
-        after_dom_check={
-            "missingImages": [],
-            "visualOverlaps": [],
-            "contentOutsidePanel": [],
-            "panelInteriorBlankBandIssues": [],
-            "panelTextThinIssues": [],
-            "imageCropIssues": [],
-            "imageDuplicateIssues": [],
-            "metrics": {
-                "panel_internal_blank_band_count": 0,
-                "panel_text_thin_count": 0,
-                "image_crop_issue_count": 0,
-                "image_duplicate_group_count": 0,
-                "leaf_visible_word_count": 150,
-            },
-        },
-        scope_report=scope,
-    )
-    if not accepted.get("accepted"):
-        _fail(f"local improving panel polish should be accepted: {accepted}")
-    text_only_clean = panel_text_only_structure_report(
-        before_html=html,
-        after_html=local_after,
-        selected_panel_ids={"method_panel"},
-    )
-    if text_only_clean.get("violation_count"):
-        _fail(f"text-only structure should allow text rewrites in existing blocks: {text_only_clean}")
-    text_only_added = panel_text_only_structure_report(
-        before_html=html,
-        after_html=html.replace(
-            "</section>\n  <section class=\"panel results\"",
-            '<div data-block-id="new_local_note">new block</div></section>\n  <section class="panel results"',
-        ),
-        selected_panel_ids={"method_panel"},
-    )
-    if not text_only_added.get("violation_count"):
-        _fail(f"text-only structure should catch new selected-panel blocks: {text_only_added}")
-    lock_clean = source_visual_lock_report(
-        before_audit=dom_audit,
-        after_dom_check={"domLayers": dom_audit["dom_layers"], "metrics": dom_audit["metrics"]},
-        selected_panel_ids={"method_panel"},
-    )
-    if lock_clean.get("violation_count") or not lock_clean.get("checked"):
-        _fail(f"source visual lock should pass unchanged selected visuals: {lock_clean}")
-    shrink_layers = json.loads(json.dumps(dom_audit["dom_layers"]))
-    shrink_layers[1]["bbox"]["w"] = 80
-    shrink_layers[1]["bbox"]["right"] = 120
-    lock_shrink = source_visual_lock_report(
-        before_audit=dom_audit,
-        after_dom_check={"domLayers": shrink_layers, "metrics": dom_audit["metrics"]},
-        selected_panel_ids={"method_panel"},
-    )
-    if not lock_shrink.get("violation_count"):
-        _fail(f"source visual lock should catch selected visual shrinkage: {lock_shrink}")
-    blank_regression = panel_polish_acceptance(
-        before_audit=dom_audit,
-        after_dom_check={
-            "missingImages": [],
-            "visualOverlaps": [],
-            "contentOutsidePanel": [],
-            "panelInteriorBlankBandIssues": [{"label": "method_panel"}],
-            "metrics": {
-                "panel_internal_blank_band_count": 2,
-                "panel_text_thin_count": 1,
-                "image_crop_issue_count": 1,
-                "image_duplicate_group_count": 0,
-                "leaf_visible_word_count": 90,
-            },
-        },
-        scope_report=scope,
-    )
-    if blank_regression.get("accepted") or "panel_blank_band_regressed" not in blank_regression.get("rejected_reasons", []):
-        _fail(f"panel polish should reject blank-band regression: {blank_regression}")
-    rejected = panel_polish_acceptance(
-        before_audit=dom_audit,
-        after_dom_check={
-            "missingImages": [{"label": "broken"}],
-            "visualOverlaps": [],
-            "contentOutsidePanel": [],
-            "metrics": {},
-        },
-        scope_report=scope,
-    )
-    if rejected.get("accepted") or "missing_images_regressed" not in rejected.get("rejected_reasons", []):
-        _fail(f"panel polish should reject missing-image regression: {rejected}")
-    clean_targets = select_panel_polish_targets(
-        {
-            "metrics": {
-                "root_w_px": 1000,
-                "root_h_px": 800,
-                "panel_internal_blank_band_count": 0,
-                "panel_text_thin_count": 0,
-                "image_crop_issue_count": 0,
-                "image_duplicate_group_count": 0,
-            },
-            "dom_layers": [
-                {
-                    "block_id": "clean_panel",
-                    "kind": "group",
-                    "role": "main_results",
-                    "class_name": "panel results",
-                    "bbox": {"x": 20, "y": 20, "w": 460, "h": 340, "right": 480, "bottom": 360},
-                    "text": " ".join(["dense"] * 90),
-                },
-            ],
-        },
-        max_panels=1,
-    )
-    if clean_targets:
-        _fail(f"panel polish should not fallback-edit clean posters by default: {clean_targets}")
-    triage = parse_panel_visual_triage(
-        """
-        ```json
-        {"kind":"paper_poster_panel_visual_triage","version":1,"summary":"pick sparse method",
-         "selected_panels":[
-           {"panel_id":"method_panel","severity":"high","confidence":0.9,
-            "visual_issue":"large blank interior","patch_goal":"add source-backed method notes",
-            "expected_visible_gain":"denser panel"},
-           {"panel_id":"unknown_panel","severity":"high","confidence":1.0}
-         ]}
-        ```
-        """,
-        valid_panel_ids={"method_panel", "results_panel"},
-        max_panels=1,
-    )
-    if [item.get("panel_id") for item in triage.get("selected_panels", [])] != ["method_panel"]:
-        _fail(f"VLM panel triage parser should keep only valid capped ids: {triage}")
-    judge = parse_panel_visual_judge(
-        '{"kind":"paper_poster_panel_visual_judge","version":1,'
-        '"verdict":"neutral","accepted":true,"summary":"not enough visible gain","issues":[]}'
-    )
-    if judge.get("accepted"):
-        _fail(f"neutral visual judge verdict must not accept churn: {judge}")
-    _ok("panel polish selects sparse panels, writes crops, and gates scoped acceptance")
-
-
 def check_critic_subagent_no_trajectory() -> None:
     """smoke #28: spawn CriticAgent on a fixture deck with a mocked
     LLMBackend that fetches one slide PNG, then one paper excerpt, then
@@ -24714,7 +23531,7 @@ def check_critic_subagent_no_trajectory() -> None:
       it must be fetched on-demand via `read_paper_section`
     - the read_slide_render tool result stays a small ack (no base64)
     """
-    print("[28/53] critic sub-agent: on-demand paper, no trace JSONL")
+    _step("critic sub-agent: on-demand paper, no trace JSONL")
     from .agents import CriticAgent
     from .agents.critic_agent import _CRITIC_TOOL_SCHEMAS
     from .schema import ArtifactType, CritiqueReport
@@ -24816,7 +23633,7 @@ def check_critic_subagent_max_turns() -> None:
     """smoke #26: when the mocked LLM never calls `report_verdict`,
     CriticAgent must exhaust max_turns and synthesize a `verdict='fail'`
     CritiqueReport rather than recurse forever."""
-    print("[29/53] critic sub-agent: max_turns failsafe → fail verdict")
+    _step("critic sub-agent: max_turns failsafe → fail verdict")
     from .agents import CriticAgent
     from .schema import ArtifactType
 
@@ -24862,7 +23679,7 @@ def check_critic_planner_consumption() -> None:
       revise  → state.critique_results carries verdict='revise'
       fail    → state.critique_results carries verdict='fail'
     """
-    print("[30/53] planner consumption: pass/revise/fail routing")
+    _step("planner consumption: pass/revise/fail routing")
     from .agents import CriticAgent
     from .config import REPO_ROOT
     from .schema import ArtifactType, CompositionArtifacts, DesignSpec, LayerNode
@@ -24965,7 +23782,7 @@ def check_critic_planner_consumption() -> None:
 def check_critic_feedback_contract_no_api() -> None:
     """Critic v2 feedback contract: actionable issues, design_feedback input,
     and runner pass gate semantics."""
-    print("[30b/53] critic actionable feedback + runner pass gate")
+    _step("critic actionable feedback + runner pass gate")
     import os
 
     from .agents import CriticAgent
@@ -25273,7 +24090,7 @@ def check_critic_subagent_png_throughput() -> None:
       replayed as plain text (the bug that broke longcat-next dogfood
       on 2026-04-26)
     - the per-turn image cap defers surplus calls to a later turn"""
-    print("[31/53] critic sub-agent: per-turn image cap + vision-message delivery")
+    _step("critic sub-agent: per-turn image cap + vision-message delivery")
     from .agents import CriticAgent
     from .schema import ArtifactType
 
@@ -25402,7 +24219,7 @@ def check_critic_openai_compat_strict_format() -> None:
          (multi-block content), never a chain of N adjacent user
          messages.
     """
-    print("[45/53] critic message format: OpenAI strict-compat invariants")
+    _step("critic message format: OpenAI strict-compat invariants")
     from .agents import CriticAgent
     from .llm_backend import OpenAICompatBackend, ToolCall, TurnResponse
     from .schema import ArtifactType
@@ -25579,7 +24396,7 @@ def _deepcopy_msg(m):
 
 
 def check_openai_compat_5xx_retry_no_api() -> None:
-    print("[45b/53] llm backend: 5xx errors are retryable")
+    _step("llm backend: 5xx errors are retryable")
     from types import SimpleNamespace
 
     from . import llm_backend
@@ -25625,7 +24442,7 @@ def check_openai_compat_5xx_retry_no_api() -> None:
 
 
 def check_openai_compat_timeout_no_retry_no_api() -> None:
-    print("[45c/53] llm backend: explicit non-retryable timeouts are not retried")
+    _step("llm backend: explicit non-retryable timeouts are not retried")
     from . import llm_backend
 
     calls = 0
@@ -25753,7 +24570,7 @@ def _shape_max_pt(shape: "Any") -> int:  # noqa: F821
 
 
 def check_harness_matrix_no_api() -> None:
-    print("[harness-matrix] capability map + outcome taxonomy (no API)")
+    _step("harness-matrix: capability map + outcome taxonomy (no API)")
     import shutil
 
     from .config import REPO_ROOT
@@ -25890,7 +24707,7 @@ def check_archetype_cover_editorial() -> None:
     (title + subtitle + author strip), all backed by TextFrames. When
     the slide carries a `section_number`, the title text picks up the
     `§N · ` prefix from v2.7.2's `_with_section_prefix`."""
-    print("[37/53] archetype cover_editorial: ≥3 textframes + section prefix")
+    _step("archetype cover_editorial: ≥3 textframes + section prefix")
     from .tools.pptx_renderer import _render_slide
 
     title = LayerNode(
@@ -25937,7 +24754,7 @@ def check_archetype_cover_editorial() -> None:
 def check_archetype_evidence_snapshot() -> None:
     """v2.8.1 smoke #38 — `evidence_snapshot` renders one giant number
     (≥200 pt source ⇒ ≥150 pt rendered) plus a footnote textframe."""
-    print("[38/53] archetype evidence_snapshot: huge number + footnote")
+    _step("archetype evidence_snapshot: huge number + footnote")
     from .tools.pptx_renderer import _render_slide
 
     big = LayerNode(
@@ -25978,7 +24795,7 @@ def check_archetype_takeaway_list() -> None:
     """v2.8.1 smoke #39 — `takeaway_list` renders 3 bullet groups
     (marker + body shapes per row), giving ≥6 textframes plus the
     title."""
-    print("[39/53] archetype takeaway_list: 3 bullet groups")
+    _step("archetype takeaway_list: 3 bullet groups")
     from .tools.pptx_renderer import _render_slide
 
     title = LayerNode(
@@ -26024,7 +24841,7 @@ def check_archetype_takeaway_list() -> None:
 def check_archetype_thanks_qa() -> None:
     """v2.8.1 smoke #40 — `thanks_qa` renders a thanks/Q&A headline,
     a contact row, and an optional code link."""
-    print("[40/53] archetype thanks_qa: headline + contact row")
+    _step("archetype thanks_qa: headline + contact row")
     from .tools.pptx_renderer import _render_slide
 
     title = LayerNode(
@@ -26068,7 +24885,7 @@ def check_archetype_fallback_default() -> None:
     the dispatcher falls through to the original default render. Same
     for any Phase 2/3 placeholder. No exceptions; output matches the
     pre-v2.8.1 inline path."""
-    print("[41/53] archetype fallback: default + Phase 2/3 placeholder")
+    _step("archetype fallback: default + Phase 2/3 placeholder")
     from .tools.pptx_renderer import _render_slide
 
     # Case A: default archetype, ordinary slide (no big number, no
@@ -26119,7 +24936,7 @@ def check_archetype_determinism() -> None:
     byte-identical slide XML. Guards against accidental nondeterminism
     (time-based ids, random shape positions) creeping into archetype
     renderers."""
-    print("[42/53] archetype determinism: two renders → identical XML")
+    _step("archetype determinism: two renders → identical XML")
     from xml.etree import ElementTree as ET
     from .tools.pptx_renderer import _render_slide
 
@@ -26192,7 +25009,7 @@ def check_claim_graph_extractor_no_trajectory() -> None:
     """smoke #32: spawn ClaimGraphExtractor with a mock LLMBackend that
     calls report_claim_graph on turn 1. Verify the resulting ClaimGraph has
     the expected fields and does not write training trace JSONL."""
-    print("[32/53] claim_graph extractor: scripted report_claim_graph, no trace JSONL")
+    _step("claim_graph extractor: scripted report_claim_graph, no trace JSONL")
     from .agents import ClaimGraphExtractor
     from .config import REPO_ROOT
     from .schema import ClaimGraph
@@ -26358,7 +25175,7 @@ def check_claim_graph_extractor_no_trajectory() -> None:
 def check_claim_graph_validator_rejects_fabricated_quote() -> None:
     """smoke #33: validate_claim_graph must REJECT an EvidenceNode whose
     raw_quote does not appear in paper_raw_text."""
-    print("[33/53] claim_graph validator: rejects fabricated raw_quote")
+    _step("claim_graph validator: rejects fabricated raw_quote")
     from .schema import (
         ClaimGraph, EvidenceNode, ImplicationNode, MechanismNode, TensionNode,
     )
@@ -26426,7 +25243,7 @@ def check_planner_covers_population() -> None:
     populates `slide.covers` with valid ClaimGraph node ids; the union
     matches the graph's id catalog (i.e. every tension/mechanism/evidence
     is covered by at least one slide)."""
-    print("[34/53] planner: SlideNode.covers populated against claim_graph ids")
+    _step("planner: SlideNode.covers populated against claim_graph ids")
     from .schema import (
         ArtifactType, ClaimGraph, DesignSpec, EvidenceNode,
         ImplicationNode, LayerNode, MechanismNode, TensionNode,
@@ -26864,7 +25681,7 @@ def check_critic_claim_coverage_issue() -> None:
     detects an uncovered tension. Mock the LLM to read the user message,
     then emit a claim_coverage issue. Verify the issue surfaces correctly
     in the CritiqueReport."""
-    print("[35/53] critic: claim_coverage issue when tension uncovered")
+    _step("critic: claim_coverage issue when tension uncovered")
     from .agents import CriticAgent
     from .schema import (
         ArtifactType, ClaimGraph, DesignSpec, LayerNode, MechanismNode,
@@ -26952,7 +25769,7 @@ def check_no_claim_graph_pipeline_degrades() -> None:
     attachment), `_run_claim_graph_extractor` returns None cleanly without
     spawning the extractor, and the runner stores None in
     `ctx.state["claim_graph"]` so the planner degrades to v2.7.3 behavior."""
-    print("[36/53] --no-claim-graph degrades to v2.7.3 cleanly (no errors)")
+    _step("--no-claim-graph degrades to v2.7.3 cleanly (no errors)")
     from .config import REPO_ROOT
     from .runner import _run_claim_graph_extractor
 
@@ -27011,7 +25828,7 @@ def check_claim_graph_lookup_whitespace_tolerance() -> None:
     full max_turns budget on `lookup_paper_section` calls because the
     literal substring search couldn't see content that the validator
     would happily accept once normalized."""
-    print("[43/53] claim_graph lookup: whitespace-tolerant (PDF line-wrap proof)")
+    _step("claim_graph lookup: whitespace-tolerant (PDF line-wrap proof)")
     from .agents.claim_graph_extractor import _extract_paper_excerpt
 
     paper = (
@@ -27065,7 +25882,7 @@ def check_claim_graph_kimi_template_leak_retry() -> None:
     the extractor injects a corrective user reminder and retries instead
     of giving up immediately. Verifies the loop survives one retry and
     can still call report_claim_graph on the next turn."""
-    print("[44/53] claim_graph: Kimi template-leak triggers one retry")
+    _step("claim_graph: Kimi template-leak triggers one retry")
     from .agents import ClaimGraphExtractor
     from .config import REPO_ROOT
     from .llm_backend import ToolCall, TurnResponse
@@ -27210,7 +26027,7 @@ def check_image_backend_fallback_chain() -> None:
     clean ImageResult so the tool emits `obs_ok` exactly as if the
     primary had worked.
     """
-    print("[48/53] image fallback chain: provider_unavailable → fallback fires + non-PA errors propagate")
+    _step("image fallback chain: provider_unavailable → fallback fires + non-PA errors propagate")
     from .image_backend import (
         FallbackImageBackend,
         ImageGenerationError,
@@ -27383,7 +26200,7 @@ def check_image_backend_fallback_chain() -> None:
 def check_image_backend_reference_images_no_api() -> None:
     """Reference-image payload helpers preserve text-only behavior and encode
     image-conditioned requests for all image providers without network calls."""
-    print("[48b/53] image backend reference-image payloads")
+    _step("image backend reference-image payloads")
     from .image_backend import (
         ReferenceImage,
         _gemini_contents,
@@ -27424,7 +26241,7 @@ def check_image_backend_reference_images_no_api() -> None:
 def check_visual_reference_tool_no_api() -> None:
     """generate_visual_reference persists references + state with stubbed image
     generation and vision interpretation for poster, landing, and deck."""
-    print("[48c/53] visual reference tool (stubbed no API)")
+    _step("visual reference tool (stubbed no API)")
     from types import SimpleNamespace
     import importlib
 
@@ -27690,7 +26507,7 @@ def check_export_sanitizer() -> None:
     (empty ``callout_05_a``) defects from the 2026-04-26 longcat-next
     dogfood.
     """
-    print("[49/53] export sanitizer drops placeholders + debug-named empty shapes")
+    _step("export sanitizer drops placeholders + debug-named empty shapes")
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .util.export_sanitizer import sanitize_design_spec
 
@@ -27770,7 +26587,7 @@ def check_slide_alignment_validator() -> None:
       3. Stopword-only title ("Results"): no extractable noun phrases →
          score defaults to 1.0 → no warning.
     """
-    print("[50/53] slide alignment validator scores title vs body (no API)")
+    _step("slide alignment validator scores title vs body (no API)")
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .util.slide_alignment import (
         detect_alignment_warnings,
@@ -27889,7 +26706,7 @@ def check_closing_stub_detector() -> None:
     only — no auto-fix; the planner reads the warning from the tool_result
     payload and fixes on the next iteration.
     """
-    print("[51/53] closing stub detector flags thin last slide")
+    _step("closing stub detector flags thin last slide")
     from .schema import ArtifactType, DesignSpec, LayerNode
     from .tools.composite import _detect_closing_stub
 
@@ -27968,7 +26785,7 @@ def check_closing_stub_detector() -> None:
 
 def check_vlm_transport_image_downsample_no_api() -> None:
     """smoke: ingest VLM payloads compress oversized rasters before upload."""
-    print("[49/53] ingest VLM image transport downsample: oversized PNG → bounded JPEG payload")
+    _step("ingest VLM image transport downsample: oversized PNG → bounded JPEG payload")
     from .util.vlm import VlmImage, _prepare_images_for_transport
 
     noisy = Image.effect_noise((2600, 1800), 96).convert("RGB")
@@ -28005,7 +26822,7 @@ def check_poster_quality_rubric_no_api() -> None:
     """Poster benchmark scoring plumbing — deterministic pre-pass + fake judge
     scores + aggregator, all offline on a tiny PNG fixture.
     """
-    print("poster benchmark scoring plumbing (no API)")
+    _step("poster benchmark scoring plumbing (no API)")
     from PIL import Image, ImageDraw
 
     from .config import REPO_ROOT
@@ -28066,114 +26883,113 @@ def check_poster_quality_rubric_no_api() -> None:
 
 
 def main() -> int:
-    check_imports()
-    check_tool_registry()
-    check_paper_memory_retrieval_no_api()
-    check_pydantic_roundtrip()
-    check_runtime_skills_no_api()
-    check_quality_assets_no_api()
-    check_design_feedback_harness_no_api()
-    check_designer_owned_authored_css_poster_no_api()
-    check_poster_quality_loop_rollup_no_api()
-    check_poster_autopilot_decision_no_api()
-    check_poster_quality_html_reference_no_api()
-    check_poster_dense_synthesis_contract_no_api()
-    check_recovery_title_typography_no_api()
-    check_html_artifact_kernel_no_api()
-    check_paper_project_page_contract_no_api()
-    check_paper_resource_discovery_no_api()
-    check_paper_project_page_render_profile_no_api()
-    check_paper_project_page_enhancer_no_api()
-    check_paper_project_page_panel_split_no_api()
-    check_paper_project_source_id_hydration_no_api()
-    check_paper_page_iteration_review_no_api()
-    check_external_designer_author_no_api()
-    check_resume_run_no_api()
-    check_harness_matrix_no_api()
-    check_poster_repair_feedback_visualization_no_api()
-    check_poster_plan_contract_no_api()
-    check_pdf_visual_ingest_audit_no_api()
-    check_fonts()
-    check_conference_poster_defaults_no_api()
-    check_web_artifact_type_inference_no_api()
-    check_composite_no_api()
-    check_paper_poster_density_composite_fallback_no_api()
-    check_poster_typesetting_patch_no_api()
-    check_identity_header_purity_regression_no_api()
-    check_authored_paper_poster_html_no_api()
-    check_layout_grounder_no_api()
-    check_svg_text_is_vector()
-    check_chat_session_roundtrip()
-    check_edit_layer_no_api()
-    check_apply_design_ops_no_api()
-    check_apply_edits_roundtrip()
-    check_landing_mode()
-    check_design_system_styles()
-    check_landing_with_images()
-    check_deck_mode()
-    check_deck_html_layout_contract()
-    check_reasoning_step_roundtrip()
-    check_ingest_document_markdown()
-    check_ingest_document_image()
-    check_ingest_document_docx()
-    check_ingest_document_identity_logo_pipeline_removed_no_api()
-    check_ingest_document_pptx()
-    check_ingest_document_pdf_structure_fallback()
-    check_ingest_pdf_body_window_no_api()
-    check_pdf_dedup_prefers_clean_major_raster_no_api()
-    check_pdf_protected_anchor_contract_no_api()
-    check_pdf_captioned_visual_discovery_no_api()
-    check_pdf_vector_crop_caption_refinement_no_api()
-    check_sub_figure_registration()
-    check_versioning_no_api()
-    check_provenance_validator()
-    check_section_renumber_policy()
-    check_section_renumber_strip()
-    check_stable_id_notes_after_reorder()
-    check_critic_subagent_no_trajectory()
-    check_critic_subagent_max_turns()
-    check_critic_planner_consumption()
-    check_panel_polish_loop_no_api()
-    check_critic_feedback_contract_no_api()
-    check_critic_subagent_png_throughput()
-    check_critic_openai_compat_strict_format()
-    check_openai_compat_5xx_retry_no_api()
-    check_openai_compat_timeout_no_retry_no_api()
-    check_archetype_cover_editorial()
-    check_archetype_evidence_snapshot()
-    check_archetype_takeaway_list()
-    check_archetype_thanks_qa()
-    check_archetype_fallback_default()
-    check_archetype_determinism()
-
-
-    check_claim_graph_extractor_no_trajectory()
-    check_claim_graph_validator_rejects_fabricated_quote()
-    check_planner_covers_population()
-    check_critic_claim_coverage_issue()
-    check_no_claim_graph_pipeline_degrades()
-    check_claim_graph_lookup_whitespace_tolerance()
-    check_claim_graph_kimi_template_leak_retry()
-    check_export_sanitizer()
-    check_slide_alignment_validator()
-
-
-    check_closing_stub_detector()
-    check_vlm_transport_image_downsample_no_api()
-
-
-    check_image_backend_reference_images_no_api()
-    check_visual_reference_tool_no_api()
-    check_image_backend_fallback_chain()
-    check_poster_quality_rubric_no_api()
+    global _STEP
+    checks = (
+        check_imports,
+        check_tool_registry,
+        check_paper_memory_retrieval_no_api,
+        check_pydantic_roundtrip,
+        check_runtime_skills_no_api,
+        check_quality_assets_no_api,
+        check_design_feedback_harness_no_api,
+        check_designer_owned_authored_css_poster_no_api,
+        check_poster_quality_loop_rollup_no_api,
+        check_poster_autopilot_decision_no_api,
+        check_poster_quality_html_reference_no_api,
+        check_poster_dense_synthesis_contract_no_api,
+        check_recovery_title_typography_no_api,
+        check_html_artifact_kernel_no_api,
+        check_paper_project_page_contract_no_api,
+        check_paper_resource_discovery_no_api,
+        check_paper_project_page_render_profile_no_api,
+        check_paper_project_page_enhancer_no_api,
+        check_paper_project_page_panel_split_no_api,
+        check_paper_project_source_id_hydration_no_api,
+        check_paper_page_iteration_review_no_api,
+        check_external_designer_author_no_api,
+        check_resume_run_no_api,
+        check_harness_matrix_no_api,
+        check_poster_repair_feedback_visualization_no_api,
+        check_poster_plan_contract_no_api,
+        check_pdf_visual_ingest_audit_no_api,
+        check_fonts,
+        check_conference_poster_defaults_no_api,
+        check_web_artifact_type_inference_no_api,
+        check_composite_no_api,
+        check_paper_poster_density_composite_fallback_no_api,
+        check_poster_typesetting_patch_no_api,
+        check_identity_header_purity_regression_no_api,
+        check_authored_paper_poster_html_no_api,
+        check_layout_grounder_no_api,
+        check_svg_text_is_vector,
+        check_chat_session_roundtrip,
+        check_edit_layer_no_api,
+        check_apply_design_ops_no_api,
+        check_apply_edits_roundtrip,
+        check_landing_mode,
+        check_design_system_styles,
+        check_landing_with_images,
+        check_deck_mode,
+        check_deck_html_layout_contract,
+        check_reasoning_step_roundtrip,
+        check_ingest_document_markdown,
+        check_ingest_document_image,
+        check_ingest_document_docx,
+        check_ingest_document_pptx,
+        check_ingest_document_pdf_structure_fallback,
+        check_ingest_pdf_body_window_no_api,
+        check_pdf_dedup_prefers_clean_major_raster_no_api,
+        check_pdf_protected_anchor_contract_no_api,
+        check_pdf_captioned_visual_discovery_no_api,
+        check_pdf_vector_crop_caption_refinement_no_api,
+        check_sub_figure_registration,
+        check_versioning_no_api,
+        check_provenance_validator,
+        check_section_renumber_policy,
+        check_section_renumber_strip,
+        check_stable_id_notes_after_reorder,
+        check_critic_subagent_no_trajectory,
+        check_critic_subagent_max_turns,
+        check_critic_planner_consumption,
+        check_critic_feedback_contract_no_api,
+        check_critic_subagent_png_throughput,
+        check_critic_openai_compat_strict_format,
+        check_openai_compat_5xx_retry_no_api,
+        check_openai_compat_timeout_no_retry_no_api,
+        check_archetype_cover_editorial,
+        check_archetype_evidence_snapshot,
+        check_archetype_takeaway_list,
+        check_archetype_thanks_qa,
+        check_archetype_fallback_default,
+        check_archetype_determinism,
+        check_claim_graph_extractor_no_trajectory,
+        check_claim_graph_validator_rejects_fabricated_quote,
+        check_planner_covers_population,
+        check_critic_claim_coverage_issue,
+        check_no_claim_graph_pipeline_degrades,
+        check_claim_graph_lookup_whitespace_tolerance,
+        check_claim_graph_kimi_template_leak_retry,
+        check_export_sanitizer,
+        check_slide_alignment_validator,
+        check_closing_stub_detector,
+        check_vlm_transport_image_downsample_no_api,
+        check_image_backend_reference_images_no_api,
+        check_visual_reference_tool_no_api,
+        check_image_backend_fallback_chain,
+        check_poster_quality_rubric_no_api,
+    )
+    for index, check in enumerate(checks, start=1):
+        _STEP = (index, len(checks))
+        check()
+    _STEP = None
     print("\n  smoke test passed.")
     print("  artifacts in: out/smoke/, out/smoke_edit/, out/smoke_apply/, "
           "out/smoke_grounder/, out/smoke_landing/, out/smoke_styles/, out/smoke_landing_img/, "
           "out/smoke_deck/, out/smoke_ingest_md/, out/smoke_ingest_image/, "
-          "out/smoke_ingest_docx/, out/smoke_ingest_identity_resolver/, "
+          "out/smoke_ingest_docx/, "
           "out/smoke_ingest_pptx/, "
           "out/smoke_ingest_pdf_fallback/, out/smoke_sub_figs/, "
-          "out/smoke_section_notes/, out/smoke_identity_search/, "
+          "out/smoke_section_notes/, "
           "out/smoke_critic_subagent/, out/smoke_critic_consume/, "
           "out/smoke_claim_graph/, out/smoke_no_claim_graph/, "
           "out/smoke_claim_graph_kimi_leak/")

@@ -243,11 +243,14 @@ def _first_existing(paths: Path | tuple[Path, ...], preferred: tuple[str, ...], 
 
 
 def _find_adjacent_preview(path: Path) -> Path | None:
-    return _first_existing(
-        path.parent,
-        ("preview.png", "final.png", "poster.png", f"{path.stem}.png"),
-        IMAGE_EXTS,
-    )
+    # Only a named preview stands for the HTML. Any other image next to it is
+    # usually one of the poster's own assets (a figure, a logo), so without a
+    # named preview the HTML is rendered instead.
+    for name in ("preview.png", "final.png", "poster.png", f"{path.stem}.png"):
+        candidate = path.parent / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _copy_preview(path: Path, out_dir: Path) -> str:

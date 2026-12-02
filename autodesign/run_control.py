@@ -62,7 +62,6 @@ _PAYLOAD_DIRECTORY_ROOTS = (
     "generated-media",
     "generated_media",
     "html_first",
-    "identity_logo_agent",
     "landing_author",
     "layers",
     "manifests",
@@ -370,7 +369,7 @@ class RunControlStore:
         if initial_state not in {"reserved", "queued"}:
             raise ValueError("initial_state must be 'reserved' or 'queued'")
         control_path = self._control_path(run_id)
-        with self._record_lock(control_path):
+        with self._record_lock(control_path, create=True):
             if control_path.exists():
                 raise InvalidRunTransition(f"run {run_id!r} is already reserved")
             now = time.time()
@@ -645,6 +644,10 @@ class RunControlStore:
             payload = json.loads(control_path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
             raise RunControlError(f"run control does not exist: {control_path.parent.name!r}") from exc
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise RunControlError(f"invalid run control record: {control_path}") from exc
+        if not isinstance(payload, dict):
+            raise RunControlError(f"invalid run control record: {control_path}")
         allowed = {field.name for field in fields(RunControlRecord)}
         values = {name: value for name, value in payload.items() if name in allowed}
         try:
@@ -678,14 +681,28 @@ class RunControlStore:
         return self._run_dir(run_id) / "run_control.json"
 
     @contextmanager
-    def _record_lock(self, control_path: Path) -> Iterator[None]:
-        control_path.parent.mkdir(parents=True, exist_ok=True)
+    def _record_lock(
+        self,
+        control_path: Path,
+        *,
+        create: bool = False,
+    ) -> Iterator[None]:
+        # Only reserve() may create a run directory; every other operation
+        # needs an existing record, so a missing directory means no record.
+        if create:
+            control_path.parent.mkdir(parents=True, exist_ok=True)
         key = str(control_path.resolve())
         with _LOCKS_GUARD:
             local_lock = _LOCKS.setdefault(key, threading.RLock())
         lock_path = control_path.with_name(".run_control.lock")
         with local_lock:
-            with lock_path.open("a+b") as handle:
+            try:
+                handle = lock_path.open("a+b")
+            except FileNotFoundError as exc:
+                raise RunControlError(
+                    f"run control does not exist: {control_path.parent.name!r}",
+                ) from exc
+            with handle:
                 _lock_record_file(handle)
                 try:
                     yield
@@ -704,7 +721,15 @@ def _lock_record_file(handle: BinaryIO) -> None:
             handle.write(b"\0")
             handle.flush()
         handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        # LK_LOCK gives up after ten one-second retries; keep waiting like
+        # the POSIX flock() branch instead of failing a long-held lock.
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EDEADLK:  # EDEADLOCK on Windows
+                    raise
 
 
 def _unlock_record_file(handle: BinaryIO) -> None:

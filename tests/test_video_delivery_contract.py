@@ -1333,7 +1333,7 @@ class VideoArtifactContractTest(unittest.TestCase):
                     "codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p",
                     "width": 1920, "height": 1080,
                     "avg_frame_rate": "30/1", "r_frame_rate": "30/1",
-                    "duration": "360.0", "nb_read_frames": "10800",
+                    "duration": "360.0", "nb_read_packets": "10800",
                 },
                 {"codec_type": "audio", "codec_name": "aac", "duration": "360.0"},
             ],
@@ -1364,7 +1364,7 @@ class VideoArtifactContractTest(unittest.TestCase):
 
         truncated_probe = json.loads(json.dumps(valid_probe))
         truncated_probe["streams"][0]["duration"] = "120.0"
-        truncated_probe["streams"][0]["nb_read_frames"] = "3600"
+        truncated_probe["streams"][0]["nb_read_packets"] = "3600"
         truncated_probe["streams"][1]["duration"] = "10.0"
         run_mock.return_value = subprocess.CompletedProcess(
             [], 0, json.dumps(truncated_probe), ""
@@ -1387,7 +1387,7 @@ class VideoArtifactContractTest(unittest.TestCase):
                     "codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p",
                     "width": 1920, "height": 1080,
                     "avg_frame_rate": "30/1", "r_frame_rate": "30/1",
-                    "duration": "360.0", "nb_read_frames": "10800",
+                    "duration": "360.0", "nb_read_packets": "10800",
                 },
                 {"codec_type": "audio", "codec_name": "aac", "duration": "360.0"},
                 {

@@ -1545,7 +1545,7 @@ def _layout_signature_is_identity(block: dict[str, Any]) -> bool:
         str(block.get(key) or "")
         for key in ("role", "source", "source_id", "asset_type", "block_id")
     ).lower()
-    return "identity" in haystack or "academic_identity_search" in haystack
+    return "identity" in haystack
 
 
 def _quantized_bbox(raw: Any, cw: int, ch: int) -> tuple[int, int, int, int]:
@@ -2947,7 +2947,7 @@ def _is_identity_dom_layer(layer: dict[str, Any]) -> bool:
         str(layer.get(key) or "")
         for key in ("layer_id", "role", "source", "source_id", "asset_type")
     ).lower()
-    return "identity" in haystack or "academic_identity_search" in haystack
+    return "identity" in haystack
 
 
 def _final_json_path(run_dir: Path, filename: str) -> Path | None:
@@ -3952,7 +3952,15 @@ def _generate_case(
         status["generation_timeout_seconds"] = timeout_s
         if killed_process_group:
             status["killed_process_group"] = True
-    if proc.returncode != 0 or run_dir is None:
+    # `autodesign.cli run` prints its "Terminal:" summary only after a run has
+    # completed, then exits 1 for every terminal status other than pass (e.g. a
+    # finished `revise`). That exit code is the run's verdict, not a crash.
+    completed_non_pass = (
+        proc.returncode == 1
+        and not timed_out
+        and re.search(r"Terminal:\s+[A-Za-z_]+", log_text) is not None
+    )
+    if (proc.returncode != 0 and not completed_non_pass) or run_dir is None:
         print(f"generation failed for {case.slug}; see {log_path}", file=sys.stderr)
     if run_dir is None:
         return {
@@ -3963,7 +3971,7 @@ def _generate_case(
             "error": "generation failed before reporting a run directory",
             **status,
         }
-    if proc.returncode != 0:
+    if proc.returncode != 0 and not completed_non_pass:
         if bool(status.get("generation_timeout")):
             status["error"] = _generation_error_summary(log_text)
         else:
@@ -4936,10 +4944,11 @@ def _candidate_content_value_profile(candidate: dict[str, Any] | None) -> dict[s
     elif profile_name == "gui_video_benchmark":
         native_reconstruction = _clamp01(native_reconstruction + 0.08 * caption_score)
 
+    # Only placed source assets count as source-backed; the selected count is the
+    # denominator, so a selected-but-unplaced figure lowers the ratio.
     source_backed = max(
         _safe_float_any(paper_poster.get("source_backed_dom_image_count"), 0.0),
         _safe_float_any(paper_poster.get("selected_source_asset_dom_placed_count"), 0.0),
-        _safe_float_any(paper_poster.get("selected_source_asset_count"), 0.0),
     )
     selected_source_total = max(
         1.0,

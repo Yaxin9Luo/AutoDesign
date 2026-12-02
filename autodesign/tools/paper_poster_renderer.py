@@ -23,9 +23,12 @@ from ..config import effective_poster_harness_mode
 from ..util.io import sha256_file
 from ..util.browser_render import (
     BrowserRenderResult,
+    _close_page,
+    chromium_browser,
     downsample_image_to_max_edge,
     export_html_pdf,
     screenshot_html,
+    shared_chromium,
 )
 from ..util.math_typesetting import (
     collect_autodesign_math_status,
@@ -237,55 +240,63 @@ def render_authored_paper_poster(
         ),
         encoding="utf-8",
     )
-    authored_dom_fit = _apply_authored_paper_poster_dom_fit_pass(
-        html_path,
-        spec=spec,
-        frame=frame,
-        timeout_ms=timeout_ms,
-    )
-
-    preview = screenshot_html(
-        html_path,
-        preview_path,
-        viewport_width=cw,
-        viewport_height=ch,
-        selector=".paper-poster",
-        max_edge=getattr(ctx.settings, "poster_preview_max_edge", None),
-        timeout_ms=timeout_ms,
-    )
-    preview_fallback_used = bool(preview.warnings)
-    if preview.warnings:
-        _write_preview_fallback(spec, frame, preview_path, sanitized=sanitized)
-        scale, width_px, height_px = downsample_image_to_max_edge(
-            preview_path,
-            getattr(ctx.settings, "poster_preview_max_edge", None),
+    # One Chromium serves the DOM fit pass, preview, PDF and DOM audit. The
+    # poster gate audit below starts its own Playwright, so it runs after
+    # this block has closed the shared one.
+    with shared_chromium() as browser:
+        authored_dom_fit = _apply_authored_paper_poster_dom_fit_pass(
+            html_path,
+            spec=spec,
+            frame=frame,
+            timeout_ms=timeout_ms,
+            browser=browser,
         )
-        preview.scale = scale
-        preview.width_px = width_px
-        preview.height_px = height_px
 
-    pdf = export_html_pdf(
-        html_path,
-        pdf_path,
-        viewport_width=cw,
-        viewport_height=ch,
-        page_width=f"{size['width_mm']:.4f}mm",
-        page_height=f"{size['height_mm']:.4f}mm",
-        fallback_pngs=[preview_path],
-        enforce_single_page=True,
-        canvas_selector=".paper-poster",
-        canvas_width_px=cw,
-        canvas_height_px=ch,
-        timeout_ms=timeout_ms,
-    )
-    dom_audit = audit_authored_paper_poster_dom(
-        html_path,
-        spec=spec,
-        frame=frame,
-        sanitized=sanitized,
-        ctx=ctx,
-        timeout_ms=timeout_ms,
-    )
+        preview = screenshot_html(
+            html_path,
+            preview_path,
+            viewport_width=cw,
+            viewport_height=ch,
+            selector=".paper-poster",
+            max_edge=getattr(ctx.settings, "poster_preview_max_edge", None),
+            timeout_ms=timeout_ms,
+            browser=browser,
+        )
+        preview_fallback_used = bool(preview.warnings)
+        if preview.warnings:
+            _write_preview_fallback(spec, frame, preview_path, sanitized=sanitized)
+            scale, width_px, height_px = downsample_image_to_max_edge(
+                preview_path,
+                getattr(ctx.settings, "poster_preview_max_edge", None),
+            )
+            preview.scale = scale
+            preview.width_px = width_px
+            preview.height_px = height_px
+
+        pdf = export_html_pdf(
+            html_path,
+            pdf_path,
+            viewport_width=cw,
+            viewport_height=ch,
+            page_width=f"{size['width_mm']:.4f}mm",
+            page_height=f"{size['height_mm']:.4f}mm",
+            fallback_pngs=[preview_path],
+            enforce_single_page=True,
+            canvas_selector=".paper-poster",
+            canvas_width_px=cw,
+            canvas_height_px=ch,
+            timeout_ms=timeout_ms,
+            browser=browser,
+        )
+        dom_audit = audit_authored_paper_poster_dom(
+            html_path,
+            spec=spec,
+            frame=frame,
+            sanitized=sanitized,
+            ctx=ctx,
+            timeout_ms=timeout_ms,
+            browser=browser,
+        )
     _audit_source_asset_bindings(dom_audit, ctx, sanitized)
     _augment_preview_pixel_audit(
         dom_audit,
@@ -540,6 +551,7 @@ def audit_authored_paper_poster_dom(
     sanitized: _SanitizedHtml,
     ctx: Any | None = None,
     timeout_ms: int = 15_000,
+    browser: Any | None = None,
 ) -> dict[str, Any]:
     canvas = getattr(spec, "canvas", {}) or {}
     cw = int(canvas.get("w_px") or 0)
@@ -551,15 +563,14 @@ def audit_authored_paper_poster_dom(
     backend = "static"
 
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa: F401
     except Exception as e:
         warnings.append(f"playwright_unavailable: {type(e).__name__}: {e}")
         return _dom_audit_payload(findings, warnings, metrics, dom_layers, backend=backend)
 
     try:
-        with sync_playwright() as p:
-            browser = _launch_chromium_for_audit(p)
-            page = browser.new_page(
+        with chromium_browser(browser) as active:
+            page = active.new_page(
                 viewport={"width": max(1, cw), "height": max(1, ch)},
                 device_scale_factor=1,
             )
@@ -753,7 +764,7 @@ def audit_authored_paper_poster_dom(
             )
             if isinstance(data, dict):
                 data["math"] = math_status
-            browser.close()
+            _close_page(page)
         backend = "playwright"
     except Exception as e:
         warnings.append(f"playwright_dom_audit_failed: {type(e).__name__}: {e}")
@@ -949,6 +960,7 @@ def _apply_authored_paper_poster_dom_fit_pass(
     spec: Any,
     frame: Any,
     timeout_ms: int = 15_000,
+    browser: Any | None = None,
 ) -> dict[str, Any]:
     """Append deterministic CSS repairs for fit-only authored DOM defects."""
     canvas = getattr(spec, "canvas", {}) or {}
@@ -967,15 +979,14 @@ def _apply_authored_paper_poster_dom_fit_pass(
         return result
 
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa: F401
     except Exception as e:
         result["warnings"].append(f"playwright_unavailable: {type(e).__name__}: {e}")
         return result
 
     try:
-        with sync_playwright() as p:
-            browser = _launch_chromium_for_audit(p)
-            page = browser.new_page(
+        with chromium_browser(browser) as active:
+            page = active.new_page(
                 viewport={"width": max(1, cw), "height": max(1, ch)},
                 device_scale_factor=1,
             )
@@ -983,7 +994,7 @@ def _apply_authored_paper_poster_dom_fit_pass(
             page.goto(html_path.resolve().as_uri(), wait_until="load", timeout=timeout_ms)
             wait_for_autodesign_math(page, timeout_ms=min(3000, timeout_ms))
             data = page.evaluate(_AUTHORED_DOM_FIT_SNAPSHOT_JS)
-            browser.close()
+            _close_page(page)
         result["backend"] = "playwright"
     except Exception as e:
         result["warnings"].append(f"playwright_dom_fit_failed: {type(e).__name__}: {e}")
@@ -5055,7 +5066,7 @@ def _looks_like_source_paper_image(block_id: str, src: str, block: dict[str, Any
         block.get("identity_asset_id"),
         block.get("identity_asset_role"),
     )).lower()
-    if block.get("is_identity_asset") or "identity" in identity_text or "academic_identity_search" in identity_text:
+    if block.get("is_identity_asset") or "identity" in identity_text:
         return False
     text = " ".join(str(value or "") for value in (
         block_id,
@@ -5922,13 +5933,3 @@ def _finding(
     if evidence:
         finding["evidence"] = evidence
     return finding
-
-
-def _launch_chromium_for_audit(p: Any) -> Any:
-    try:
-        return p.chromium.launch(args=["--no-sandbox"])
-    except Exception as primary:
-        try:
-            return p.chromium.launch(channel="chrome", args=["--no-sandbox"])
-        except Exception as secondary:
-            raise RuntimeError(f"{primary}; chrome_channel_failed: {secondary}") from secondary

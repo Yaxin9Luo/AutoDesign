@@ -45,7 +45,12 @@ from .run_worker_protocol import (
     parse_worker_result_json,
     sensitive_values,
 )
-from .util.logging import RedactingLogWriter, append_jsonl_event, read_jsonl_events
+from .util.logging import (
+    RedactingLogWriter,
+    _decode_jsonl_prefix,
+    append_jsonl_event,
+    read_jsonl_events,
+)
 
 
 _WORKER_EXIT_VERSION = 1
@@ -473,6 +478,9 @@ class RunSupervisor:
         self._request_kinds: dict[str, str] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
         self._event_relay_locks: dict[str, asyncio.Lock] = {}
+        # Terminal runs whose recovery already verified no surviving process
+        # and committed the terminal event, keyed to the record revision.
+        self._recovered_terminal_revisions: dict[str, int] = {}
         self._windows_jobs: dict[str, WindowsJob] = {}
         self._broadcasted_event_ids: set[str] = set()
 
@@ -1054,6 +1062,12 @@ class RunSupervisor:
             and existing.process.returncode is None
         ):
             return existing
+        if (
+            existing is None
+            and record.state in {"completed", "failed", "cancelled"}
+            and self._recovered_terminal_revisions.get(run_id) == record.revision
+        ):
+            return None
         if existing is not None:
             monitor_task = getattr(existing, "monitor_task", None)
             if monitor_task is not None and not monitor_task.done():
@@ -1069,7 +1083,11 @@ class RunSupervisor:
                             monitor_task,
                             timeout=max(0.05, self._grace_s),
                         )
-                    except (asyncio.CancelledError, asyncio.TimeoutError):
+                    except asyncio.CancelledError:
+                        current_task = asyncio.current_task()
+                        if current_task is not None and current_task.cancelling():
+                            raise
+                    except asyncio.TimeoutError:
                         pass
                 except asyncio.CancelledError:
                     if not monitor_task.cancelled():
@@ -1181,7 +1199,21 @@ class RunSupervisor:
                     self._release_active_run(run_id)
             if terminal_event is not None:
                 await self._broadcast_once(terminal_event)
+                if (
+                    self._event_sink is None
+                    or str(terminal_event.get("event_id") or "")
+                    in self._broadcasted_event_ids
+                ):
+                    self._remember_recovered_terminal(run_id)
+        elif record.state in {"completed", "failed", "cancelled"}:
+            self._remember_recovered_terminal(run_id)
         return None
+
+    def _remember_recovered_terminal(self, run_id: str) -> None:
+        """Skip repeat process sweeps for a run already recovered cleanly."""
+        record = self.control_store.read(run_id)
+        if record.state in {"completed", "failed", "cancelled"}:
+            self._recovered_terminal_revisions[run_id] = record.revision
 
     async def _terminate_recovered_worker(
         self,
@@ -1678,14 +1710,15 @@ class RunSupervisor:
             and current.state not in {"cancelling", "cancelled"}
         ):
             secrets = sensitive_values(request)
+            # Video-export-retry requests carry `runs_dir` instead of `settings`.
+            request_settings = getattr(request, "settings", None)
+            request_roots = (
+                (Path(request_settings.repo_root), Path(request_settings.out_dir))
+                if request_settings is not None
+                else (Path(request.runs_dir),)
+            )
             internal_paths = tuple(
-                str(value)
-                for value in {
-                    Path.home(),
-                    Path(request.settings.repo_root),
-                    Path(request.settings.out_dir),
-                    run_dir,
-                }
+                str(value) for value in {Path.home(), *request_roots, run_dir}
             )
             exit_diagnostic = _build_worker_exit_diagnostic(
                 returncode=returncode,
@@ -1766,8 +1799,13 @@ class RunSupervisor:
         last_worker_seq = 0
         relayed = 0
         relay_lock = self._event_relay_locks.setdefault(run_id, asyncio.Lock())
+        read_position: tuple[tuple[int, int] | None, int] = (None, 0)
         while True:
-            for event in read_jsonl_events(path):
+            new_events, read_position = _read_appended_jsonl_events(
+                path,
+                read_position,
+            )
+            for event in new_events:
                 event_id = event.get("event_id")
                 sequence = event.get("seq")
                 event_name = event.get("event")
@@ -1970,6 +2008,30 @@ def _has_recoverable_worker_result(path: Path, run_id: str) -> bool:
     except (OSError, ProtocolError, AttributeError):
         return False
     return True
+
+
+def _read_appended_jsonl_events(
+    path: Path,
+    position: tuple[tuple[int, int] | None, int],
+) -> tuple[list[dict[str, Any]], tuple[tuple[int, int] | None, int]]:
+    """Decode complete events appended since ``position`` (file identity, offset).
+
+    Same prefix rule as ``read_jsonl_events``; a replaced or shrunken file is
+    read again from the start.
+    """
+    identity, offset = position
+    try:
+        with path.open("rb") as handle:
+            status = os.fstat(handle.fileno())
+            current_identity = (status.st_dev, status.st_ino)
+            if current_identity != identity or status.st_size < offset:
+                offset = 0
+            handle.seek(offset)
+            raw = handle.read()
+    except FileNotFoundError:
+        return [], (None, 0)
+    events, consumed = _decode_jsonl_prefix(raw)
+    return events, (current_identity, offset + consumed)
 
 
 async def _kill_unreleased_worker(process: asyncio.subprocess.Process) -> None:

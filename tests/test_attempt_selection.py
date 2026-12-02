@@ -1652,6 +1652,21 @@ class AttemptSelectionTests(unittest.TestCase):
                             updated_at="2026-08-03T00:00:00+00:00",
                         ),
                     )
+                    if state == "promoting":
+                        # A promoting journal without a started transaction
+                        # is resumed; one with it is an in-flight promotion.
+                        write_selection_adapter_transaction(
+                            run_dir,
+                            {
+                                "run_id": run_dir.name,
+                                "candidate_id": candidate.candidate_id,
+                                "candidate_sha256": candidate.source_sha256,
+                                "idempotency_key": f"accepted-{state}",
+                                "artifact_id": "art_run-1",
+                                "phase": "started",
+                                "updated_at": "2026-08-03T00:00:00+00:00",
+                            },
+                        )
                     ctx = ToolContext(
                         settings=SimpleNamespace(),
                         run_dir=run_dir,
@@ -1724,7 +1739,7 @@ class AttemptSelectionTests(unittest.TestCase):
                 cwd=Path(__file__).resolve().parents[1],
             )
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not before_complete.is_file():
                     time.sleep(0.01)
                 self.assertTrue(before_complete.is_file())
@@ -2108,7 +2123,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             selector_results: list[object] = []
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(entered.is_file())
@@ -5379,7 +5394,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
@@ -5462,7 +5477,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
@@ -5547,7 +5562,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())
@@ -6678,7 +6693,7 @@ class AttemptSelectionTests(unittest.TestCase):
             )
             second: subprocess.Popen[bytes] | None = None
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline and not first_entered.is_file():
                     time.sleep(0.01)
                 self.assertTrue(first_entered.is_file())

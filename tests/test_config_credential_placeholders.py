@@ -96,6 +96,18 @@ class ConfigCredentialPlaceholderTest(unittest.TestCase):
 
         self.assertEqual(settings.designer_model, "openai/gpt-5.5")
 
+    def test_anthropic_only_ingest_default_is_a_model_the_web_catalog_offers(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"ANTHROPIC_API_KEY": "test-anthropic-key"},
+            clear=True,
+        ):
+            settings = load_settings()
+
+        catalog = (ROOT / "web" / "src" / "lib" / "catalog.ts").read_text(encoding="utf-8")
+        self.assertEqual(settings.ingest_model, "claude-sonnet-4-6")
+        self.assertIn(f'"{settings.ingest_model}"', catalog)
+
 
 if __name__ == "__main__":
     unittest.main()

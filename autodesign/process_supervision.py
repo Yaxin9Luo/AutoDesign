@@ -1364,6 +1364,11 @@ def _shim_main(args: argparse.Namespace) -> int:
     if cwd is not None:
         os.chdir(cwd)
     target_env = os.environ if env is None else {str(key): str(value) for key, value in env.items()}
+    if os.name == "nt":
+        # Windows exec* starts a new process and exits this one, so the
+        # registered shim identity would vanish while the command still runs.
+        # Stay alive as its parent (inside the same job) and relay its code.
+        return subprocess.call(command, env=target_env)
     os.execvpe(command[0], command, target_env)
     return 75
 

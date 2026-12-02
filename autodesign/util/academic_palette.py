@@ -298,34 +298,6 @@ _FALLBACK_PALETTES: list[dict[str, Any]] = [{'avoid_keywords': ['avoid cardinal 
   'selection_keywords': ['deep cyan', 'cyan blue', 'cool blue', 'technical cyan'],
   'tone_tags': ['cool', 'clear', 'technical', 'high contrast'],
   'use_when': 'Cool cyan-blue with stronger contrast than pale blue.'}]
-_KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("plum_sage", (
-        "cvpr", "computer vision", "segmentation", "detection",
-        "visual recognition", "object detection", "instance segmentation",
-        "semantic segmentation", "ocr", "图像识别", "目标检测", "分割",
-    )),
-    ("teal_coral", (
-        "theory", "math", "mathematical", "optimization", "optimisation",
-        "graph", "algorithm", "formal", "proof", "theorem", "complexity",
-        "self-supervised", "self supervised", "pretraining", "pre-training",
-        "rotation", "patch rotation", "patch token", "patchrot", "patch",
-        "理论", "数学", "优化",
-        "图算法", "算法", "证明",
-    )),
-    ("tangerine_blue", (
-        "language", "nlp", "llm", "large language", "attention", "transformer",
-        "reasoning", "agent", "retrieval", "rag", "语言", "大模型", "注意力",
-    )),
-    ("lavender_forest", (
-        "system", "systems", "hardware", "infrastructure", "robotics", "robot",
-        "training pipeline", "pipeline", "distributed", "compiler", "accelerator",
-        "compute", "serving", "工程", "系统", "硬件", "机器人", "训练",
-    )),
-    ("blossom_teal", (
-        "bio", "medical", "medicine", "clinical", "health", "biomed",
-        "biomedical", "biology", "genomics", "医疗", "生物",
-    )),
-)
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+", re.I)
 _LATIN_PHRASE_SEPARATOR = r"[\s_\-+\/&]+"
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
@@ -337,22 +309,6 @@ _NEGATION_TOKEN_RE = re.compile(
 _NEGATION_HARD_BOUNDARY_RE = re.compile(r"[.!?。！？\n\r;；]")
 _NEGATION_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather|choose|select|prefer)\b", re.I)
 _NEGATION_USE_RE = re.compile(r"\buse\b", re.I)
-_GENERIC_SELECTION_KEYWORDS = {
-    "academic",
-    "analysis",
-    "architecture",
-    "conference",
-    "data",
-    "dense",
-    "evaluation",
-    "formal",
-    "method",
-    "poster",
-    "result",
-    "results",
-    "science",
-    "scientific",
-}
 
 
 class AcademicPaletteCatalogError(RuntimeError):
@@ -756,20 +712,6 @@ def _explicit_palette_id(text: str, palettes: dict[str, dict[str, Any]]) -> str:
     return ""
 
 
-def _rank_palette_ids(
-    library: dict[str, Any],
-    palettes: dict[str, dict[str, Any]],
-    text: str,
-) -> list[str]:
-    ranked = _rank_palette_scores(library, palettes, paper_text=text, raw_text="")
-    ranked_ids = [palette_id for palette_id, _score, _matches, _metadata in ranked]
-    if ranked_ids:
-        return ranked_ids
-    default_id = str(library.get("default_palette_id") or DEFAULT_PALETTE_ID)
-    canonical = [str(item.get("id") or "") for item in library.get("palettes") or []]
-    return [item for item in [default_id, *canonical] if item in palettes]
-
-
 def _random_palette_id(
     library: dict[str, Any],
     palettes: dict[str, dict[str, Any]],
@@ -824,153 +766,10 @@ def _palette_is_excluded(text: str, palette_id: str, palette: dict[str, Any]) ->
     )
 
 
-def _rank_palette_scores(
-    library: dict[str, Any],
-    palettes: dict[str, dict[str, Any]],
-    *,
-    paper_text: str,
-    raw_text: str,
-) -> list[tuple[str, int, list[str], dict[str, Any]]]:
-    scored: list[tuple[str, int, int, list[str], dict[str, Any]]] = []
-    for index, palette in enumerate(library.get("palettes") or []):
-        palette_id = str(palette.get("id") or "")
-        if palette_id not in palettes:
-            continue
-        metadata = _palette_selection_metadata(palette, paper_text=paper_text, raw_text=raw_text)
-        score = int(metadata.get("selection_score") or 0)
-        matches = [
-            str(item)
-            for item in (metadata.get("selection_matches") or [])
-            if str(item or "").strip()
-        ]
-        scored.append((palette_id, score, index, matches, metadata))
-    scored.sort(key=lambda item: (-item[1], item[2]))
-    return [
-        (palette_id, score, matches, metadata)
-        for palette_id, score, _index, matches, metadata in scored
-    ]
-
-
-def _palette_selection_score(palette: dict[str, Any], text: str) -> tuple[int, list[str]]:
-    metadata = _scored_palette_text(
-        palette,
-        str(text or ""),
-        include_tone_tags=False,
-    )
-    return int(metadata.get("score") or 0), list(metadata.get("matches") or [])
-
-
-def _palette_selection_metadata(
-    palette: dict[str, Any],
-    *,
-    paper_text: str,
-    raw_text: str,
-) -> dict[str, Any]:
-    paper = _scored_palette_text(palette, str(paper_text or ""), include_tone_tags=False)
-    raw = _scored_palette_text(palette, str(raw_text or ""), include_tone_tags=True)
-    paper_score = int(paper.get("score") or 0)
-    raw_score = int(raw.get("score") or 0)
-    matches = list(dict.fromkeys([
-        *(str(item) for item in (raw.get("matches") or []) if str(item or "").strip()),
-        *(str(item) for item in (paper.get("matches") or []) if str(item or "").strip()),
-    ]))
-    return {
-        "selection_score": paper_score + raw_score,
-        "paper_selection_score": paper_score,
-        "raw_selection_score": raw_score,
-        "selection_matches": matches[:12],
-    }
-
-
-def _scored_palette_text(
-    palette: dict[str, Any],
-    text: str,
-    *,
-    include_tone_tags: bool,
-) -> dict[str, Any]:
-    raw_text = str(text or "")
-    if not raw_text.strip():
-        return {"score": 0, "matches": []}
-    avoid_matches = [
-        keyword for keyword in _normalize_string_list(palette.get("avoid_keywords"))
-        if _contains_active_phrase(raw_text, keyword)
-    ]
-    if avoid_matches:
-        return {"score": -100, "matches": avoid_matches[:4]}
-    matches: list[str] = []
-    score = 0
-    weighted_sources: list[tuple[int, list[str]]] = [
-        (4, _palette_selection_keywords(palette)),
-        (3, _palette_selection_domain_tags(palette)),
-    ]
-    if include_tone_tags:
-        weighted_sources.append((3, _palette_selection_tone_tags(palette)))
-    for weight, keywords in weighted_sources:
-        for keyword in keywords:
-            if keyword in matches:
-                continue
-            if _contains_active_phrase(raw_text, keyword):
-                matches.append(keyword)
-                score += weight
-    return {"score": score, "matches": matches}
-
-
-def _palette_selection_keywords(palette: dict[str, Any]) -> list[str]:
-    palette_id = str(palette.get("id") or "")
-    keywords = _normalize_string_list(palette.get("selection_keywords"))
-    for rule_palette_id, rule_keywords in _KEYWORD_RULES:
-        if rule_palette_id == palette_id:
-            keywords.extend(rule_keywords)
-            break
-    color_label_keys = _palette_color_label_keys(palette)
-    return list(dict.fromkeys(
-        keyword
-        for item in keywords
-        for keyword in [str(item).strip()]
-        if (
-            keyword
-            and keyword.strip().lower() not in _GENERIC_SELECTION_KEYWORDS
-            and _palette_label_key(keyword) not in color_label_keys
-        )
-    ))
-
-
-def _palette_selection_domain_tags(palette: dict[str, Any]) -> list[str]:
-    return [
-        keyword
-        for keyword in _normalize_string_list(palette.get("domain_tags"))
-        if keyword.strip().lower() not in _GENERIC_SELECTION_KEYWORDS
-    ]
-
-
-def _palette_selection_tone_tags(palette: dict[str, Any]) -> list[str]:
-    return [
-        keyword
-        for keyword in _normalize_string_list(palette.get("tone_tags"))
-        if keyword.strip().lower() not in _GENERIC_SELECTION_KEYWORDS
-    ]
-
-
-def _palette_color_label_keys(palette: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    for value in (palette.get("id"), palette.get("name")):
-        tokens = _LATIN_TOKEN_RE.findall(str(value or "").lower())
-        for token in tokens:
-            keys.add(_palette_label_key(token))
-        for start in range(len(tokens)):
-            for end in range(start + 2, min(len(tokens), start + 3) + 1):
-                keys.add(_palette_label_key(" ".join(tokens[start:end])))
-    return {key for key in keys if key}
-
-
 def _selection_text(raw_brief: str, manifest: dict[str, Any], recommended_text_units: dict[str, Any]) -> str:
     pieces = _selection_text_pieces(manifest, recommended_text_units)
     pieces.append(raw_brief)
     return ". ".join(str(piece) for piece in pieces if str(piece or "").strip())
-
-
-def _paper_selection_text(manifest: dict[str, Any], recommended_text_units: dict[str, Any]) -> str:
-    return ". ".join(str(piece) for piece in _selection_text_pieces(manifest, recommended_text_units) if str(piece or "").strip())
 
 
 def _selection_text_pieces(manifest: dict[str, Any], recommended_text_units: dict[str, Any]) -> list[str]:
@@ -1242,12 +1041,6 @@ def _is_negated_match(text: str, start: int) -> bool:
             continue
         return True
     return False
-
-
-def _contains_phrase(text: str, phrase: str) -> bool:
-    if not phrase:
-        return False
-    return _contains_active_phrase(text, phrase)
 
 
 def _normalize_hex(value: Any) -> str:

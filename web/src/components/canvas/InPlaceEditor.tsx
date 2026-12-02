@@ -62,6 +62,15 @@ type ImageReplacementAsset = {
   layer_id?: string;
 };
 
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === "input"
+    || tag === "textarea"
+    || tag === "select"
+    || target.isContentEditable;
+}
+
 export function InPlaceEditor({ iframe, scale = 1 }: Props) {
   const updateLayer = useApp((s) => s.updateLayer);
   const recordHtmlLayoutPatch = useApp((s) => s.recordHtmlLayoutPatch);
@@ -81,6 +90,17 @@ export function InPlaceEditor({ iframe, scale = 1 }: Props) {
   const [activeEl, setActiveEl] = useState<HTMLElement | null>(null);
   const canUndoHtml = htmlHistoryTick >= 0 && htmlHistoryRef.current.past.length > 0;
   const canRedoHtml = htmlHistoryTick >= 0 && htmlHistoryRef.current.future.length > 0;
+  // Snapshots hold one artifact's HTML and pending edits. Once another
+  // artifact (or a saved version) is on the canvas, restoring them would
+  // paint the old HTML into it, so the history starts over.
+  const artifactKey = useApp((s) => {
+    const conv = s.conversations[s.current_conversation_id];
+    return `${s.current_conversation_id}\u0000${conv?.active_artifact_id ?? ""}`;
+  });
+  useEffect(() => {
+    htmlHistoryRef.current = { past: [], future: [] };
+    setHtmlHistoryTick((tick) => tick + 1);
+  }, [artifactKey]);
 
   const currentPendingEdits = (): PendingEditsPayload | undefined => {
     const state = useApp.getState();
@@ -526,13 +546,16 @@ export function InPlaceEditor({ iframe, scale = 1 }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
-      if ((e.metaKey || e.ctrlKey) && key === "z") {
+      // Undo/redo typed in the chat composer or a settings field belongs to
+      // that field, not to the poster.
+      const typing = isTypingTarget(e.target);
+      if (!typing && (e.metaKey || e.ctrlKey) && key === "z") {
         e.preventDefault();
         if (e.shiftKey) redoHtmlEdit();
         else undoHtmlEdit();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && key === "y") {
+      if (!typing && (e.metaKey || e.ctrlKey) && key === "y") {
         e.preventDefault();
         redoHtmlEdit();
         return;

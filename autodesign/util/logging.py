@@ -1,40 +1,29 @@
 """Minimal structured logger — every event is a single JSON-able line.
 
-In addition to the always-on stderr emission, `log()` supports a
-per-run pub/sub channel so the FastAPI shim can stream phase progress
-to the browser via SSE without bloating the runner with explicit
-callbacks.
+In addition to the always-on stderr emission, `log()` appends events logged
+inside `run_context(run_id, run_dir)` to the run's durable JSONL event file,
+which the web server streams to the browser.
 
 Usage:
 
-    from .util.logging import log, run_context, subscribe, unsubscribe
+    from .util.logging import log, run_context
 
     # In a long-running run (e.g. PipelineRunner.run):
-    with run_context(run_id):
+    with run_context(run_id, run_dir):
         log("designer.start")           # auto-tagged with run_id
         log("composite.done", ...)     # ditto
-
-    # In the FastAPI shim:
-    q = subscribe(run_id)
-    try:
-        while True:
-            event = q.get(timeout=2)   # thread-safe Queue
-            ...
-    finally:
-        unsubscribe(run_id, q)
 """
 
 from __future__ import annotations
 
-from collections import deque
 import codecs
 import json
 import os
-import queue
 import sys
 import threading
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -56,12 +45,10 @@ _redaction_values_var: ContextVar[tuple[str, ...]] = ContextVar(
     "autodesign_log_redaction_values", default=(),
 )
 
-_subscribers: dict[str, list[queue.Queue]] = {}
-_event_history: dict[str, deque[dict[str, Any]]] = {}
-_EVENT_HISTORY_LIMIT = 500
-_subs_lock = threading.Lock()
 _events_lock = threading.Lock()
-_event_file_cache: dict[str, tuple[int, int, dict[str, dict[str, Any]]]] = {}
+# Per event file: (stat signature after our last write, last seq, events by id).
+# Lets an append skip re-reading the whole file when nobody else wrote to it.
+_event_file_cache: dict[str, tuple[tuple[int, int, int, int], int, dict[str, dict[str, Any]]]] = {}
 
 
 def log(event: str, **kw: Any) -> None:
@@ -80,18 +67,7 @@ def log(event: str, **kw: Any) -> None:
     rid = kw.get("run_id") or _run_id_var.get()
     if not rid:
         return
-    canonical = _append_run_event(rid, payload)
-    run_event = {"run_id": rid, **canonical}
-    with _subs_lock:
-        _event_history.setdefault(rid, deque(maxlen=_EVENT_HISTORY_LIMIT)).append(run_event)
-        subs = list(_subscribers.get(rid, ()))
-    for q in subs:
-        try:
-            # Non-blocking: drop events when a subscriber is too slow
-            # rather than back-pressuring the agent.
-            q.put_nowait(run_event)
-        except queue.Full:
-            pass
+    _append_run_event(rid, payload)
 
 
 @contextmanager
@@ -149,31 +125,6 @@ def worker_run_context(
         yield
 
 
-def subscribe(run_id: str, *, maxsize: int = 1024, replay: bool = True) -> queue.Queue:
-    q: queue.Queue = queue.Queue(maxsize=maxsize)
-    with _subs_lock:
-        _subscribers.setdefault(run_id, []).append(q)
-        replay_events = list(_event_history.get(run_id, ())) if replay else []
-    for event in replay_events:
-        try:
-            q.put_nowait(event)
-        except queue.Full:
-            break
-    return q
-
-
-def unsubscribe(run_id: str, q: queue.Queue) -> None:
-    with _subs_lock:
-        if run_id not in _subscribers:
-            return
-        try:
-            _subscribers[run_id].remove(q)
-        except ValueError:
-            return
-        if not _subscribers[run_id]:
-            del _subscribers[run_id]
-
-
 def _append_run_event(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     run_dir = _run_dir_var.get()
     if run_dir is None:
@@ -206,20 +157,26 @@ def append_jsonl_event(
             _lock_event_file(lock_handle)
             try:
                 created = not destination.exists()
-                raw = destination.read_bytes() if destination.exists() else b""
-                events, valid_bytes = _decode_jsonl_prefix(raw)
-                last_sequence = max(
-                    (event.get("seq", 0) for event in events if type(event.get("seq")) is int),
-                    default=0,
-                )
-                events_by_id = {
-                    str(event["event_id"]): event
-                    for event in events
-                    if isinstance(event.get("event_id"), str)
-                }
+                key = str(destination.resolve())
+                cached = _event_file_cache.get(key)
+                if cached is not None and not created and cached[0] == _stat_signature(destination):
+                    # Unchanged since our own last append: reuse its parse.
+                    valid_bytes, last_sequence, events_by_id = cached[0][1], cached[1], cached[2]
+                else:
+                    raw = destination.read_bytes() if not created else b""
+                    events, valid_bytes = _decode_jsonl_prefix(raw)
+                    last_sequence = max(
+                        (event.get("seq", 0) for event in events if type(event.get("seq")) is int),
+                        default=0,
+                    )
+                    events_by_id = {
+                        str(event["event_id"]): event
+                        for event in events
+                        if isinstance(event.get("event_id"), str)
+                    }
                 existing = events_by_id.get(stable_id)
                 if existing is not None:
-                    return existing
+                    return deepcopy(existing)
                 sequence = last_sequence + 1
                 canonical = {**payload, "event_id": stable_id, "seq": sequence}
                 line = (json.dumps(canonical, ensure_ascii=False, default=str) + "\n").encode("utf-8")
@@ -232,12 +189,21 @@ def append_jsonl_event(
                     os.fsync(handle.fileno())
                 if created:
                     _fsync_directory(destination.parent)
-                key = str(destination.resolve())
-                events_by_id = {**events_by_id, stable_id: canonical}
-                _event_file_cache[key] = (valid_bytes + len(line), sequence, events_by_id)
+                # Cache the decoded line, exactly what a re-read would return.
+                events_by_id[stable_id] = json.loads(line)
+                signature = _stat_signature(destination)
+                if signature[1] == valid_bytes + len(line):
+                    _event_file_cache[key] = (signature, sequence, events_by_id)
+                else:
+                    _event_file_cache.pop(key, None)
                 return canonical
             finally:
                 _unlock_event_file(lock_handle)
+
+
+def _stat_signature(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat()
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _lock_event_file(handle: Any) -> None:

@@ -32,7 +32,14 @@ def _load_script(name: str, path: Path):
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    # Importing from the tracked skill tree must not leave __pycache__ there;
+    # test_help_keeps_fresh_writable_skill_tree_byte_identical copies that tree.
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
     return module
 
 
@@ -382,7 +389,7 @@ def _fake_runtime(
         print(json.dumps({{
           'streams':[
             {{'codec_type':'video','codec_name':'h264','pix_fmt':'yuv420p','width':1920,'height':1080,
-              'avg_frame_rate':'30/1','r_frame_rate':'30/1','duration':'360.0','nb_read_frames':'10800'}},
+              'avg_frame_rate':'30/1','r_frame_rate':'30/1','duration':'360.0','nb_read_packets':'10800'}},
             {{'codec_type':'audio','codec_name':'aac','duration':'360.0'}},
             {{'codec_type':'subtitle','codec_name':'mov_text','tags':{{'language':'eng'}},'disposition':{{'forced':0}}}}
           ], 'format':{{'duration':'360.0'}}
@@ -591,7 +598,8 @@ def _write_runtime_fixture(setup: object, spec: object) -> tuple[str, str]:
 
 class AutoDesignVideoSkillTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        temp_base = "/tmp" if sys.platform == "darwin" and Path("/tmp").is_dir() else None
+        self.temporary = tempfile.TemporaryDirectory(prefix="adv-v-", dir=temp_base)
         self.root = Path(self.temporary.name)
         self.harness = _load_script("portable_video_harness", HARNESS_PATH)
         self.setup = _load_script("portable_video_setup", SETUP_PATH)
@@ -1688,6 +1696,10 @@ class AutoDesignVideoSkillTests(unittest.TestCase):
         self.assertLess(max(tts_positions), lint_position)
         self.assertLess(lint_position, render_position)
         self.assertLess(render_position, probe_position)
+        # Decoding every frame (-count_frames) overruns the probe timeout on
+        # long renders; counting demuxed packets is enough.
+        self.assertIn("-count_packets", events[probe_position]["args"])
+        self.assertNotIn("-count_frames", events[probe_position]["args"])
         self.assertTrue((project / "assets" / "narration.wav").is_file())
         self.assertTrue((project / "narration" / "transcript.en.txt").is_file())
         self.assertTrue((project / "narration" / "subtitles.en.srt").is_file())
@@ -2084,7 +2096,7 @@ class AutoDesignVideoSkillTests(unittest.TestCase):
         harness = self._require(self.harness, HARNESS_PATH)
         valid = {
             "streams": [
-                {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p", "width": 1920, "height": 1080, "avg_frame_rate": "30/1", "r_frame_rate": "30/1", "duration": "360", "nb_read_frames": "10800"},
+                {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p", "width": 1920, "height": 1080, "avg_frame_rate": "30/1", "r_frame_rate": "30/1", "duration": "360", "nb_read_packets": "10800"},
                 {"codec_type": "audio", "codec_name": "aac", "duration": "360"},
                 {"codec_type": "subtitle", "codec_name": "mov_text", "tags": {"language": "eng"}, "disposition": {"forced": 0}},
             ],

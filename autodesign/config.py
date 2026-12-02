@@ -165,8 +165,6 @@ SectionNumberPolicy = Literal["renumber", "strip", "preserve"]
 DesignerAuthorMode = Literal["internal", "external"]
 DesignerAuthorHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
 CodeEditorHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
-IdentityLogoAgentMode = Literal["auto", "off", "required"]
-IdentityLogoAgentHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
 OpenResearchSubmitterMode = Literal["off", "custom"]
 
 POSTER_HARNESS_MODES = frozenset({"cheap", "standard", "quality", "dogfood"})
@@ -291,15 +289,14 @@ def _claude_artifact_prompt_file_command(
         "bypassPermissions",
         "--dangerously-skip-permissions",
         "--no-session-persistence",
-        # Isolate the harness from the user's local Claude Code environment so
-        # a fresh clone reproduces bit-for-bit: --bare skips hooks / LSP /
-        # plugin sync / auto-memory / keychain / CLAUDE.md auto-discovery and
-        # any user-level ~/.claude/settings.json; --disable-slash-commands
-        # turns off every skill (built-in + user + plugin). Explicit config
-        # still works via --mcp-config / --settings / --agents / --plugin-dir
-        # if we ever want to opt in.
-        "--bare",
-        "--disable-slash-commands",
+        # Run a stock Claude Code, as a fresh official install would behave:
+        # --safe-mode turns off the operator's own customizations (CLAUDE.md,
+        # user skills, installed plugins, hooks, MCP servers, custom commands
+        # and agents) while auth, model selection and the built-in tools and
+        # skills work normally. Do not use --bare here: bare mode never reads
+        # OAuth or the keychain, so an account connected through the Web UI
+        # (or a plain `claude` login) has no credential it may use.
+        "--safe-mode",
         "--effort",
         "high",
         "--append-system-prompt",
@@ -696,7 +693,7 @@ def harness_subprocess_env(
         if not name.startswith(legacy_prefix):
             continue
         suffix = name[len(legacy_prefix):]
-        if suffix.startswith(("IDENTITY_LOGO_AGENT", "PLANNER_AUTHOR")):
+        if suffix.startswith("PLANNER_AUTHOR"):
             continue
         env.setdefault(f"AUTODESIGN_{suffix}", value)
     planner_prefix = "DESIGN_ANYTHING_PLANNER_AUTHOR"
@@ -824,38 +821,6 @@ def _parse_designer_author_harness(
         "z-ai-code": "zcode",
     }
     return aliases.get(value, default)  # type: ignore[return-value]
-
-
-def _parse_identity_logo_agent_mode(
-    raw: str | None,
-    *,
-    default: IdentityLogoAgentMode = "off",
-) -> IdentityLogoAgentMode:
-    value = (raw or "").strip().lower()
-    aliases = {
-        "": default,
-        "auto": "auto",
-        "on": "auto",
-        "enabled": "auto",
-        "1": "auto",
-        "true": "auto",
-        "required": "required",
-        "strict": "required",
-        "off": "off",
-        "disabled": "off",
-        "0": "off",
-        "false": "off",
-        "no": "off",
-    }
-    return aliases.get(value, default)  # type: ignore[return-value]
-
-
-def _parse_identity_logo_agent_harness(
-    raw: str | None,
-    *,
-    default: IdentityLogoAgentHarness = "codex",
-) -> IdentityLogoAgentHarness:
-    return _parse_designer_author_harness(raw, default=default)  # type: ignore[return-value]
 
 
 def _parse_openresearch_submitter_mode(
@@ -1371,7 +1336,15 @@ def artifact_author_command_for_harness(
             command.extend(["--target-file", target_file])
         if resolved_model:
             command.extend(["--model", resolved_model])
-        command.append("--dangerously-skip-permissions")
+        if _parse_bool_value(
+            _env_first(
+                "AUTODESIGN_DESIGNER_AUTHOR_OPENCODE_SKIP_PERMISSIONS",
+                "DESIGN_ANYTHING_DESIGNER_AUTHOR_OPENCODE_SKIP_PERMISSIONS",
+                "DESIGN_ANYTHING_PLANNER_AUTHOR_OPENCODE_SKIP_PERMISSIONS",
+            ),
+            default=True,
+        ):
+            command.append("--dangerously-skip-permissions")
         return shlex.join(command)
     return ""
 
@@ -1408,12 +1381,15 @@ def code_editor_command_for_harness(
             cmd.extend(["--model", model])
         return shlex.join(cmd)
     if resolved_harness == "claude":
-        return _claude_prompt_file_command(
+        return _claude_artifact_prompt_file_command(
             _resolve_cmd_binary(
                 ("AUTODESIGN_CODE_EDITOR_CLAUDE_BIN", "DESIGN_ANYTHING_CODE_EDITOR_CLAUDE_BIN"),
                 "claude",
             ),
-            model=model,
+            model,
+            prompt_file=".autodesign_claude_prompt.md",
+            target_files=["poster.html"],
+            done_file="code_editor_done.json",
         )
     if resolved_harness == "deepseek":
         return _deepseek_harness_agent_command(
@@ -1478,101 +1454,6 @@ def code_editor_command_for_harness(
             task="AutoDesign paper-poster code-editor revision",
             target_files=["poster.html"],
             done_file="code_editor_done.json",
-        )
-    return ""
-
-
-def identity_logo_agent_command_for_harness(
-    harness: str | None,
-    model: str | None = None,
-    *,
-    explicit_cmd: str | None = None,
-) -> str:
-    """Return the subprocess command for the identity-logo discovery agent."""
-
-    explicit = (explicit_cmd or "").strip()
-    if explicit:
-        return explicit
-    resolved_harness = _parse_identity_logo_agent_harness(harness)
-    model = (model or "").strip()
-    if resolved_harness == "custom":
-        return ""
-    if resolved_harness == "codex":
-        cmd = [
-            _resolve_cmd_binary(
-                "DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_CODEX_BIN",
-                "codex",
-            ),
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "workspace-write",
-            "-C",
-            ".",
-        ]
-        if model:
-            cmd.extend(["--model", model])
-        return shlex.join(cmd)
-    if resolved_harness == "claude":
-        return _claude_prompt_file_command(
-            _resolve_cmd_binary("DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_CLAUDE_BIN", "claude"),
-            model=model,
-        )
-    if resolved_harness == "deepseek":
-        return _deepseek_harness_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "opencode":
-        wrapper = REPO_ROOT / "autodesign" / "agents" / "opencode_identity_logo_agent.py"
-        cmd = [
-            sys.executable,
-            str(wrapper),
-            "--opencode-bin",
-            _resolve_cmd_binary("DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_OPENCODE_BIN", "opencode"),
-        ]
-        if model:
-            cmd.extend(["--model", model])
-        if _parse_bool_value(
-            os.getenv("DESIGN_ANYTHING_IDENTITY_LOGO_AGENT_OPENCODE_SKIP_PERMISSIONS", ""),
-            default=True,
-        ):
-            cmd.append("--dangerously-skip-permissions")
-        return shlex.join(cmd)
-    if resolved_harness == "kimi":
-        return _kimi_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "mimo":
-        return _mimo_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "pi":
-        return _pi_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
-        )
-    if resolved_harness == "zcode":
-        return _zcode_code_agent_command(
-            env_prefix="DESIGN_ANYTHING_IDENTITY_LOGO_AGENT",
-            model=model,
-            prompt_file="identity_logo_prompt.md",
-            task="AutoDesign identity-logo candidate discovery",
-            target_files=["identity_logo_candidates.json"],
         )
     return ""
 
@@ -1720,16 +1601,6 @@ class Settings:
     code_editor_model: str | None = None
     code_editor_timeout_s: int = 600
     code_editor_max_attempts: int = 2
-
-    # Deprecated no-op compatibility for older identity-logo settings.
-    # Paper-poster ingest no longer builds or stages academic identity assets.
-    identity_logo_agent_mode: IdentityLogoAgentMode = "off"
-    identity_logo_agent_harness: IdentityLogoAgentHarness = "codex"
-    identity_logo_agent_cmd: str = ""
-    identity_logo_agent_model: str | None = None
-    identity_logo_agent_timeout_s: int = 240
-    identity_logo_agent_max_entities: int = 6
-    identity_logo_agent_max_candidates: int = 12
 
     # OpenResearch GUI submission. AutoDesign only stages paper context and
     # calls a configured GUI harness; OpenResearch owns reproduction work.
@@ -1884,48 +1755,9 @@ class Settings:
         return "openrouter" if self.anthropic_base_url else "anthropic"
 
     @property
-    def planner_model(self) -> str:
-        return self.designer_model
-
-    @property
     def planner_provider(self) -> ProviderChoice:
+        # Read by `llm_backend.make_backend` through its default role="planner".
         return self.designer_provider
-
-    @property
-    def planner_author_mode(self) -> DesignerAuthorMode:
-        return self.designer_author_mode
-
-    @property
-    def planner_author_harness(self) -> DesignerAuthorHarness:
-        return self.designer_author_harness
-
-    @property
-    def planner_author_cmd(self) -> str:
-        return self.designer_author_cmd
-
-    @property
-    def planner_author_model(self) -> str | None:
-        return self.designer_author_model
-
-    @property
-    def planner_author_timeout_s(self) -> int:
-        return self.designer_author_timeout_s
-
-    @property
-    def planner_author_max_attempts(self) -> int:
-        return self.designer_author_max_attempts
-
-    @property
-    def planner_author_poster_stable_s(self) -> float:
-        return self.designer_author_poster_stable_s
-
-    @property
-    def planner_thinking_budget(self) -> int:
-        return self.designer_thinking_budget
-
-    @property
-    def max_planner_turns(self) -> int:
-        return self.max_designer_turns
 
 
 def load_settings() -> Settings:
@@ -2159,13 +1991,6 @@ def load_settings() -> Settings:
     )
     code_editor_timeout = _parse_int_env_any(_project_env_keys("CODE_EDITOR_TIMEOUT_SECONDS"), 600)
     code_editor_max_attempts = _parse_int_env_any(_project_env_keys("CODE_EDITOR_MAX_ATTEMPTS"), 2)
-    identity_logo_agent_mode: IdentityLogoAgentMode = "off"
-    identity_logo_agent_harness: IdentityLogoAgentHarness = "codex"
-    identity_logo_agent_model = None
-    identity_logo_agent_cmd = ""
-    identity_logo_agent_timeout = 240
-    identity_logo_agent_max_entities = 6
-    identity_logo_agent_max_candidates = 12
     openresearch_api_url = _project_env_first(
         "OPENRESEARCH_API_URL",
         aliases=("OPEN_DESIGN_OPENRESEARCH_API_URL",),
@@ -2216,7 +2041,7 @@ def load_settings() -> Settings:
     elif or_key:
         ingest_default = DEFAULT_CRITIC_MODEL
     else:
-        ingest_default = "claude-sonnet-4-7"
+        ingest_default = "claude-sonnet-4-6"
     ingest_model = normalize_model_id(
         os.getenv("INGEST_MODEL", "").strip() or ingest_default
     )
@@ -2308,13 +2133,6 @@ def load_settings() -> Settings:
         code_editor_model=code_editor_model,
         code_editor_timeout_s=code_editor_timeout,
         code_editor_max_attempts=code_editor_max_attempts,
-        identity_logo_agent_mode=identity_logo_agent_mode,
-        identity_logo_agent_harness=identity_logo_agent_harness,
-        identity_logo_agent_cmd=identity_logo_agent_cmd,
-        identity_logo_agent_model=identity_logo_agent_model,
-        identity_logo_agent_timeout_s=identity_logo_agent_timeout,
-        identity_logo_agent_max_entities=identity_logo_agent_max_entities,
-        identity_logo_agent_max_candidates=identity_logo_agent_max_candidates,
         openresearch_api_url=openresearch_api_url,
         openresearch_token=openresearch_token,
         openresearch_timeout_s=openresearch_timeout,
@@ -2380,51 +2198,6 @@ def _parse_image_provider(raw: str) -> ImageProviderChoice:
     if raw in ("or", "seedream", "bytedance", "doubao"):
         return "openrouter"
     return "auto"
-
-
-def resolve_font(family: str | None, weight: str = "regular",
-                 settings: "Settings | None" = None) -> Path | None:
-    """Resolve ``(family, weight)`` to an on-disk font path, or None.
-
-    v2.4.2 forward-compat API. Most consumers still use the flat
-    ``settings.fonts.get(family)`` lookup; this helper wraps it with two
-    niceties:
-    - Accepts legacy suffix-encoded names (``"NotoSansSC-Bold"`` →
-      family=``NotoSansSC``, weight=``bold``). Downstream code can move
-      to the ``(family, weight)`` pair incrementally.
-    - Falls back to the plain-family key when no weight-specific file is
-      registered (e.g. ``resolve_font("Inter", weight="bold")`` returns
-      ``Inter-Variable.ttf`` because the variable TTF covers all cuts).
-    - Returns ``None`` (not an exception) when nothing matches.
-    """
-    if not family:
-        return None
-    cfg = settings or load_settings()
-    registry = cfg.fonts
-
-    family_clean = family.strip()
-    if not family_clean:
-        return None
-
-    # Legacy "Family-Weight" shortcut — if the exact key is registered,
-    # prefer it for old artifact manifests.
-    if family_clean in registry:
-        return cfg.fonts_dir / registry[family_clean]
-
-    # Split trailing -Bold / -Regular / -Medium etc. onto the weight axis.
-    if "-" in family_clean:
-        base, _, suffix = family_clean.rpartition("-")
-        if suffix.lower() in {"regular", "bold", "medium", "light",
-                              "thin", "black", "semibold", "extralight"}:
-            weight = suffix.lower()
-            family_clean = base
-
-    weighted_key = f"{family_clean}-{weight.capitalize()}" if weight != "regular" else family_clean
-    for candidate in (weighted_key, family_clean):
-        path = registry.get(candidate)
-        if path:
-            return cfg.fonts_dir / path
-    return None
 
 
 def _parse_int_env(name: str, default: int) -> int:

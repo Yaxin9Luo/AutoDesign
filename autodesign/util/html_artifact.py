@@ -694,6 +694,19 @@ def _block_from_layer(node: LayerNode) -> HtmlBlock:
         fill = getattr(effects, "fill", None)
         if fill:
             style["fill"] = fill
+    kind = str(node.kind)
+    if kind in _LOSSY_LEGACY_LAYER_KINDS:
+        # Both map to an HTML "shape" block; remember the legacy layer so the
+        # reverse conversion can restore it instead of dropping it.
+        legacy: dict[str, Any] = {"kind": kind}
+        if kind == "callout":
+            legacy.update({
+                "anchor_layer_id": getattr(node, "anchor_layer_id", None),
+                "callout_style": getattr(node, "callout_style", None),
+                "callout_region": _bbox_dict(getattr(node, "callout_region", None)),
+                "arrow": bool(getattr(node, "arrow", False)),
+            })
+        style["legacy_layer"] = legacy
     return HtmlBlock.model_validate({
         "block_id": node.layer_id,
         "kind": _html_kind(str(node.kind)),
@@ -726,10 +739,15 @@ def _layers_from_html_block(block: dict[str, Any], *, artifact_type: str) -> lis
             layer for child in block.get("children") or []
             for layer in _layers_from_html_block(child, artifact_type=artifact_type)
         ]
-    layer_kind = _layer_kind(kind, block, artifact_type=artifact_type)
+    style = dict(block.get("style") or {})
+    legacy = style.pop("legacy_layer", None)
+    legacy = legacy if isinstance(legacy, dict) and kind == "shape" else {}
+    layer_kind = (
+        legacy.get("kind") if legacy.get("kind") in _LOSSY_LEGACY_LAYER_KINDS
+        else _layer_kind(kind, block, artifact_type=artifact_type)
+    )
     if layer_kind is None:
         return []
-    style = dict(block.get("style") or {})
     source_ref = str(block.get("source_id") or block.get("asset_id") or "").strip()
     layer_id = str(block.get("layer_id") or block.get("block_id"))
     if (
@@ -764,6 +782,11 @@ def _layers_from_html_block(block: dict[str, Any], *, artifact_type: str) -> lis
     }
     if kind in {"metric", "quote", "caption"} and not layer.get("text"):
         layer["text"] = _block_text(block)
+    if layer_kind == "callout":
+        layer["callout_text"] = layer.pop("text")
+        for key in ("anchor_layer_id", "callout_style", "callout_region"):
+            layer[key] = legacy.get(key)
+        layer["arrow"] = bool(legacy.get("arrow"))
     for key in ("font_family", "font_size_px", "font_weight", "font_style",
                 "line_height", "letter_spacing", "text_transform", "align"):
         if key in style:
@@ -876,10 +899,12 @@ def _is_paper_project_page(
         "paper-to-page",
         "paper to page",
         "project page for this paper",
-        "网页",
         "项目页",
         "论文页面",
     )):
+        return True
+    # "网页" only means "web page"; it marks a paper page only next to "论文".
+    if "网页" in brief and "论文" in brief:
         return True
     section_text = " ".join(
         str(frame.get(key) or "").lower()
@@ -1095,7 +1120,10 @@ def _audit_video_frames(artifact: HtmlArtifactSpec | dict[str, Any]) -> list[dic
             if role not in {"caption", "subtitle"} and str(block.get("kind") or "") != "caption":
                 continue
             style = dict(block.get("style") or {})
-            size = int(style.get("font_size_px") or 0)
+            try:
+                size = int(float(str(style.get("font_size_px") or 0).strip().lower().removesuffix("px")))
+            except ValueError:
+                size = 0
             if size and size < 28:
                 findings.append(_contract_finding("P0", "video_caption_unreadable", "Caption text is too small for video export.", "Use caption font_size_px >= 28 and high contrast.", str(block.get("block_id") or target)))
             bbox = block.get("bbox")
@@ -1641,6 +1669,9 @@ def _bbox_dict(value: Any) -> dict[str, int] | None:
         return {key: int(data[key]) for key in ("x", "y", "w", "h") if key in data}
     except (TypeError, ValueError):
         return None
+
+
+_LOSSY_LEGACY_LAYER_KINDS = {"callout", "shape"}
 
 
 def _html_kind(kind: str) -> str:

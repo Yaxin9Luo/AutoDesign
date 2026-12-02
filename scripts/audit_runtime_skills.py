@@ -31,6 +31,25 @@ BUILTIN_IDS = {
     "poster.reference_style_extraction",
     "poster.table_craft",
     "poster.visual_recipe",
+    "video.conference_video",
+}
+
+EXPECTED_VERSIONS = {
+    "common.export_qa": "0.2.0",
+    "common.pdf_render_qa": "0.2.0",
+    "common.pdf_visual_curation": "0.2.0",
+    "common.playwright_browser_qa": "0.2.0",
+    "common.source_analysis_flow": "0.2.0",
+    "deck.html_ppt_general": "0.4.0",
+    "deck.paper2deck_provenance": "0.4.0",
+    "deck.ppt_beautify": "0.2.0",
+    "deck.report2deck_general": "0.2.0",
+    "landing.visual_recipe": "0.3.0",
+    "poster.paper_poster_revision": "0.2.0",
+    "poster.reference_style_extraction": "0.2.0",
+    "poster.table_craft": "0.2.0",
+    "poster.visual_recipe": "0.2.0",
+    "video.conference_video": "0.1.1",
 }
 
 EXPECTED_RESOURCES = {
@@ -39,15 +58,18 @@ EXPECTED_RESOURCES = {
     "common.pdf_visual_curation": {"visual_role_policy"},
     "common.playwright_browser_qa": {"browser_checks"},
     "common.source_analysis_flow": {"image_policy"},
-    "deck.html_ppt_general": {"layout", "theme", "scenario", "agent-flow", "image-policy"},
+    "deck.html_ppt_general": {
+        "layout", "theme", "scenario", "agent-flow", "image-policy", "academic_deck_taste_v1",
+    },
     "deck.paper2deck_provenance": {"visual_policy"},
     "deck.ppt_beautify": {"beautify_policy"},
     "deck.report2deck_general": {"report_scenario_map"},
-    "landing.visual_recipe": {"section_map", "layout_treatments"},
+    "landing.visual_recipe": {"paper_project_page_taste_v1", "section_map", "layout_treatments"},
     "poster.paper_poster_revision": {"layout_repair", "export", "manual_asset_policy"},
     "poster.reference_style_extraction": {"output_contract_v4", "region_geometry", "chrome_rules", "failure_checks"},
     "poster.table_craft": {"table_jobs", "academic_style", "repair"},
     "poster.visual_recipe": {"archetype", "paper_layout", "source_flow", "typography_aesthetics", "campaign_event", "reference_mode"},
+    "video.conference_video": {"delivery_contract"},
 }
 
 EXPECTED_ROUTING = {
@@ -65,6 +87,7 @@ EXPECTED_ROUTING = {
     "poster.reference_style_extraction": (["poster"], ["plan"], 90, False, "ba1725cb09df88c1"),
     "poster.table_craft": (["poster"], ["enhance", "plan", "critique", "repair"], 70, True, "565c2520371c3191"),
     "poster.visual_recipe": (["poster"], ["enhance", "plan", "critique", "repair"], 60, True, "4f53cda18c2baa0c"),
+    "video.conference_video": (["video"], ["enhance", "plan", "critique", "repair"], 90, True, "c95aeff5a9891406"),
 }
 
 EXPECTED_OUTPUTS = {
@@ -77,11 +100,14 @@ EXPECTED_OUTPUTS = {
     "deck.paper2deck_provenance": ["html_slide_arc", "figure_slot_plan", "provenance_policy", "speaker_notes_policy"],
     "deck.ppt_beautify": ["preservation_policy", "redesign_plan", "html_frame_mapping", "qa_policy"],
     "deck.report2deck_general": ["report_outline", "slide_content_plan", "asset_slot_plan", "source_reference_policy"],
-    "landing.visual_recipe": ["landing_section_arc", "proof_rhythm", "visual_reference_repair_policy"],
+    "landing.visual_recipe": [
+        "landing_section_arc", "proof_rhythm", "source_interaction_choice", "visual_reference_repair_policy",
+    ],
     "poster.paper_poster_revision": ["poster_html_revision_guidance"],
     "poster.reference_style_extraction": ["reference_style_analysis", "reference_style_blueprint", "reference_style_blueprint_review"],
     "poster.table_craft": ["poster_table_selection_policy", "native_table_design_rubric", "table_readout_repair_policy"],
     "poster.visual_recipe": ["poster_archetype", "density_policy", "visual_reference_repair_policy"],
+    "video.conference_video": ["html_first_timeline", "english_narration", "english_subtitles", "validated_mp4"],
 }
 
 EXPECTED_RESOURCE_STAGES = {
@@ -93,11 +119,13 @@ EXPECTED_RESOURCE_STAGES = {
     "deck.html_ppt_general": {
         "layout": ["plan", "repair"], "theme": ["plan"], "scenario": ["plan"],
         "agent-flow": ["plan", "repair"], "image-policy": ["plan", "repair"],
+        "academic_deck_taste_v1": ["plan", "repair"],
     },
     "deck.paper2deck_provenance": {"visual_policy": ["plan", "repair"]},
     "deck.ppt_beautify": {"beautify_policy": ["plan", "repair"]},
     "deck.report2deck_general": {"report_scenario_map": ["plan", "repair"]},
     "landing.visual_recipe": {
+        "paper_project_page_taste_v1": ["plan", "repair"],
         "section_map": ["plan", "repair"], "layout_treatments": ["plan", "repair"],
     },
     "poster.paper_poster_revision": {
@@ -115,6 +143,7 @@ EXPECTED_RESOURCE_STAGES = {
         "source_flow": ["plan", "repair"], "typography_aesthetics": ["plan", "repair"],
         "campaign_event": ["plan", "repair"], "reference_mode": ["plan", "repair"],
     },
+    "video.conference_video": {"delivery_contract": ["plan", "repair"]},
 }
 
 VALID_STAGES = {"enhance", "plan", "critique", "repair"}
@@ -185,8 +214,9 @@ def _audit_pack(manifest_path: Path) -> tuple[str | None, list[str], dict[str, i
     prefix = skill_id or str(root)
     if manifest.get("manifest_version") != 2:
         violations.append(f"{prefix}: manifest_version must be 2")
-    if manifest.get("version") != "0.2.0":
-        violations.append(f"{prefix}: version must be 0.2.0")
+    expected_version = EXPECTED_VERSIONS.get(str(skill_id))
+    if expected_version is not None and manifest.get("version") != expected_version:
+        violations.append(f"{prefix}: version must be {expected_version}")
     description = manifest.get("description")
     if not isinstance(description, str) or not description or len(description) > 160:
         violations.append(f"{prefix}: description must be 1-160 characters")
@@ -371,7 +401,7 @@ def main() -> int:
             print(f"{skill_id}: skill={stats['skill_chars']} resources={stats['resource_count']} resource_chars={stats['resource_chars']} hash={str(stats['hash'])[:12]}")
 
     if seen_ids != BUILTIN_IDS or len(manifest_paths) != len(BUILTIN_IDS):
-        violations.append(f"built-ins must be exactly the approved 14; found {len(manifest_paths)} manifests and ids {sorted(seen_ids)}")
+        violations.append(f"built-ins must be exactly the approved {len(BUILTIN_IDS)}; found {len(manifest_paths)} manifests and ids {sorted(seen_ids)}")
     violations.extend(_audit_registry(skills_root, BUILTIN_IDS, hashes))
     print(f"TOTAL: packs={len(manifest_paths)} skill_chars={totals['skill_chars']} resources={totals['resource_count']} resource_chars={totals['resource_chars']}")
 

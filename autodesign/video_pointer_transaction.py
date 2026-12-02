@@ -1293,8 +1293,22 @@ class _VideoPointerTransaction:
             self._retain_conflict(exc.destination_name, reason=str(exc))
             raise
         except BaseException as exc:
-            self.reconciliation_required(reason=f"forward publication failed: {exc}")
+            # Leave the transaction open for abort() to roll back unless a
+            # foreign object occupies the target, which must not be touched.
+            if not self._forward_failure_can_roll_back():
+                self.reconciliation_required(
+                    reason=f"forward publication failed: {exc}"
+                )
             raise
+
+    def _forward_failure_can_roll_back(self) -> bool:
+        try:
+            target_state, target = self._target_state()
+            if target is not None:
+                target.close()
+        except BaseException:
+            return False
+        return target_state != "foreign"
 
     def _target_state(self) -> tuple[str, _RetainedPublicationFile | None]:
         target = self.backend.try_open(self.target_name)

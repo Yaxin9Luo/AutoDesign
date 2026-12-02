@@ -3153,11 +3153,6 @@ def _is_truthy_attr(value: Any) -> bool:
     return str(value).strip().lower() not in {"", "0", "false", "no", "off"}
 
 
-def _normalize_authored_html_document(body_html: str, css: str) -> tuple[str, str]:
-    body, normalized_css, _root_shell = _normalize_authored_html_document_with_root_shell(body_html, css)
-    return body, normalized_css
-
-
 def _normalize_authored_html_document_with_root_shell(body_html: str, css: str) -> tuple[str, str, dict[str, Any] | None]:
     soup = BeautifulSoup(str(body_html or ""), "html.parser")
     # Drop author scaffolding comments (section banners like `<!-- BODY -->`,
@@ -3707,65 +3702,6 @@ def _identity_header_logo_rail_text_parent(tag: Tag, header: Tag) -> bool:
     return False
 
 
-def _identity_header_compact_badge_text_allowed(tag: Tag, text: str, ctx: ToolContext | None = None) -> bool:
-    clean = " ".join(str(text or "").split())
-    if not clean:
-        return True
-    words = _visible_word_count(clean)
-    if _IDENTITY_HEADER_FORBIDDEN_TEXT_RE.search(clean):
-        return False
-    if _IDENTITY_HEADER_DISALLOWED_METADATA_RE.search(clean):
-        return False
-    if _IDENTITY_HEADER_NONIDENTITY_TOPIC_RE.search(clean) and not _IDENTITY_HEADER_IDENTITY_TEXT_RE.search(clean):
-        return False
-    if _identity_header_verified_metadata_label_allowed(clean, ctx):
-        return True
-    if words <= 2 and _IDENTITY_HEADER_IDENTITY_TEXT_RE.search(clean):
-        return True
-    role_blob = _semantic_role_blob(tag).replace("_", "-")
-    if (
-        any(token in role_blob for token in ("text-badge", "venue-badge", "source-badge", "identity-badge", "badge"))
-        and words <= 3
-        and _IDENTITY_HEADER_IDENTITY_TEXT_RE.search(clean)
-    ):
-        return True
-    return False
-
-
-def _identity_header_verified_metadata_label_allowed(text: str, ctx: ToolContext | None) -> bool:
-    if ctx is None or not isinstance(ctx.state, dict):
-        return False
-    if _visible_word_count(text) > 8:
-        return False
-    key = _identity_header_label_key(text)
-    if not key:
-        return False
-    labels: set[str] = set()
-
-    def add(value: Any) -> None:
-        label_key = _identity_header_label_key(value)
-        if label_key:
-            labels.add(label_key)
-
-    rendered = ctx.state.get("rendered_layers")
-    if isinstance(rendered, dict):
-        for layer in rendered.values():
-            if not isinstance(layer, dict) or not layer.get("is_identity_asset"):
-                continue
-            if layer.get("identity_allowed_to_place") is False:
-                continue
-            for field in ("identity_entity_name", "entity_name", "label", "name"):
-                add(layer.get(field))
-    return key in labels
-
-
-def _identity_header_label_key(value: Any) -> str:
-    text = " ".join(str(value or "").split()).lower()
-    if not text:
-        return ""
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
-
-
 def _looks_like_author_list(text: str) -> bool:
     clean = re.sub(r"[\d¹²³⁴⁵⁶⁷⁸⁹⁰*†‡§]+", "", text or "")
     parts = [
@@ -3832,22 +3768,6 @@ def _is_identity_header_container(tag: Tag) -> bool:
         for key in ("data-panel-role", "data-role", "data-slot-id", "data-block-id")
     ).strip().lower().replace("-", "_")
     return "identity_header" in role or "title_meta" in role
-
-
-def _is_identity_header_asset_tag(tag: Tag, ctx: ToolContext) -> bool:
-    source_id = _source_id_for_tag_or_descendant(tag, ctx)
-    if source_id and _is_source_visual_id(source_id):
-        return _is_explicit_identity_asset_source_id(source_id, ctx)
-    if source_id and _is_explicit_identity_asset_source_id(source_id, ctx):
-        return True
-    role_blob = _semantic_role_blob(tag, include_ancestors=True).replace("_", "-")
-    if any(token in role_blob for token in ("identity", "logo", "venue", "conference", "affiliation", "institution")):
-        return True
-    if not source_id:
-        return False
-    if source_id.startswith("identity") or "identity" in source_id or "logo" in source_id:
-        return True
-    return False
 
 
 def _identity_header_role_summary(tag: Tag) -> str:
@@ -3935,16 +3855,54 @@ def _aspect_ratio_label(canvas: dict[str, Any]) -> str:
     return f"1:{round(h / w, 3)}"
 
 
-def _cvpr_poster_size_metadata() -> dict[str, Any]:
+_STANDARD_POSTER_SHEETS: tuple[tuple[str, str, float, float], ...] = (
+    # (preset, label, long edge mm, short edge mm); matched by canvas aspect.
+    ("cvpr-landscape", "CVPR 84x42 in", 2133.6, 1066.8),
+    ("a0", "A0", 1189.0, 841.0),
+    ("36x48", "36x48 in", 1219.2, 914.4),
+)
+
+
+def _poster_size_metadata_for_canvas(canvas: dict[str, Any]) -> dict[str, Any]:
+    """Physical PDF page for the chosen canvas, with the same aspect ratio.
+
+    Canvases whose aspect matches a standard sheet (2:1 CVPR, 1:sqrt(2) A0,
+    3:4 36x48 in) print on that sheet; any other canvas prints at its pixel
+    size at the canvas dpi, so the page never stretches the poster.
+    """
+    w_px = max(1, int(canvas.get("w_px") or 1))
+    h_px = max(1, int(canvas.get("h_px") or 1))
+    landscape = w_px >= h_px
+    orientation = "landscape" if w_px > h_px else "portrait" if h_px > w_px else "square"
+    ratio = max(w_px, h_px) / min(w_px, h_px)
+    for preset, label, long_mm, short_mm in _STANDARD_POSTER_SHEETS:
+        if abs(ratio - long_mm / short_mm) > (long_mm / short_mm) * 0.005:
+            continue
+        if preset == "cvpr-landscape" and not landscape:
+            continue
+        width_mm, height_mm = (long_mm, short_mm) if landscape else (short_mm, long_mm)
+        return {
+            "preset": preset if preset == "cvpr-landscape" else f"{preset}_{orientation}",
+            "label": f"{label} {orientation}",
+            "orientation": orientation,
+            "source": "template",
+            "width_in": round(width_mm / 25.4, 4),
+            "height_in": round(height_mm / 25.4, 4),
+            "width_mm": width_mm,
+            "height_mm": height_mm,
+        }
+    dpi = float(canvas.get("dpi") or 150) or 150.0
+    width_mm = round(w_px / dpi * 25.4, 4)
+    height_mm = round(h_px / dpi * 25.4, 4)
     return {
-        "preset": "cvpr-landscape",
-        "label": "CVPR 84x42 in landscape",
-        "orientation": "landscape",
-        "source": "template",
-        "width_in": 84.0,
-        "height_in": 42.0,
-        "width_mm": 2133.6,
-        "height_mm": 1066.8,
+        "preset": "custom",
+        "label": f"canvas {w_px}x{h_px} @ {dpi:g}dpi",
+        "orientation": orientation,
+        "source": "inferred",
+        "width_in": round(w_px / dpi, 4),
+        "height_in": round(h_px / dpi, 4),
+        "width_mm": width_mm,
+        "height_mm": height_mm,
     }
 
 
@@ -6819,17 +6777,6 @@ def _is_inner_panel_flow_wrapper(tag: Tag) -> bool:
     return any(token in role_blob for token in _INNER_PANEL_FLOW_WRAPPER_CLASS_TOKENS)
 
 
-def _panel_has_direct_flow_text(panel: Tag) -> bool:
-    for child in panel.find_all(True, recursive=False):
-        if not isinstance(child, Tag):
-            continue
-        name = str(child.name or "").lower()
-        if name in {"h1", "h2", "h3", "h4", "p", "ul", "ol", "blockquote"}:
-            if _visible_word_count(child.get_text(" ", strip=True)) >= 2:
-                return True
-    return False
-
-
 def _visible_word_count(text: str) -> int:
     return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’._+:/%-]*", str(text or "")))
 
@@ -6951,21 +6898,6 @@ def _panel_direct_children_layout_split_details(
                 ),
             ))
     return _dedupe_source_flow_violation_details(details)
-
-
-def _panel_direct_children_use_layout_split(panel: Tag, css: str) -> bool:
-    return bool(_panel_direct_children_layout_split_details(
-        panel,
-        css,
-        why="panel direct children include grid/flex source/text split wrappers",
-    ))
-
-
-def _tag_declares_display_layout(tag: Tag, css: str) -> bool:
-    if _tag_display_layout_evidence(tag, css):
-        return True
-    style = str(tag.get("style") or "")
-    return bool(re.search(r"(?:^|;)\s*display\s*:\s*(?:grid|inline-grid|flex|inline-flex)\b", style, re.I))
 
 
 def _tag_display_layout_evidence(tag: Tag, css: str) -> list[dict[str, Any]]:
@@ -9521,10 +9453,6 @@ def _median_body_line_height_px(section: Tag, bboxes: dict[str, dict[str, int]])
     return max(12, int(round(values[len(values) // 2])))
 
 
-def _clamp_int(value: int | float, minimum: int, maximum: int) -> int:
-    return max(minimum, min(maximum, int(round(value))))
-
-
 def _post_overflow_density_conservation_error(
     soup: BeautifulSoup,
     bboxes: dict[str, dict[str, int]],
@@ -12034,13 +11962,6 @@ def _visible_panel_word_count(panel: Tag, *, exclude: Tag) -> int:
     return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’.-]*", text))
 
 
-def _first_img_src(tag: Tag) -> str:
-    if str(tag.name or "").lower() == "img":
-        return str(tag.get("src") or "")
-    img = tag.find("img")
-    return str(img.get("src") or "") if isinstance(img, Tag) else ""
-
-
 def _tag_wrap_evidence(tag: Tag, css: str) -> list[str]:
     evidence: list[str] = []
     style_chain: list[str] = []
@@ -12246,37 +12167,6 @@ def _css_class_display_layout_evidence(class_name: str, css: str) -> list[dict[s
                 "selector_scope": "self",
             })
     return evidence
-
-
-def _split_css_selector_list(selector_text: str) -> list[str]:
-    selectors: list[str] = []
-    start = 0
-    paren_depth = 0
-    bracket_depth = 0
-    quote: str | None = None
-    for idx, char in enumerate(selector_text):
-        if quote:
-            if char == quote:
-                quote = None
-            elif char == "\\":
-                continue
-            continue
-        if char in {'"', "'"}:
-            quote = char
-            continue
-        if char == "(":
-            paren_depth += 1
-        elif char == ")" and paren_depth:
-            paren_depth -= 1
-        elif char == "[":
-            bracket_depth += 1
-        elif char == "]" and bracket_depth:
-            bracket_depth -= 1
-        elif char == "," and not paren_depth and not bracket_depth:
-            selectors.append(selector_text[start:idx].strip())
-            start = idx + 1
-    selectors.append(selector_text[start:].strip())
-    return [selector for selector in selectors if selector]
 
 
 def _css_selector_final_compound(selector: str) -> str:
@@ -12959,6 +12849,8 @@ def _measure_dom_bboxes(
     except Exception as exc:  # noqa: BLE001 - optional compiler assist
         log("paper_poster_html.measure_unavailable", error=f"{type(exc).__name__}: {exc}")
         return {}
+    from ..util.browser_render import _launch_chromium
+
     cw = int(canvas["w_px"])
     ch = int(canvas["h_px"])
     temp_dir = ctx.run_dir / "html_first"
@@ -12996,10 +12888,7 @@ def _measure_dom_bboxes(
             log("paper_poster_html.candidate_measure_write_failed", error=f"{type(exc).__name__}: {exc}")
     try:
         with sync_playwright() as p:
-            try:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-            except Exception:
-                browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+            browser = _launch_chromium(p)
             page = browser.new_page(viewport={"width": cw, "height": ch}, device_scale_factor=1)
             page.goto(html_path.resolve().as_uri(), wait_until="load", timeout=15000)
             wait_for_autodesign_math(page, timeout_ms=3000)
@@ -16073,7 +15962,7 @@ def _build_design_spec(
                 "role": "academic_paper_poster",
                 "layout": archetype,
                 "render_mode": "authored_html",
-                "poster_size": _cvpr_poster_size_metadata(),
+                "poster_size": _poster_size_metadata_for_canvas(canvas),
                 "layout_plan": _layout_plan_from_blocks(archetype, blocks),
                 "authored_body_html": body_html,
                 "authored_css": css,

@@ -25,7 +25,6 @@ from typing import Any, Mapping, Sequence
 
 DEFAULT_SLIDE_COUNT = 18
 MAX_REPAIR_ATTEMPTS = 3
-RELEASE_VERSION = "0.1.0"
 SLIDE_WIDTH = 1920
 SLIDE_HEIGHT = 1080
 _PLAN_SHA_FIELD = "ppt_plan_sha256"
@@ -2327,11 +2326,14 @@ def _begin_attempt(run_dir: Path) -> str:
 
 
 def _command_init(args: argparse.Namespace) -> dict[str, Any]:
+    release_version, archive_sha256 = portable.resolve_release_provenance(
+        _skill_root(), None, args.archive_sha256
+    )
     portable.initialize_run(
         args.run_dir,
         _skill_root(),
-        release_version=RELEASE_VERSION,
-        archive_sha256=args.archive_sha256,
+        release_version=release_version,
+        archive_sha256=archive_sha256,
     )
     manifest = portable.prepare_source(
         args.run_dir,
@@ -2734,6 +2736,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         subprocess.SubprocessError,
         portable.PortableError,
         PptHarnessError,
+        browser_setup.BrowserRuntimeError,
+        ppt_setup.PptRuntimeError,
+        exporter.PptContractError,
     ) as error:
         print(f"ERROR: {portable.redact_secrets(str(error))}", file=sys.stderr)
         return 1

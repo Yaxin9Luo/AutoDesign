@@ -53,6 +53,7 @@ def screenshot_html(
     prime_local_media: bool = False,
     max_edge: int | None = None,
     timeout_ms: int = 15_000,
+    browser: object | None = None,
 ) -> BrowserRenderResult:
     """Capture a single HTML file to ``out_path`` using Playwright.
 
@@ -60,7 +61,7 @@ def screenshot_html(
     (or full page) is captured.
     """
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa: F401
     except Exception as e:
         return BrowserRenderResult(
             backend="pillow-fallback",
@@ -69,10 +70,10 @@ def screenshot_html(
 
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        with sync_playwright() as p:
-            browser = _launch_chromium(p)
+        with chromium_browser(browser) as active:
+            page = None
             try:
-                page = browser.new_page(
+                page = active.new_page(
                     viewport={
                         "width": max(1, int(viewport_width)),
                         "height": max(1, int(viewport_height)),
@@ -117,7 +118,8 @@ def screenshot_html(
                             timeout=timeout_ms,
                         )
             finally:
-                browser.close()
+                if page is not None:
+                    _close_page(page)
         scale, width_px, height_px = downsample_image_to_max_edge(out_path, max_edge)
         return BrowserRenderResult(
             backend="playwright",
@@ -353,6 +355,7 @@ def export_html_pdf(
     canvas_width_px: int | None = None,
     canvas_height_px: int | None = None,
     timeout_ms: int = 15_000,
+    browser: object | None = None,
 ) -> BrowserRenderResult:
     """Export a single-frame HTML artifact to PDF with a physical page size.
 
@@ -361,7 +364,7 @@ def export_html_pdf(
     that canvas to paginate onto extra pages.
     """
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa: F401
     except Exception as e:
         fallback = _image_pdf_fallback(
             pdf_path,
@@ -374,10 +377,10 @@ def export_html_pdf(
 
     try:
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        with sync_playwright() as p:
-            browser = _launch_chromium(p)
+        with chromium_browser(browser) as active:
+            page = None
             try:
-                page = browser.new_page(
+                page = active.new_page(
                     viewport={
                         "width": max(1, int(viewport_width)),
                         "height": max(1, int(viewport_height)),
@@ -422,7 +425,8 @@ def export_html_pdf(
                         },
                     )
             finally:
-                browser.close()
+                if page is not None:
+                    _close_page(page)
         if enforce_single_page:
             _verify_single_page_pdf(
                 pdf_path,
@@ -661,7 +665,20 @@ def _image_pdf_fallback(
         )
 
 
+_INSTALL_BROWSER_HINT = (
+    "install Playwright Chromium with "
+    "`uv run python scripts/install_playwright_browsers.py`"
+)
+
+
 def _launch_chromium(p):
+    """Launch the Chromium every AutoDesign render and audit path uses.
+
+    This is the single browser-selection policy: Playwright's bundled Chromium,
+    with the system Chrome channel only when
+    ``AUTODESIGN_ALLOW_CHROME_CHANNEL_FALLBACK`` opts in. Measurement and
+    screenshots therefore always run in the same browser.
+    """
     try:
         return p.chromium.launch(args=["--no-sandbox"])
     except Exception as primary:
@@ -670,13 +687,73 @@ def _launch_chromium(p):
             or os.getenv("DESIGN_ANYTHING_ALLOW_CHROME_CHANNEL_FALLBACK", "").strip()
         ).lower() in {"1", "true", "yes", "on"}
         if not allow_chrome:
-            raise RuntimeError(
-                f"{primary}; install Playwright Chromium with "
-                "`uv run python -m playwright install chromium`"
-            ) from primary
+            raise RuntimeError(f"{primary}; {_INSTALL_BROWSER_HINT}") from primary
         try:
             return p.chromium.launch(channel="chrome", args=["--no-sandbox"])
         except Exception as secondary:
             raise RuntimeError(
-                f"{primary}; chrome_channel_failed: {secondary}"
+                f"{primary}; chrome_channel_failed: {secondary}; {_INSTALL_BROWSER_HINT}"
             ) from secondary
+
+
+@contextmanager
+def chromium_browser(browser: object | None = None) -> Iterator[object]:
+    """Yield ``browser`` when a caller shares one, else launch and close one."""
+    if browser is not None:
+        yield browser
+        return
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        launched = _launch_chromium(p)
+        try:
+            yield launched
+        finally:
+            launched.close()
+
+
+@contextmanager
+def shared_chromium() -> Iterator[object | None]:
+    """Launch one Chromium for several render helpers in a row.
+
+    Yields ``None`` when Playwright or the browser cannot start, so each helper
+    then launches on its own and reports its usual fallback warning. Helpers
+    that start their own ``sync_playwright`` must not run inside this block.
+    """
+    p = None
+    browser = None
+    try:
+        from playwright.sync_api import sync_playwright
+
+        p = sync_playwright().start()
+        browser = _launch_chromium(p)
+    except Exception:
+        # Stop Playwright before yielding None: a helper cannot start its own
+        # sync_playwright while this one is still running.
+        if p is not None:
+            _stop_playwright(p)
+    if browser is None:
+        yield None
+        return
+    try:
+        yield browser
+    finally:
+        try:
+            browser.close()
+        except Exception:
+            pass
+        _stop_playwright(p)
+
+
+def _stop_playwright(p: object) -> None:
+    try:
+        p.stop()
+    except Exception:
+        pass
+
+
+def _close_page(page: object) -> None:
+    try:
+        page.close()
+    except Exception:
+        pass

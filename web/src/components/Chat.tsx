@@ -18,8 +18,7 @@ import type {
   PosterPalette,
 } from "@/lib/types";
 import { nextId } from "@/lib/mock";
-import { readKeys } from "@/lib/keys";
-import { readConfig } from "@/lib/api_settings";
+import { readConfig, readKeys } from "@/lib/api_settings";
 import { customOpenAIBaseUrlError } from "@/lib/settings_validation";
 import {
   DENSE_PAPER_POSTER_PROMPT,

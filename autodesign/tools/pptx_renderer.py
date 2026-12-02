@@ -362,7 +362,51 @@ def _render_slide(slide: Any, slide_node: Any, slide_w: int, slide_h: int,
         elif kind == "table":
             _add_table(slide, effective, slide_w, slide_h)
         # text + unknown kinds → archetype's responsibility (or skipped)
+    first_archetype_shape = len(slide.shapes)
     renderer(slide_node, slide, slide_w, slide_h, ctx)
+    _add_text_children_missed_by_archetype(
+        slide, children, first_archetype_shape, role, slide_w, slide_h,
+    )
+
+
+def _normalised_shape_text(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def _add_text_children_missed_by_archetype(
+    slide: Any,
+    children: list[Any],
+    first_archetype_shape: int,
+    role: str,
+    slide_w: int,
+    slide_h: int,
+) -> None:
+    """Render text children the archetype did not pick, via the default path.
+
+    Archetypes lay out only the children they pick (title, subtitle,
+    three bullets, ...); any other text would silently disappear from
+    the editable PPTX. Archetypes copy child text verbatim (the title
+    may gain a section prefix), so a child counts as rendered when an
+    archetype shape's text equals or contains it.
+    """
+    rendered = [
+        _normalised_shape_text(shape.text_frame.text)
+        for shape in list(slide.shapes)[first_archetype_shape:]
+        if getattr(shape, "has_text_frame", False)
+    ]
+    for child in children:
+        if getattr(child, "kind", None) != "text":
+            continue
+        text = _normalised_shape_text(getattr(child, "text", None) or "")
+        if not text:
+            continue
+        match = next((i for i, shown in enumerate(rendered) if shown == text), None)
+        if match is None:
+            match = next((i for i, shown in enumerate(rendered) if text in shown), None)
+        if match is not None:
+            rendered.pop(match)
+            continue
+        _add_text_frame(slide, _with_legacy_bbox(child, role), slide_w, slide_h)
 
 
 def _bbox_to_emu(bbox: Any, slide_w: int, slide_h: int,

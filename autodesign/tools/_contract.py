@@ -18,7 +18,7 @@ v2 (training-data capture, 2026-04-22):
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from ..schema import DesignSpec, ErrorCategory, ToolResultRecord
 
