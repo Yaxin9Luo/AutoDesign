@@ -55,6 +55,8 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field, ValidationError
 from bs4 import BeautifulSoup
 
+from autodesign.model_catalog import DEFAULTS, claude_effort_args, codex_model_args
+from autodesign.model_discovery import discover_models, ModelDiscoveryError
 from autodesign.config import (
     Settings,
     authoring_max_attempts_for,
@@ -776,7 +778,7 @@ class OpenResearchProjectAck(BaseModel):
 
 
 class HarnessMatrixHarnessRequest(BaseModel):
-    id: Literal["codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
+    id: Literal["codex", "claude", "agy", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
     model: str | None = None
 
 
@@ -1475,7 +1477,14 @@ _HEADER_TO_ENV: dict[str, str] = {
     # ---- Provider credentials ----
     "x-openrouter-key": "OPENROUTER_API_KEY",
     "x-anthropic-key": "ANTHROPIC_API_KEY",
-    "x-openai-key": "OPENAI_COMPAT_API_KEY",
+    "x-openai-key": "OPENAI_API_KEY",
+    "x-custom-openai-key": "OPENAI_COMPAT_API_KEY",
+    "x-text-model-provider": "AUTODESIGN_TEXT_MODEL_PROVIDER",
+    "x-vision-model-provider": "AUTODESIGN_VISION_MODEL_PROVIDER",
+    "x-text-reasoning-effort": "AUTODESIGN_TEXT_REASONING_EFFORT",
+    "x-vision-reasoning-effort": "AUTODESIGN_VISION_REASONING_EFFORT",
+    "x-coding-reasoning-effort": "AUTODESIGN_CODING_REASONING_EFFORT",
+    "x-openresearch-model": "AUTODESIGN_OPENRESEARCH_MODEL",
     "x-gemini-key": "GEMINI_API_KEY",
     # Custom OpenAI-compatible endpoints (Together / Fireworks / Moonshot
     # direct / DeepSeek direct / vLLM / etc.). The user supplies both the
@@ -1518,6 +1527,7 @@ _HEADER_TO_ENV: dict[str, str] = {
     "x-provider-deck-outline": "DECK_OUTLINE_PROVIDER",
     "x-provider-paper-memory": "PAPER_MEMORY_PROVIDER",
     "x-provider-critic": "CRITIC_PROVIDER",
+    "x-provider-ingest": "INGEST_PROVIDER",
     "x-provider-composer": "COMPOSER_PROVIDER",
 }
 
@@ -1540,7 +1550,7 @@ _MODEL_ENV_NAMES: frozenset[str] = frozenset({
 # model picks). Used to decide whether the request can authenticate at
 # all — model overrides without any key are still a setup error.
 _KEY_HEADERS: frozenset[str] = frozenset({
-    "x-openrouter-key", "x-anthropic-key", "x-openai-key", "x-gemini-key",
+    "x-openrouter-key", "x-anthropic-key", "x-openai-key", "x-gemini-key", "x-custom-openai-key",
 })
 
 
@@ -1580,6 +1590,25 @@ def _request_env_overrides(request: Request) -> tuple[dict[str, str], bool]:
         overrides[env_name] = v
         if header_name in _KEY_HEADERS:
             has_key = True
+    # A group chosen in the UI supersedes saved per-role env pins. An explicit
+    # per-role header in this same request is still the most specific choice.
+    for group, roles in (
+        ("TEXT", ("ENHANCER", "CLAIM_GRAPH", "DECK_OUTLINE", "PAPER_MEMORY", "COMPOSER")),
+        ("VISION", ("INGEST", "CRITIC")),
+    ):
+        if f"AUTODESIGN_{group}_MODEL_PROVIDER" in overrides:
+            for role in roles:
+                overrides.setdefault(f"{role}_PROVIDER", "auto")
+    # Older clients sent the same header for custom endpoints and native OpenAI.
+    if "OPENAI_COMPAT_BASE_URL" in overrides and "OPENAI_COMPAT_API_KEY" not in overrides:
+        if "OPENAI_API_KEY" in overrides:
+            overrides["OPENAI_COMPAT_API_KEY"] = overrides.pop("OPENAI_API_KEY")
+        else:
+            raise HTTPException(400, detail="A custom endpoint requires its own credential.")
+    if "ANTHROPIC_BASE_URL" in overrides and "ANTHROPIC_API_KEY" not in overrides:
+        raise HTTPException(400, detail="An Anthropic endpoint requires its own credential.")
+    if "OPENAI_COMPAT_API_KEY" in overrides and not overrides.get("OPENAI_COMPAT_BASE_URL"):
+        raise HTTPException(400, detail="A custom OpenAI-compatible endpoint requires a base URL.")
     return overrides, has_key
 
 
@@ -1643,36 +1672,21 @@ def _settings_for_request(request: Request) -> "Settings":  # type: ignore[name-
             },
         )
 
-    # `load_settings()` requires OPENROUTER_API_KEY *or* ANTHROPIC_API_KEY
-    # to bootstrap the Anthropic SDK construct. A user who configured
-    # ONLY Custom OpenAI-compatible (Together / Fireworks / vLLM / …)
-    # would fail that check even though every agent in their plan can be
-    # routed through `openai_compat`. Inject a sentinel that satisfies
-    # the bootstrap; the SDK never gets called when each agent's
-    # `*_PROVIDER` is `openai_compat`.
-    if (
-        "OPENAI_COMPAT_API_KEY" in overrides
-        and "OPENROUTER_API_KEY" not in overrides
-        and "ANTHROPIC_API_KEY" not in overrides
-        and not (os.environ.get("OPENROUTER_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
-    ):
-        overrides["OPENROUTER_API_KEY"] = "sk-or-v1-bootstrap-placeholder"
+    return _load_request_settings(overrides, require_llm=True)
 
-    # Use load_settings()' native env-driven resolution so all the cascading
-    # defaults (base URLs and model fallbacks) stay in lock-
-    # step with the .env path. We mutate process env briefly under a lock,
-    # then restore. Safe because the lock is held for sub-100ms and the
-    # generated Settings object is immutable from then on.
-    saved = {k: os.environ.get(k) for k in overrides}
+
+def _load_request_settings(overrides: dict[str, str], *, require_llm: bool) -> Settings:
+    # Snapshot under the lock to avoid restoring another request's transient settings.
     with _SETTINGS_LOCK:
+        saved = {k: os.environ.get(k) for k in overrides}
         try:
             os.environ.update(overrides)
-            return _apply_request_network_policy(load_settings())
-        except RuntimeError as e:
-            raise HTTPException(
-                412,
-                detail={"code": "no_api_key", "message": str(e)},
-            ) from e
+            settings = load_settings() if require_llm else load_settings(require_llm=False)
+            return _apply_request_network_policy(settings)
+        except ValueError as exc:
+            raise HTTPException(400, detail={"code": "invalid_model", "message": str(exc)}) from exc
+        except RuntimeError as exc:
+            raise HTTPException(412, detail={"code": "no_api_key", "message": str(exc)}) from exc
         finally:
             for k, v in saved.items():
                 if v is None:
@@ -1681,60 +1695,20 @@ def _settings_for_request(request: Request) -> "Settings":  # type: ignore[name-
                     os.environ[k] = v
 
 
-def _settings_for_openresearch_request(request: Request) -> "Settings":  # type: ignore[name-defined]
-    try:
-        return _web_openresearch_settings(_settings_for_request(request))
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
-        if exc.status_code != 412 or detail.get("code") != "no_api_key":
-            raise
-    overrides, _has_key = _request_env_overrides(request)
-    if (
-        "OPENROUTER_API_KEY" not in overrides
-        and "ANTHROPIC_API_KEY" not in overrides
-        and not (os.environ.get("OPENROUTER_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
-    ):
-        overrides["OPENROUTER_API_KEY"] = "sk-or-v1-bootstrap-placeholder"
-    saved = {k: os.environ.get(k) for k in overrides}
-    with _SETTINGS_LOCK:
-        try:
-            os.environ.update(overrides)
-            return _web_openresearch_settings(
-                _apply_request_network_policy(load_settings())
-            )
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+def _settings_for_openresearch_request(request: Request) -> Settings:
+    return _web_openresearch_settings(_settings_for_code_editor_request(request))
 
 
-def _settings_for_code_editor_request(request: Request) -> "Settings":  # type: ignore[name-defined]
+def _settings_for_code_editor_request(request: Request) -> Settings:
     try:
         return _settings_for_request(request)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         if exc.status_code != 412 or detail.get("code") != "no_api_key":
             raise
-    overrides, _has_key = _request_env_overrides(request)
-    if (
-        "OPENROUTER_API_KEY" not in overrides
-        and "ANTHROPIC_API_KEY" not in overrides
-        and not (os.environ.get("OPENROUTER_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
-    ):
-        overrides["OPENROUTER_API_KEY"] = "sk-or-v1-bootstrap-placeholder"
-    saved = {k: os.environ.get(k) for k in overrides}
-    with _SETTINGS_LOCK:
-        try:
-            os.environ.update(overrides)
-            return load_settings()
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+    # Local subscription CLIs run independently of pipeline credentials.
+    overrides, _ = _request_env_overrides(request)
+    return _load_request_settings(overrides, require_llm=False)
 
 
 # In-memory map of in-flight runs. Each entry holds the asyncio Task so
@@ -3359,19 +3333,19 @@ _HEALTH_MODEL_HEADERS: dict[str, str] = {
 }
 
 _DEFAULT_MODELS: dict[str, str] = {
-    "designer": "gpt-5.5",
-    "planner": "gpt-5.5",
-    "enhancer": "gpt-5.4-nano",
-    "claim_graph": "gpt-5.4-nano",
-    "deck_outline": "gpt-5.4-nano",
-    "paper_memory": "gpt-5.4-nano",
+    "designer": DEFAULTS["designer"],
+    "planner": DEFAULTS["designer"],
+    "enhancer": DEFAULTS["helper"],
+    "claim_graph": DEFAULTS["helper"],
+    "deck_outline": DEFAULTS["helper"],
+    "paper_memory": DEFAULTS["helper"],
     "designer_author": "codex",
     "code_editor": "codex",
-    "critic": "gpt-5.4-nano",
-    "composer": "gpt-5.4-nano",
-    "ingest": "gpt-5.4-nano",
-    "image": "google/gemini-2.5-flash-image",
-    "image_fallback": "openai/gpt-5-image-mini",
+    "critic": DEFAULTS["helper"],
+    "composer": DEFAULTS["helper"],
+    "ingest": DEFAULTS["helper"],
+    "image": DEFAULTS["image"],
+    "image_fallback": DEFAULTS["image_fallback"],
 }
 
 _PAPER_POSTER_WEB_TEMPLATE = "cvpr-landscape"
@@ -3384,13 +3358,13 @@ _PAPER_POSTER_WEB_DESIGNER_AUTHOR_ARGS = (
 _PAPER_POSTER_WEB_DESIGNER_AUTHOR_MISSING_MESSAGE = (
     "Paper poster generation needs a local coding-agent CLI reachable from the "
     "AutoDesign backend. Install the CLI in the same shell/runtime, put "
-    "`codex`/`claude`/`dsh`/`opencode` on that PATH, or set "
+    "`codex`/`claude`/`agy`/`dsh`/`opencode` on that PATH, or set "
     "AUTODESIGN_DESIGNER_AUTHOR_CMD in .env and restart the backend."
 )
 _CODE_EDITOR_MISSING_MESSAGE = (
     "Poster revision needs a local coding-agent CLI reachable from the AutoDesign "
     "backend. Install the CLI in the same shell/runtime, put "
-    "`codex`/`claude`/`dsh`/`opencode` on that PATH, or set AUTODESIGN_CODE_EDITOR_CMD "
+    "`codex`/`claude`/`agy`/`dsh`/`opencode` on that PATH, or set AUTODESIGN_CODE_EDITOR_CMD "
     "in .env and restart the backend."
 )
 _OPENRESEARCH_WEB_SUBMITTER_ARGS = (
@@ -3399,9 +3373,6 @@ _OPENRESEARCH_WEB_SUBMITTER_ARGS = (
     "--dangerously-bypass-approvals-and-sandbox",
     "--cd",
     ".",
-    "--model",
-    "gpt-5.5",
-    "-",
 )
 _OPENRESEARCH_SUBMITTER_MISSING_MESSAGE = (
     "OpenResearch submission needs a local Codex submitter command. Install "
@@ -3410,12 +3381,9 @@ _OPENRESEARCH_SUBMITTER_MISSING_MESSAGE = (
 )
 
 
-def _codex_stdin_args_with_model(model: str | None) -> list[str]:
+def _codex_stdin_args_with_model(model: str | None, effort: str | None = None) -> list[str]:
     args = list(_PAPER_POSTER_WEB_DESIGNER_AUTHOR_ARGS)
-    model = str(model or "").strip()
-    if model:
-        insert_at = max(0, len(args) - 1)
-        args[insert_at:insert_at] = ["--model", model]
+    args[-1:-1] = codex_model_args(str(model or "").strip(), effort)
     return args
 
 
@@ -3517,6 +3485,7 @@ def _harness_binary_source(harness: str, binary: str) -> str:
 _HARNESS_BINARY_NAMES: dict[str, str] = {
     "codex": "codex",
     "claude": "claude",
+    "agy": "agy",
     "deepseek": "dsh",
     "opencode": "opencode",
     "kimi": "kimi",
@@ -3607,6 +3576,10 @@ def _designer_author_binary_status(harness: str) -> dict[str, Any]:
                 "DESIGN_ANYTHING_PLANNER_AUTHOR_CLAUDE_BIN",
             ),
         )
+    if harness == "agy":
+        return _known_harness_binary_status(
+            harness, env_keys=("AUTODESIGN_DESIGNER_AUTHOR_AGY_BIN", "DESIGN_ANYTHING_DESIGNER_AUTHOR_AGY_BIN"),
+        )
     if harness == "deepseek":
         return _deepseek_binary_status(env_keys=(
             "AUTODESIGN_DESIGNER_AUTHOR_DEEPSEEK_BIN",
@@ -3663,6 +3636,10 @@ def _code_editor_binary_status(harness: str) -> dict[str, Any]:
         return _known_harness_binary_status(
             harness,
             env_keys=("AUTODESIGN_CODE_EDITOR_CLAUDE_BIN", "DESIGN_ANYTHING_CODE_EDITOR_CLAUDE_BIN"),
+        )
+    if harness == "agy":
+        return _known_harness_binary_status(
+            harness, env_keys=("AUTODESIGN_CODE_EDITOR_AGY_BIN", "DESIGN_ANYTHING_CODE_EDITOR_AGY_BIN"),
         )
     if harness == "deepseek":
         return _deepseek_binary_status(env_keys=(
@@ -3724,6 +3701,7 @@ def _paper_poster_author_cmd_resolution(settings: Settings | None) -> dict[str, 
             harness,
             getattr(settings, "designer_author_model", None) if settings is not None else None,
             explicit_cmd=configured,
+            reasoning_effort=getattr(settings, "coding_reasoning_effort", None),
         )
         if cmd:
             return {
@@ -3740,7 +3718,9 @@ def _paper_poster_author_cmd_resolution(settings: Settings | None) -> dict[str, 
             "message": _PAPER_POSTER_WEB_DESIGNER_AUTHOR_MISSING_MESSAGE,
         }
 
-    codex_command = _codex_runtime_command(_codex_stdin_args_with_model(model))
+    codex_command = _codex_runtime_command(_codex_stdin_args_with_model(
+        model, getattr(settings, "coding_reasoning_effort", None),
+    ))
     if codex_command["available"]:
         return codex_command
 
@@ -3791,6 +3771,7 @@ def _code_editor_cmd_resolution(settings: Settings | None) -> dict[str, Any]:
             harness,
             getattr(settings, "code_editor_model", None) if settings is not None else None,
             explicit_cmd=configured,
+            reasoning_effort=getattr(settings, "coding_reasoning_effort", None),
         )
         if cmd:
             return {
@@ -3831,7 +3812,9 @@ def _code_editor_cmd_resolution(settings: Settings | None) -> dict[str, Any]:
             "message": "",
         }
 
-    codex_command = _codex_runtime_command(_codex_stdin_args_with_model(model))
+    codex_command = _codex_runtime_command(_codex_stdin_args_with_model(
+        model, getattr(settings, "coding_reasoning_effort", None),
+    ))
     if codex_command["available"]:
         return codex_command
 
@@ -3928,6 +3911,8 @@ def _openresearch_submitter_cmd_resolution(settings: Settings | None) -> dict[st
             "cmd": shlex.join([
                 codex_binary,
                 *_OPENRESEARCH_WEB_SUBMITTER_ARGS,
+                *codex_model_args(getattr(settings, "openresearch_model", DEFAULTS["openresearch"]), None),
+                "-",
             ]),
             "message": "",
         }
@@ -3949,7 +3934,7 @@ def _coding_agent_smoke_cmd_resolution(settings: Settings | None) -> dict[str, A
     env_cmd = _first_env_value("AUTODESIGN_CODE_EDITOR_CMD", "DESIGN_ANYTHING_CODE_EDITOR_CMD")
     configured = env_cmd or (settings_cmd if harness == "custom" else "")
 
-    if harness == "deepseek" and not configured:
+    if harness in {"deepseek", "agy"} and not configured:
         binary = _code_editor_binary_status(harness)
         if not binary["available"]:
             return {
@@ -3957,7 +3942,9 @@ def _coding_agent_smoke_cmd_resolution(settings: Settings | None) -> dict[str, A
                 "cmd": "",
                 "message": binary.get("message") or _CODE_EDITOR_MISSING_MESSAGE,
             }
-        cmd = coding_agent_smoke_command_for_harness(harness, model)
+        cmd = coding_agent_smoke_command_for_harness(
+            harness, model, getattr(settings, "coding_reasoning_effort", None),
+        )
         return {
             **binary,
             "available": True,
@@ -3986,6 +3973,7 @@ def _coding_agent_smoke_cmd_resolution(settings: Settings | None) -> dict[str, A
             "--no-session-persistence",
             # Same stock-Claude-Code mode the author commands use.
             "--safe-mode",
+            *claude_effort_args(model, getattr(settings, "coding_reasoning_effort", None)),
         ]
         if model:
             cmd.extend(["--model", model])
@@ -4281,6 +4269,7 @@ def _openresearch_profile(settings: Settings | None) -> dict[str, Any]:
         }
     resolved = _openresearch_submitter_cmd_resolution(settings)
     return {
+        "model": getattr(settings, "openresearch_model", DEFAULTS["openresearch"]),
         "submitter": getattr(settings, "openresearch_submitter_mode", "off"),
         "submitter_cmd": resolved["cmd"],
         "submitter_cmd_available": resolved["available"],
@@ -4471,6 +4460,21 @@ def _validated_web_palette_id(
             },
         )
     return normalized_id
+
+
+@app.get("/api/models")
+def api_models(request: Request, provider: str) -> dict[str, Any]:
+    """List available IDs using only the selected provider's request headers."""
+    if _DEMO_MODE or (_RUN_ACCESS_CONTROL and provider == "custom_openai"):
+        raise HTTPException(403, detail="Provider discovery is disabled for this endpoint.")
+    overrides, _ = _request_env_overrides(request)
+    try:
+        models = discover_models(provider, overrides)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    except ModelDiscoveryError as exc:
+        raise HTTPException(502, detail=str(exc)) from exc
+    return {"provider": provider, "models": models}
 
 
 @app.get("/api/health")
@@ -16450,7 +16454,7 @@ def _list_produced_artifacts(run_id: str) -> list[str]:
 # Match Kimi K2.6 family on the designer role; paper-poster runs can stall
 # on bbox geometry for long PDF inputs.
 _KIMI_PATTERN = "kimi"
-_OPUS_FALLBACK = "anthropic/claude-opus-4-7"
+_OPUS_FALLBACK = "anthropic/claude-opus-5.5"
 
 
 def _resume_checkpoint_from_disk(run_dir: Path) -> dict[str, int] | None:

@@ -67,7 +67,7 @@ from .util.visual_reference_contract import (
 from .util.io import atomic_write_json, ensure_dirs, sha256_file
 from .util.ids import new_run_id
 from .util.logging import log, run_context
-from .util.pipeline_cache import read_json_cache, stable_cache_key, write_json_cache
+from .util.pipeline_cache import model_cache_key, read_json_cache, stable_cache_key, write_json_cache
 from .util.run_paths import resolve_run_dir
 from .util.run_telemetry import write_run_telemetry_summary
 from .util.reference_poster import normalize_reference_poster
@@ -948,13 +948,16 @@ def _artifact_author_settings(settings: Settings, artifact_type: str) -> Setting
     configured = str(getattr(settings, "designer_author_cmd", "") or "").strip()
     if not hasattr(settings, "designer_author_harness"):
         return settings
-    default_command = designer_author_command_for_harness(harness, model)
+    default_command = designer_author_command_for_harness(
+        harness, model, reasoning_effort=getattr(settings, "coding_reasoning_effort", None),
+    )
     explicit_command = configured if configured and configured != default_command else None
     command = artifact_author_command_for_harness(
         harness,
         artifact_type=artifact_type,
         model=model,
         explicit_cmd=explicit_command,
+        reasoning_effort=getattr(settings, "coding_reasoning_effort", None),
     )
     return _ArtifactAuthorSettings(settings, command=command)
 
@@ -1519,7 +1522,9 @@ def _settings_for_external_author_resume(
             ),
             "",
         )
-    command = designer_author_command_for_harness(harness, model)
+    command = designer_author_command_for_harness(
+        harness, model, reasoning_effort=getattr(settings, "coding_reasoning_effort", None),
+    )
     if not command:
         return settings, f"resume refused: unsupported persisted external author harness {harness!r}"
     return (
@@ -3116,9 +3121,7 @@ def _run_enhancer(
     cache_key = stable_cache_key({
         "stage": "prompt_enhancer",
         "cache_format": 3,
-        "provider": settings.enhancer_provider,
-        "model": settings.enhancer_model,
-        "thinking_budget": settings.enhancer_thinking_budget,
+        "route": model_cache_key(settings, "enhancer"),
         "template": template or "",
         "attachments": _attachment_cache_fingerprints(attachments or []),
         "brief_sha256": _sha256_text(effective_brief),
@@ -3225,7 +3228,7 @@ def _run_claim_graph_extractor(
         pdf_sha = ""
     cache_key = stable_cache_key({
         "stage": "claim_graph",
-        "model": settings.claim_graph_model,
+        "route": model_cache_key(settings, "claim_graph"),
         "pdf_sha256": pdf_sha,
         "paper_raw_text_sha256": _sha256_text(paper_raw_text),
         "system_prompt_sha256": _sha256_text(claim_prompt),

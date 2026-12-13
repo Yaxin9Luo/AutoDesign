@@ -11,11 +11,10 @@ Three concrete backends today:
   `GEMINI_API_KEY`.
 - `OpenRouterImageBackend` — POSTs to OpenRouter's chat/completions endpoint
   with `modalities=["image","text"]` + `image_config={aspect_ratio,
-  image_size}`. Selected for everything else (default model
-  `google/gemini-2.5-flash-image`). Reuses `OPENROUTER_API_KEY`.
+  image_size}`. Uses `OPENROUTER_API_KEY` for namespaced models.
 - `OpenAICompatImageBackend` — POSTs to OpenAI-compatible native
-  `/images/generations` and `/images/edits` endpoints. Used for model ids
-  such as `gpt-image-2` behind `OPENAI_COMPAT_BASE_URL`.
+  `/images/generations` and `/images/edits` endpoints, either directly on
+  OpenAI or behind `OPENAI_COMPAT_BASE_URL`.
 Plus a wrapper:
 
 - `FallbackImageBackend` (v2.7.5) — wraps a primary backend and an
@@ -29,9 +28,10 @@ Plus a wrapper:
 Routing rules in `make_image_backend(settings)`:
 - `IMAGE_PROVIDER=gemini`     → GeminiImageBackend
 - `IMAGE_PROVIDER=openrouter` → OpenRouterImageBackend
-- `IMAGE_PROVIDER=openai_compat` → OpenAICompatImageBackend
+- `IMAGE_PROVIDER=openai` / `openai_compat` → OpenAICompatImageBackend
 - `IMAGE_PROVIDER=auto` (default) → infer from `image_model` prefix:
     `gemini-*` / `imagen-*`  → Gemini
+    `gpt-image-*`            → OpenAI or a configured compatible endpoint
     everything else          → OpenRouter
 
 The factory wraps the resolved backend in `FallbackImageBackend` when
@@ -43,6 +43,7 @@ behavior matches v2.5.
 from __future__ import annotations
 
 import base64
+import math
 import socket
 import time
 from dataclasses import dataclass
@@ -53,6 +54,8 @@ from urllib import request
 
 from PIL import Image as PILImage
 
+from .llm_requests import endpoint_provider, openai_endpoint
+from .model_catalog import model_efforts
 from .run_control import CancellationToken
 from .util.remote_url_policy import RemoteUrlPolicyError, validate_remote_http_url
 from .util.logging import log
@@ -111,22 +114,25 @@ class ImageBackend(Protocol):
 
 
 class GeminiImageBackend:
-    """Wraps the existing `google.genai` path. Same prompt + config shape
-    as v2.4 — this is a refactor, not a behavior change for Gemini users."""
+    """Gemini GenerateContent supports both Nano Banana and legacy image models."""
 
     name = "gemini"
 
     def __init__(self, settings, model: str):
         from google import genai  # lazy: avoid import unless needed
 
-        self.model = model
+        self.model = model.removeprefix("models/").removeprefix("google/")
         if not getattr(settings, "gemini_api_key", None):
             raise RuntimeError(
                 "GeminiImageBackend selected but GEMINI_API_KEY is unset. "
                 "Either set GEMINI_API_KEY in .env, or switch IMAGE_MODEL "
                 "to a non-Gemini id (e.g. bytedance-seed/seedream-4.5)."
             )
-        self._client = genai.Client(api_key=settings.gemini_api_key)
+        # High-effort, high-resolution generation can take several minutes.
+        self._client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options=genai.types.HttpOptions(timeout=600_000),
+        )
 
     def generate(
         self,
@@ -140,12 +146,16 @@ class GeminiImageBackend:
         from google.genai import types
 
         _raise_if_cancelled(cancellation_token, "image.gemini.before_request")
+        thinking = None
+        if "high" in model_efforts("gemini", self.model):
+            thinking = types.ThinkingConfig(thinking_level="HIGH")
         try:
             response = self._client.models.generate_content(
                 model=self.model,
                 contents=_gemini_contents(types, prompt, reference_images),
                 config=types.GenerateContentConfig(
                     response_modalities=["IMAGE"],
+                    thinking_config=thinking,
                     image_config=types.ImageConfig(
                         aspect_ratio=aspect_ratio,
                         image_size=image_size,
@@ -176,7 +186,7 @@ class GeminiImageBackend:
         _raise_if_cancelled(cancellation_token, "image.gemini.after_request")
 
         for part in response.parts or []:
-            if part.inline_data:
+            if part.inline_data and not getattr(part, "thought", False):
                 return _png_from_bytes(part.inline_data.data, model=self.model)
 
         raise ImageGenerationError(
@@ -204,25 +214,9 @@ class OpenRouterImageBackend:
     def __init__(self, settings, model: str):
         from openai import OpenAI  # lazy
 
-        self.model = model
-        # Reuse the same OPENROUTER_API_KEY plumbing as `LLMBackend`. The
-        # `OPENAI_COMPAT_*` overrides also work here so users can point at
-        # a self-hosted Volcengine ARK gateway, vLLM image bridge, etc.
-        base_url = (
-            getattr(settings, "openai_compat_base_url", None)
-            or "https://openrouter.ai/api/v1"
+        self.model, base_url, api_key = openai_endpoint(
+            settings, model, "image", provider="openrouter",
         )
-        api_key = (
-            getattr(settings, "openai_compat_api_key", None)
-            or getattr(settings, "openrouter_api_key", None)
-            or settings.anthropic_api_key  # OR-mode reuses this slot
-        )
-        if not api_key:
-            raise RuntimeError(
-                "OpenRouterImageBackend selected but no API key found. "
-                "Set OPENROUTER_API_KEY (or OPENAI_COMPAT_API_KEY for a "
-                "custom endpoint) in .env."
-            )
         self._client = OpenAI(base_url=base_url, api_key=api_key, max_retries=0)
 
     def generate(
@@ -238,6 +232,12 @@ class OpenRouterImageBackend:
         # natively — they go through `extra_body`, which OpenRouter
         # forwards verbatim to the upstream image model.
         _raise_if_cancelled(cancellation_token, "image.openrouter.before_request")
+        extra_body: dict[str, Any] = {
+            "modalities": ["image", "text"],
+            "image_config": {"aspect_ratio": aspect_ratio, "image_size": image_size},
+        }
+        if "high" in model_efforts("openrouter", self.model):
+            extra_body["reasoning"] = {"effort": "high"}
         try:
             resp = _call_image_with_retries(
                 lambda: self._client.chat.completions.create(
@@ -246,13 +246,7 @@ class OpenRouterImageBackend:
                         "role": "user",
                         "content": _openrouter_message_content(prompt, reference_images),
                     }],
-                    extra_body={
-                        "modalities": ["image", "text"],
-                        "image_config": {
-                            "aspect_ratio": aspect_ratio,
-                            "image_size": image_size,
-                        },
-                    },
+                    extra_body=extra_body,
                 ),
                 model=self.model,
                 backend=self.name,
@@ -321,24 +315,15 @@ class OpenAICompatImageBackend:
 
     name = "openai_compat"
 
-    def __init__(self, settings, model: str):
+    def __init__(self, settings, model: str, *, provider: str = "openai_compat"):
         from openai import OpenAI  # lazy
 
-        self.model = model
-        api_key = (
-            getattr(settings, "openai_compat_api_key", None)
-            or getattr(settings, "openrouter_api_key", None)
-            or settings.anthropic_api_key
+        self.model, base_url, api_key = openai_endpoint(
+            settings, model, "image", provider=provider,
         )
-        if not api_key:
-            raise RuntimeError(
-                "OpenAICompatImageBackend selected but no API key found. "
-                "Set OPENAI_COMPAT_API_KEY in .env."
-            )
-        base_url = (
-            getattr(settings, "openai_compat_base_url", None)
-            or "https://api.openai.com/v1"
-        )
+        if endpoint_provider(base_url) == "openrouter":
+            raise RuntimeError("The OpenAI Images API needs an OpenAI or custom image endpoint")
+        self.name = provider
         self._client = OpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -362,7 +347,16 @@ class OpenAICompatImageBackend:
         cancellation_token: CancellationToken | None = None,
     ) -> ImageResult:
         _raise_if_cancelled(cancellation_token, "image.openai.before_request")
-        size = _openai_image_size(aspect_ratio, image_size)
+        modern = self.model.startswith(("gpt-image-2.5-", "gpt-image-2.6-"))
+        options: dict[str, Any] = {
+            "model": self.model, "prompt": prompt,
+            "size": _openai_image_size(aspect_ratio, image_size, flexible=modern),
+            "quality": "high" if modern else "low",
+            "timeout": self._timeout_s,
+        }
+        if modern:
+            # complexity controls planning separately from rendering quality.
+            options["extra_body"] = {"complexity": "high"}
 
         def request_image() -> Any:
             if reference_images:
@@ -372,20 +366,10 @@ class OpenAICompatImageBackend:
                     bio.name = ref.name or f"reference_{idx}.png"
                     files.append(bio)
                 return self._client.images.edit(
-                    model=self.model,
                     image=files if len(files) > 1 else files[0],
-                    prompt=prompt,
-                    size=size,
-                    quality="low",
-                    timeout=self._timeout_s,
+                    **options,
                 )
-            return self._client.images.generate(
-                model=self.model,
-                prompt=prompt,
-                size=size,
-                quality="low",
-                timeout=self._timeout_s,
-            )
+            return self._client.images.generate(**options)
 
         try:
             resp = _call_image_with_retries(
@@ -506,11 +490,7 @@ class FallbackImageBackend:
     def _build_fallback(self) -> ImageBackend:
         if self._fallback_backend is not None:
             return self._fallback_backend
-        provider = _infer_image_provider(self._fallback_model)
-        if provider == "gemini":
-            backend = GeminiImageBackend(self._settings, self._fallback_model)
-        else:
-            backend = OpenRouterImageBackend(self._settings, self._fallback_model)
+        backend = _build_concrete_backend(self._settings, self._fallback_model, provider="auto")
         self._fallback_backend = backend
         return backend
 
@@ -727,21 +707,23 @@ def make_image_backend(settings) -> ImageBackend:
     return primary
 
 
-def _build_concrete_backend(settings, model: str) -> ImageBackend:
-    provider = (getattr(settings, "image_provider", None) or "auto").lower()
+def _build_concrete_backend(settings, model: str, *, provider: str | None = None) -> ImageBackend:
+    provider = (provider or getattr(settings, "image_provider", None) or "auto").lower()
     if provider == "auto":
         provider = _infer_image_provider(model)
+        if provider == "openai_compat" and getattr(settings, "openai_api_key", None):
+            provider = "openai"
 
     if provider == "gemini":
         return GeminiImageBackend(settings, model)
     if provider == "openrouter":
         return OpenRouterImageBackend(settings, model)
-    if provider == "openai_compat":
-        return OpenAICompatImageBackend(settings, model)
+    if provider in {"openai", "openai_compat"}:
+        return OpenAICompatImageBackend(settings, model, provider=provider)
 
     raise ValueError(
         f"Unknown IMAGE_PROVIDER={provider!r}. "
-        "Use auto | gemini | openrouter | openai_compat."
+        "Use auto | gemini | openrouter | openai | openai_compat."
     )
 
 
@@ -810,8 +792,21 @@ def _extract_openai_compat_image(
     )
 
 
-def _openai_image_size(aspect_ratio: str, image_size: str) -> str:
+def _openai_image_size(aspect_ratio: str, image_size: str, *, flexible: bool = False) -> str:
     ratio = (aspect_ratio or "").strip()
+    if flexible:
+        # Sunburst and Flare accept multiples of 16 up to 3840px / 8,294,400px².
+        try:
+            width, height = map(int, ratio.split(":"))
+        except ValueError:
+            return "auto"
+        if min(width, height) <= 0:
+            return "auto"
+        stretch = min(3.0, max(width, height) / min(width, height))
+        target = {"2K": 2048, "4K": 3840}.get(image_size, 1024 if width == height else 1536)
+        long = int(min(target, math.sqrt(8_294_400 * stretch)) // 16) * 16
+        short = int(long / stretch // 16) * 16
+        return f"{long}x{short}" if width > height else f"{short}x{long}"
     if ratio in {"16:9", "3:2", "4:3", "5:4", "21:9"}:
         return "1536x1024"
     if ratio in {"9:16", "2:3", "3:4", "4:5"}:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
@@ -19,8 +20,9 @@ class DeepSeekHarnessFrontendContractTests(unittest.TestCase):
 
         self.assertIn('| "deepseek"', api_settings)
         self.assertIn('id: "deepseek"', settings_drawer)
-        self.assertIn('"deepseek-v4-flash"', settings_drawer)
-        self.assertIn('"deepseek-v4-pro"', settings_drawer)
+        catalog = json.loads((REPO_ROOT / "autodesign/model_catalog.json").read_text())
+        ids = {m["id"] for m in catalog["harnesses"]["deepseek"]}
+        self.assertTrue({"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"} <= ids)
         self.assertIn('selectedHarness === "deepseek"', settings_drawer)
         self.assertIn("npm install -g @deepseek-ai/dsh@latest", settings_drawer)
         self.assertIn("DeepSeek Harness", translations)

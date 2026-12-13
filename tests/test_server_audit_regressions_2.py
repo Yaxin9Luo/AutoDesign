@@ -268,6 +268,7 @@ class KimiAutoSwitchTests(unittest.IsolatedAsyncioTestCase):
     _REQUEST_HEADERS = {
         "x-openrouter-key": "sk-or-v1-request-key",
         "x-model-critic": "request/critic-model",
+        "x-custom-openai-key": "custom-fixture",
         "x-custom-openai-base": "https://compat.example.test/v1",
     }
 

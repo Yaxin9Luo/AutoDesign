@@ -23,6 +23,9 @@ test("Custom OpenAI base URL rejects non-HTTP(S), hostless, and malformed values
     "https://",
     "https://?version=v1",
     "http:/api.example.com/v1",
+    "https://user@example.invalid/v1",
+    "https://example.invalid/v1?query=test",
+    "https://example.invalid/v1#fragment",
   ]) {
     assert.equal(customOpenAIBaseUrlError(value), "invalid", value);
   }

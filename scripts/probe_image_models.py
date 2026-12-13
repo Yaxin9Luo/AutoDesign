@@ -1,11 +1,6 @@
-"""Probe candidate OpenRouter image-modality models for the v2.7.5 default.
+"""Make one billable request per current OpenRouter image candidate.
 
-Quick survey: hit each candidate with one tiny generation and report
-HTTP status / shape of the response. Used once to pick the new
-`DEFAULT_IMAGE_MODEL`. Skip if `OPENROUTER_API_KEY` is unset.
-
-Cost: ~$0.05 per model that succeeds (~$0.20 total worst-case for all 4
-candidates). Run: `uv run python scripts/probe_image_models.py`.
+Run with uv run python scripts/probe_image_models.py.
 """
 
 from __future__ import annotations
@@ -15,12 +10,11 @@ import sys
 import time
 
 
+from autodesign.model_catalog import CATALOG
+
 CANDIDATES = [
-    "google/gemini-2.5-flash-image",
-    "google/gemini-3.1-flash-image-preview",
-    "google/gemini-3-pro-image-preview",
-    "openai/gpt-5-image-mini",
-    "openai/gpt-5-image",
+    entry["id"] for entry in CATALOG["providers"]["openrouter"]
+    if entry.get("image") and not entry.get("legacy")
 ]
 
 

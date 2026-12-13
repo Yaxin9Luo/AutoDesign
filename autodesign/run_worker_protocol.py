@@ -138,6 +138,8 @@ RunWorkerRequest: TypeAlias = (
 # consciously instead of silently dropping or defaulting a request-scoped value.
 _SETTINGS_FIELDS = (
     "anthropic_api_key", "anthropic_base_url", "gemini_api_key", "designer_model",
+    "openai_api_key", "custom_openai_api_key", "ingest_provider", "coding_reasoning_effort", "text_reasoning_effort", "vision_reasoning_effort",
+    "text_model_provider", "vision_model_provider", "openresearch_model",
     "critic_model", "anthropic_auth_token", "anthropic_custom_headers",
     "designer_provider", "critic_provider", "enhancer_model", "enhancer_provider",
     "enhancer_thinking_budget", "enable_prompt_enhancer", "claim_graph_model",
@@ -169,7 +171,7 @@ _SETTINGS_FIELDS = (
 _PATH_FIELDS = frozenset({"repo_root", "fonts_dir", "prompts_dir", "skills_dir", "out_dir"})
 _SENSITIVE_SETTINGS_FIELDS = frozenset({
     "anthropic_api_key", "anthropic_auth_token", "gemini_api_key",
-    "harness_api_key", "openai_compat_api_key", "openrouter_api_key", "openresearch_token",
+    "harness_api_key", "openai_api_key", "custom_openai_api_key", "openai_compat_api_key", "openrouter_api_key", "openresearch_token",
 })
 
 _REQUEST_FIELDS: dict[str, tuple[str, ...]] = {

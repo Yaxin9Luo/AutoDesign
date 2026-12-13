@@ -197,9 +197,12 @@ def run_pptx_export_job(
 def _resolved_command(settings: Settings) -> tuple[str, ...]:
     configured = str(getattr(settings, "code_editor_cmd", "") or "").strip()
     harness = str(getattr(settings, "code_editor_harness", "codex") or "codex").strip()
-    command = configured or code_editor_command_for_harness(
-        harness,
-        getattr(settings, "code_editor_model", None),
+    model = getattr(settings, "code_editor_model", None)
+    effort = getattr(settings, "coding_reasoning_effort", None)
+    normal = code_editor_command_for_harness(harness, model, reasoning_effort=effort)
+    # The built-in file adapters must request the export, not the poster edit contract.
+    command = configured if configured and configured != normal else code_editor_command_for_harness(
+        harness, model, reasoning_effort=effort, export_pptx=True,
     )
     try:
         parts = tuple(shlex.split(command))

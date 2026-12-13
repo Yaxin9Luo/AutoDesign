@@ -1,11 +1,6 @@
-"""Live API check — confirm the v2.7.5 default IMAGE_MODEL actually
-generates an image via the production code path (`make_image_backend`
-→ `OpenRouterImageBackend.generate(...)`).
+"""Live generation check for the configured OpenRouter image model.
 
-Cost: ~$0.0003 per run at the v2.7.5 default
-(`google/gemini-2.5-flash-image` ≈ $0.0000003 per image token; one
-512×512 generation costs single-digit cents at most). Skip when
-`OPENROUTER_API_KEY` is unset.
+This makes a billable request. Skip when OPENROUTER_API_KEY is unset.
 
 Run: `uv run python scripts/check_image_default.py`
 """
@@ -40,7 +35,7 @@ def main() -> int:
     print(f"fallback IMAGE_FALLBACK_MODEL = {fallback_model}")
     print(f"wrapped in FallbackImageBackend = {wrapped}")
     print()
-    print(f"requesting one 512x512 1:1 generation against {primary_model} ...")
+    print(f"requesting one 1K square generation against {primary_model} ...")
     t0 = time.time()
     try:
         result = backend.generate(

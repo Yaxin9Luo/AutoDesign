@@ -84,22 +84,18 @@ if [ ! -f ".env" ]; then
 No .env file found. The web UI will still open, and you can enter an OpenAI
 API key in Settings. For a persistent local setup, create .env with:
 
-OPENAI_COMPAT_BASE_URL=https://api.openai.com/v1
-OPENAI_COMPAT_API_KEY=<your OpenAI API key>
-OPENAI_API_KEY=<same key, optional compatibility>
-ENHANCER_PROVIDER=openai_compat
-CLAIM_GRAPH_PROVIDER=openai_compat
-DECK_OUTLINE_PROVIDER=openai_compat
-PAPER_MEMORY_PROVIDER=openai_compat
-CRITIC_PROVIDER=openai_compat
-COMPOSER_PROVIDER=openai_compat
-ENHANCER_MODEL=gpt-5.4-nano
-CLAIM_GRAPH_MODEL=gpt-5.4-nano
-DECK_OUTLINE_MODEL=gpt-5.4-nano
-PAPER_MEMORY_MODEL=gpt-5.4-nano
-CRITIC_MODEL=gpt-5.4-nano
-COMPOSER_MODEL=gpt-5.4-nano
-INGEST_MODEL=gpt-5.4-nano
+OPENAI_API_KEY=<your OpenAI API key>
+
+The following helper models are selected automatically for OpenAI. Set
+these only if you want to pin them:
+
+ENHANCER_MODEL=gpt-6-luna
+CLAIM_GRAPH_MODEL=gpt-6-luna
+DECK_OUTLINE_MODEL=gpt-6-luna
+PAPER_MEMORY_MODEL=gpt-6-luna
+CRITIC_MODEL=gpt-6-luna
+COMPOSER_MODEL=gpt-6-luna
+INGEST_MODEL=gpt-6-luna
 
 EOF
 fi

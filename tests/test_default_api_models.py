@@ -10,7 +10,7 @@ from scripts import web_server
 
 
 class DefaultApiModelsTest(unittest.TestCase):
-    def test_credentials_free_health_keeps_designer_on_gpt_5_5(self) -> None:
+    def test_credentials_free_health_keeps_designer_on_gpt_6_2_sol(self) -> None:
         def no_settings(_request):
             raise HTTPException(412, detail={"code": "no_api_key"})
 
@@ -27,8 +27,8 @@ class DefaultApiModelsTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["status"], "needs_setup")
-        self.assertEqual(payload["models"]["designer"], "gpt-5.5")
-        self.assertEqual(payload["models"]["planner"], "gpt-5.5")
+        self.assertEqual(payload["models"]["designer"], "gpt-6.2-sol")
+        self.assertEqual(payload["models"]["planner"], "gpt-6.2-sol")
         self.assertEqual(
             {
                 payload["models"][role]
@@ -42,7 +42,7 @@ class DefaultApiModelsTest(unittest.TestCase):
                     "ingest",
                 )
             },
-            {"gpt-5.4-nano"},
+            {"gpt-6-luna"},
         )
 
 

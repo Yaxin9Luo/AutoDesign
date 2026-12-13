@@ -27,7 +27,7 @@ import type {
   RecoverableTaskType,
   MessageTaskPayload,
 } from "./types";
-import { configHeaders, keyHeaders, setDemoMode, type ApiConfig } from "./api_settings";
+import { keyHeaders, modelDiscoveryHeaders, setServerMode, type ApiConfig, type ProviderId } from "./api_settings";
 import {
   normalizeRunAttemptState,
   type RunAttemptState,
@@ -202,7 +202,7 @@ export async function fetchHealth(): Promise<HealthInfo | null> {
       status?: string;
       models?: Record<string, string>;
     };
-    setDemoMode(!!j.demo_mode);
+    setServerMode(!!j.demo_mode, !!j.public_user_isolation);
     if (!j.designer_model || !j.image_model) return null;
     return {
       designer_model: j.designer_model,
@@ -266,6 +266,26 @@ export interface CodingAgentSmokeResponse {
   stderr_excerpt?: string;
 }
 
+export async function fetchProviderModels(
+  provider: ProviderId,
+  cfg: ApiConfig,
+  signal: AbortSignal,
+): Promise<string[]> {
+  const res = await fetch(`/api/models?provider=${encodeURIComponent(provider)}`, {
+    headers: modelDiscoveryHeaders(provider, cfg),
+    cache: "no-store",
+    signal,
+  });
+  if (!res.ok) throw await asApiError(res, "/api/models");
+  const data = await res.json() as { provider: string; models: unknown };
+  if (data.provider !== provider || !Array.isArray(data.models)) {
+    throw new Error("Invalid model list");
+  }
+  return [...new Set(data.models.filter((id): id is string => (
+    typeof id === "string" && !!id.trim() && !/[\r\n]/.test(id)
+  )).map((id) => id.trim()))];
+}
+
 export async function testCodingAgent(
   cfg?: ApiConfig,
   opts: { timeout_s?: number } = {},
@@ -274,8 +294,7 @@ export async function testCodingAgent(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...keyHeaders(),
-      ...(cfg ? configHeaders(cfg) : {}),
+      ...keyHeaders(cfg),
     },
     body: JSON.stringify({ timeout_s: opts.timeout_s ?? 60 }),
   });

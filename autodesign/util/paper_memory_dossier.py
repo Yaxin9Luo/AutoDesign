@@ -16,7 +16,7 @@ from typing import Any
 
 from .io import atomic_write_json
 from .paper_memory import paper_memory_cache_dir, retrieve_paper_context
-from .pipeline_cache import pipeline_cache_enabled
+from .pipeline_cache import model_cache_key, pipeline_cache_enabled
 
 
 PAPER_MEMORY_DOSSIER_VERSION = 1
@@ -52,6 +52,8 @@ def read_paper_memory_dossier_cache(
         return None
     if payload.get("source_memory_cache_key") != key:
         return None
+    if payload.pop("model_cache_key", None) != model_cache_key(settings, "paper_memory"):
+        return None
     if model and payload.get("model") not in (None, "", model):
         return None
     dossier, errors = validate_paper_memory_dossier(memory, payload)
@@ -71,7 +73,9 @@ def write_paper_memory_dossier_cache(
         return None
     try:
         cache_dir = paper_memory_cache_dir(settings, key)
-        payload = atomic_write_json(cache_dir / "dossier.json", dossier)
+        payload = atomic_write_json(cache_dir / "dossier.json", {
+            **dossier, "model_cache_key": model_cache_key(settings, "paper_memory"),
+        })
         (cache_dir / "dossier.md").write_text(
             paper_memory_dossier_markdown(dossier),
             encoding="utf-8",

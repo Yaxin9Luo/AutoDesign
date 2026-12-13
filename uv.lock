@@ -72,6 +72,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "fonttools" },
     { name = "google-genai" },
+    { name = "httpx" },
     { name = "kokoro-onnx" },
     { name = "openai" },
     { name = "pillow" },
@@ -101,14 +102,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=0.40.0" },
+    { name = "anthropic", specifier = ">=0.96.0" },
     { name = "beautifulsoup4", specifier = ">=4.12.0" },
     { name = "brotli", specifier = ">=1.1.0" },
     { name = "fastapi", specifier = ">=0.136.1" },
     { name = "fonttools", specifier = ">=4.50.0" },
-    { name = "google-genai", specifier = ">=1.0.0" },
+    { name = "google-genai", specifier = ">=1.73.1" },
+    { name = "httpx", specifier = ">=0.28.0" },
     { name = "kokoro-onnx", specifier = "==0.5.0" },
-    { name = "openai", specifier = ">=1.54.0" },
+    { name = "openai", specifier = ">=2.32.0" },
     { name = "opencv-python", marker = "extra == 'ocr'", specifier = ">=4.8.0" },
     { name = "pillow", specifier = ">=10.0.0" },
     { name = "playwright", specifier = ">=1.55.0" },

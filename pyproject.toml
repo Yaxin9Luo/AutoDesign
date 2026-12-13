@@ -9,8 +9,9 @@ description = "Conversational design agent: web UI + CLI + editable HTML/PPTX/PS
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  "anthropic>=0.40.0",
-  "google-genai>=1.0.0",
+  "anthropic>=0.96.0",
+  "google-genai>=1.73.1",
+  "httpx>=0.28.0",
   "Pillow>=10.0.0",
   "psd-tools>=1.11.0",
   "svgwrite>=1.4.3",
@@ -22,7 +23,7 @@ dependencies = [
   "python-pptx>=0.6.21",
   "python-docx>=1.1.0",
   "pymupdf>=1.24.0",
-  "openai>=1.54.0",
+  "openai>=2.32.0",
   "playwright>=1.55.0",
   "fastapi>=0.136.1",
   "uvicorn[standard]>=0.46.0",
@@ -58,5 +59,6 @@ testpaths = ["tests"]
 include = ["autodesign*"]
 
 [tool.setuptools.package-data]
+"autodesign" = ["model_catalog.json"]
 "autodesign.util" = ["artifact_intent.json"]
 "autodesign.evaluator" = ["assets/*.json"]

@@ -8,6 +8,8 @@
  * provider or agent is two lines (catalog.ts entry + a header below).
  */
 
+import { codingSelection } from "./catalog.ts";
+
 const STORAGE_KEY = "autodesign.config.v2";
 const LEGACY_STORAGE_KEY = "designanything.config.v2";
 const LEGACY_V1_KEY = "designanything.api_keys.v1";
@@ -15,7 +17,7 @@ const DEMO_USER_KEY = "autodesign.demo_user.v1";
 const LEGACY_DEMO_USER_KEY = "designanything.demo_user.v1";
 const DEMO_MODE_KEY = "autodesign.demo_mode.v1";
 const LEGACY_DEMO_MODE_KEY = "designanything.demo_mode.v1";
-const OPENAI_DIRECT_BASE_URL = "https://api.openai.com/v1";
+let publicUserIsolation = false;
 
 export type ProviderId =
   | "openrouter"
@@ -40,6 +42,7 @@ export type CodingHarness =
   | "codex"
   | "claude"
   | "deepseek"
+  | "agy"
   | "opencode"
   | "kimi"
   | "mimo"
@@ -57,6 +60,7 @@ export interface AgentChoice {
 }
 
 export interface OpenResearchConfig {
+  model?: string;
   enabled?: boolean;
   org_id?: string;
   repo_full_name?: string;
@@ -65,6 +69,7 @@ export interface OpenResearchConfig {
 }
 
 export interface HarnessConfig {
+  reasoning_effort?: string;
   designer_author?: CodingHarness;
   designer_author_model?: string;
   code_editor?: CodingHarness;
@@ -78,13 +83,16 @@ export interface HarnessConfig {
 
 /** Coarse per-group model overrides for helper pipeline roles. One value each
  *  covers many agents, so users don't fill a model per agent. Empty text /
- *  vision use the backend defaults and never inherit the coding-agent model.
- *  Empty image → gpt-5-image-mini. */
+ *  vision use the backend defaults and never inherit the coding-agent model. */
 export interface PipelineModelConfig {
   /** Text roles: enhancer/claim_graph/deck_outline/paper_memory/composer. */
   text?: string;
+  text_provider?: ProviderId;
+  text_reasoning_effort?: string;
   /** Vision roles: ingest + critic. */
   vision?: string;
+  vision_provider?: ProviderId;
+  vision_reasoning_effort?: string;
   /** Image generation. */
   image?: string;
 }
@@ -235,8 +243,13 @@ function normalizeConfig(raw: Partial<ApiConfig>): ApiConfig {
     models,
     pipeline_models: prunePipelineModels(raw.pipeline_models ?? {}),
     harnesses: pruneHarnesses(raw.harnesses ?? {}),
-    openresearch: raw.openresearch ?? {},
+    openresearch: pruneOpenResearch(raw.openresearch ?? {}),
   };
+}
+
+function explicitEffort(value?: string): string | undefined {
+  const effort = value?.trim();
+  return effort && effort !== "auto" ? effort : undefined;
 }
 
 function prunePipelineModels(raw: Partial<PipelineModelConfig>): PipelineModelConfig {
@@ -244,6 +257,12 @@ function prunePipelineModels(raw: Partial<PipelineModelConfig>): PipelineModelCo
   if (raw.text?.trim()) out.text = raw.text.trim();
   if (raw.vision?.trim()) out.vision = raw.vision.trim();
   if (raw.image?.trim()) out.image = raw.image.trim();
+  for (const role of ["text", "vision"] as const) {
+    const provider = raw[`${role}_provider`];
+    const effort = explicitEffort(raw[`${role}_reasoning_effort`]);
+    if (provider) out[`${role}_provider`] = provider;
+    if (effort) out[`${role}_reasoning_effort`] = effort;
+  }
   return out;
 }
 
@@ -251,6 +270,7 @@ const CODING_HARNESSES = new Set<CodingHarness>([
   "codex",
   "claude",
   "deepseek",
+  "agy",
   "opencode",
   "kimi",
   "mimo",
@@ -260,6 +280,8 @@ const CODING_HARNESSES = new Set<CodingHarness>([
 
 function pruneHarnesses(raw: Partial<HarnessConfig>): HarnessConfig {
   const out: HarnessConfig = {};
+  const effort = explicitEffort(raw.reasoning_effort);
+  if (effort) out.reasoning_effort = effort;
   if (raw.designer_author && CODING_HARNESSES.has(raw.designer_author)) {
     out.designer_author = raw.designer_author;
   }
@@ -280,6 +302,7 @@ function pruneHarnesses(raw: Partial<HarnessConfig>): HarnessConfig {
 
 function pruneOpenResearch(raw: OpenResearchConfig): OpenResearchConfig {
   const out: OpenResearchConfig = {};
+  if (raw.model?.trim()) out.model = raw.model.trim();
   if (raw.enabled !== undefined) out.enabled = !!raw.enabled;
   const org_id = raw.org_id?.trim();
   const repo_full_name = raw.repo_full_name?.trim();
@@ -299,21 +322,33 @@ export function configHeaders(cfg: ApiConfig): Record<string, string> {
   if (cfg.keys.anthropic) h["X-Anthropic-Key"] = cfg.keys.anthropic;
   if (cfg.keys.openai) h["X-OpenAI-Key"] = cfg.keys.openai;
   if (cfg.keys.gemini) h["X-Gemini-Key"] = cfg.keys.gemini;
-  if (cfg.keys.custom_openai) h["X-OpenAI-Key"] = cfg.keys.custom_openai;
-  if (cfg.bases.custom_openai) h["X-Custom-OpenAI-Base"] = cfg.bases.custom_openai;
-  else if (cfg.keys.openai && !cfg.keys.custom_openai) {
-    h["X-Custom-OpenAI-Base"] = OPENAI_DIRECT_BASE_URL;
+  if (!publicUserIsolation && cfg.keys.custom_openai?.trim() && cfg.bases.custom_openai?.trim()) {
+    h["X-Custom-OpenAI-Key"] = cfg.keys.custom_openai.trim();
+    h["X-Custom-OpenAI-Base"] = cfg.bases.custom_openai.trim();
   }
-  if (cfg.bases.anthropic) h["X-Anthropic-Base"] = cfg.bases.anthropic;
+  if (!publicUserIsolation && cfg.keys.anthropic?.trim() && cfg.bases.anthropic?.trim()) {
+    h["X-Anthropic-Base"] = cfg.bases.anthropic.trim();
+  }
 
-  const H = cfg.harnesses ?? {};
+  const H = pruneHarnesses(cfg.harnesses ?? {});
+  if (H.reasoning_effort) {
+    // An older browser profile may retain an effort unsupported by today's CLI.
+    if (codingSelection(H).invalid) {
+      throw new Error("Unsupported coding effort. Choose a supported level in Settings.");
+    }
+    h["X-Coding-Reasoning-Effort"] = H.reasoning_effort;
+  }
   if (H.designer_author) h["X-Designer-Author-Harness"] = H.designer_author;
   if (H.designer_author_model) h["X-Designer-Author-Model"] = H.designer_author_model;
-  if (H.harness_api_key) h["X-Designer-Author-Key"] = H.harness_api_key;
+  const harness = H.designer_author ?? H.code_editor ?? "codex";
+  if (H.harness_api_key && ["codex", "claude", "deepseek"].includes(harness)) {
+    h["X-Designer-Author-Key"] = H.harness_api_key;
+  }
   if (H.code_editor) h["X-Code-Editor-Harness"] = H.code_editor;
   if (H.code_editor_model) h["X-Code-Editor-Model"] = H.code_editor_model;
 
   const O = cfg.openresearch;
+  if (O.model?.trim()) h["X-OpenResearch-Model"] = O.model.trim();
   if (O.enabled === true) h["X-OpenResearch-Submitter"] = "custom";
   else if (O.enabled === false) h["X-OpenResearch-Submitter"] = "off";
   if (O.org_id) h["X-OpenResearch-Org-Id"] = O.org_id;
@@ -324,16 +359,16 @@ export function configHeaders(cfg: ApiConfig): Record<string, string> {
   }
 
   const M = cfg.models;
-  const designerModel = wireModelForAgent("designer", M.designer);
-  const enhancerModel = wireModelForAgent("enhancer", M.enhancer);
-  const claimGraphModel = wireModelForAgent("claim_graph", M.claim_graph);
-  const deckOutlineModel = wireModelForAgent("deck_outline", M.deck_outline);
-  const paperMemoryModel = wireModelForAgent("paper_memory", M.paper_memory);
-  const ingestModel = wireModelForAgent("ingest", M.ingest);
-  const criticModel = wireModelForAgent("critic", M.critic);
-  const composerModel = wireModelForAgent("composer", M.composer);
-  const imageModel = wireModelForAgent("image", M.image);
-  const imageFallbackModel = wireModelForAgent("image_fallback", M.image_fallback);
+  const designerModel = M.designer?.model?.trim();
+  const enhancerModel = M.enhancer?.model?.trim();
+  const claimGraphModel = M.claim_graph?.model?.trim();
+  const deckOutlineModel = M.deck_outline?.model?.trim();
+  const paperMemoryModel = M.paper_memory?.model?.trim();
+  const ingestModel = M.ingest?.model?.trim();
+  const criticModel = M.critic?.model?.trim();
+  const composerModel = M.composer?.model?.trim();
+  const imageModel = M.image?.model?.trim();
+  const imageFallbackModel = M.image_fallback?.model?.trim();
   if (designerModel) h["X-Model-Designer"] = designerModel;
   if (enhancerModel) h["X-Model-Enhancer"] = enhancerModel;
   if (claimGraphModel) h["X-Model-Claim-Graph"] = claimGraphModel;
@@ -345,13 +380,13 @@ export function configHeaders(cfg: ApiConfig): Record<string, string> {
   if (imageModel) h["X-Model-Image"] = imageModel;
   if (imageFallbackModel) h["X-Model-Image-Fallback"] = imageFallbackModel;
 
-  // Coarse helper-model groups (text / vision / image). Empty text/vision
-  // fields send no header so the backend's gpt-5.4-nano defaults apply. They
-  // intentionally never override Designer or inherit the coding harness.
-  const PM = cfg.pipeline_models ?? {};
-  const textModel = PM.text?.trim();
-  const visionModel = PM.vision?.trim();
-  const pipelineImageModel = PM.image?.trim() || "openai/gpt-5-image-mini";
+  // Explicit group settings take precedence over older per-agent choices.
+  const PM = prunePipelineModels(cfg.pipeline_models ?? {});
+  const { text: textModel, vision: visionModel, image: pipelineImageModel } = PM;
+  if (PM.text_provider) h["X-Text-Model-Provider"] = PM.text_provider;
+  if (PM.vision_provider) h["X-Vision-Model-Provider"] = PM.vision_provider;
+  if (PM.text_reasoning_effort) h["X-Text-Reasoning-Effort"] = PM.text_reasoning_effort;
+  if (PM.vision_reasoning_effort) h["X-Vision-Reasoning-Effort"] = PM.vision_reasoning_effort;
   if (textModel) {
     h["X-Model-Enhancer"] = textModel;
     h["X-Model-Claim-Graph"] = textModel;
@@ -365,18 +400,15 @@ export function configHeaders(cfg: ApiConfig): Record<string, string> {
   }
   if (pipelineImageModel) h["X-Model-Image"] = pipelineImageModel;
 
-  // Provider override is only sent when the user picked a *direct*
-  // provider for an agent — auto/openrouter just lets the backend's
-  // existing routing logic resolve.
+  // Preserve per-agent routing in older profiles, including native vs
+  // compatible endpoints, unless a group setting overrides that agent.
   for (const [agent, pick] of Object.entries(M)) {
-    if (!isAgentId(agent)) continue;
+    if (!isAgentId(agent) || !pick?.provider || pick.provider === ("auto" as ProviderId)) continue;
     if (agent === "image" || agent === "image_fallback") continue;
-    if (agent === "ingest") continue;
-    if (!pick?.provider || pick.provider === "openrouter") continue;
-    const tag = providerToBackendTag(pick.provider);
-    if (!tag) continue;
-    const headerName = `X-Provider-${capAgent(agent as AgentId)}`;
-    h[headerName] = tag;
+    const vision = agent === "ingest" || agent === "critic";
+    if (vision && (visionModel || PM.vision_provider)) continue;
+    if (!vision && agent !== "designer" && (textModel || PM.text_provider)) continue;
+    h[`X-Provider-${capAgent(agent)}`] = pick.provider;
   }
   return h;
 }
@@ -406,7 +438,8 @@ function demoHeaders(): Record<string, string> {
   return { "X-Demo-User": id };
 }
 
-export function setDemoMode(enabled: boolean): void {
+export function setServerMode(enabled: boolean, hosted: boolean): void {
+  publicUserIsolation = hosted;
   window.localStorage.setItem(DEMO_MODE_KEY, enabled ? "1" : "0");
   window.localStorage.removeItem(LEGACY_DEMO_MODE_KEY);
 }
@@ -427,51 +460,6 @@ function readMigratedValue(key: string, legacyKey: string): string | null {
     // Return the legacy value if quota blocks migration.
   }
   return legacy;
-}
-
-/** Map a provider id to the backend tag the runner understands.
- *  See `_parse_provider` in autodesign/config.py. */
-function providerToBackendTag(p: ProviderId): string | null {
-  switch (p) {
-    case "anthropic": return "anthropic";
-    case "openai":
-    case "custom_openai": return "openai_compat";
-    case "openrouter": return "auto";        // auto is fine — backend picks
-    case "gemini": return null;              // gemini routing isn't per-agent
-  }
-}
-
-function normalizeModelId(model: string | undefined): string | undefined {
-  const cleaned = model?.trim();
-  if (!cleaned) return undefined;
-  switch (cleaned) {
-    case "gemini-3-pro":
-    case "gemini-3-pro-preview":
-    case "gemini-3.1-pro":
-      return "gemini-3.1-pro-preview";
-    case "google/gemini-3-pro":
-    case "google/gemini-3-pro-preview":
-    case "google/gemini-3.1-pro":
-      return "google/gemini-3.1-pro-preview";
-    default:
-      return cleaned;
-  }
-}
-
-function wireModelForAgent(agent: AgentId, pick: AgentChoice | undefined): string | undefined {
-  const model = normalizeModelId(pick?.model);
-  if (!model) return undefined;
-  // Direct Gemini LLM routing is not implemented; only the image backend can
-  // call first-party Gemini. Salvage old non-image picks by sending the
-  // equivalent OpenRouter id when the user/backend has OpenRouter creds.
-  if (pick?.provider === "gemini" && !isImageAgent(agent)) {
-    return model.startsWith("gemini-") ? `google/${model}` : model;
-  }
-  return model;
-}
-
-function isImageAgent(agent: AgentId): boolean {
-  return agent === "image" || agent === "image_fallback";
 }
 
 function isAgentId(value: string): value is AgentId {
@@ -521,7 +509,18 @@ export function readKeys(): { openrouter?: string; gemini?: string } {
 
 /** Headers shim — what the old `keys.ts` exported. Kept as the single
  *  pass-through point for `api.ts`. */
-export function keyHeaders(): Record<string, string> {
+export function keyHeaders(cfg?: ApiConfig): Record<string, string> {
   if (isDemoMode()) return demoHeaders();
-  return { ...configHeaders(readConfig()), ...demoHeaders() };
+  return { ...configHeaders(cfg ?? readConfig()), ...demoHeaders() };
+}
+
+/** Model discovery uses only the selected provider's unsaved configuration. */
+export function modelDiscoveryHeaders(provider: ProviderId, cfg: ApiConfig): Record<string, string> {
+  if (isDemoMode()) return demoHeaders();
+  const scoped = empty();
+  scoped.keys[provider] = cfg.keys[provider]?.trim();
+  if (provider === "custom_openai" || provider === "anthropic") {
+    scoped.bases[provider] = cfg.bases[provider]?.trim();
+  }
+  return keyHeaders(scoped);
 }

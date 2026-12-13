@@ -14,6 +14,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--opencode-bin", default="opencode")
     parser.add_argument("--model", default="")
+    parser.add_argument("--export-pptx", action="store_true")
     parser.add_argument(
         "--dangerously-skip-permissions",
         action="store_true",
@@ -24,14 +25,15 @@ def main(argv: list[str] | None = None) -> int:
 
     attempt_dir = Path.cwd()
     stdin_prompt = sys.stdin.read()
-    prompt_path = attempt_dir / "edit_prompt.md"
+    prompt_path = attempt_dir / ("export_prompt.md" if args.export_pptx else "edit_prompt.md")
     if not prompt_path.exists() and stdin_prompt.strip():
         prompt_path.write_text(stdin_prompt, encoding="utf-8")
 
     message = (
-        "Read edit_prompt.md in the current directory and follow it exactly. "
-        "Work only in this directory. Write poster.html and "
-        "code_editor_done.json when complete, then exit."
+        f"Read {prompt_path.name} in the current directory and follow it exactly. "
+        "Work only in this directory. Write "
+        + ("export.pptx and export_done.json" if args.export_pptx else "poster.html and code_editor_done.json")
+        + " when complete, then exit."
     )
     cmd = [
         args.opencode_bin,

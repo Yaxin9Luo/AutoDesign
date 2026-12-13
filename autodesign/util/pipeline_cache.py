@@ -40,6 +40,20 @@ def stable_cache_key(payload: dict[str, Any]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def model_cache_key(settings: Any, role: str) -> str:
+    """Separate cached work across model routes and effort settings without storing keys."""
+    group = "vision" if role in {"critic", "ingest"} else "text"
+    return stable_cache_key({
+        "model": getattr(settings, f"{role}_model", None),
+        "provider": getattr(settings, f"{role}_provider", "auto"),
+        "group_provider": getattr(settings, f"{group}_model_provider", None),
+        "reasoning_effort": getattr(settings, f"{group}_reasoning_effort", None),
+        "thinking_budget": getattr(settings, f"{role}_thinking_budget", None),
+        "compat_url": getattr(settings, "openai_compat_base_url", None),
+        "anthropic_url": getattr(settings, "anthropic_base_url", None),
+    })
+
+
 def cache_entry_dir(settings: Any, kind: str, key: str) -> Path:
     return Path(settings.out_dir) / "cache" / kind / key[:2] / key
 

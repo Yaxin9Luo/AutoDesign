@@ -169,12 +169,12 @@ def main(argv: list[str] | None = None) -> int:
         "--designer-author-harness",
         "--planner-author-harness",
         dest="designer_author_harness",
-        choices=("custom", "codex", "claude", "claude-code", "cloud-code", "deepseek", "deepseek-harness", "dsh", "opencode", "kimi", "mimo", "pi", "zcode"),
+        choices=("custom", "codex", "claude", "claude-code", "cloud-code", "agy", "antigravity", "deepseek", "deepseek-harness", "dsh", "opencode", "kimi", "mimo", "pi", "zcode"),
         default=None,
         help=(
             "Preset command for --designer-author external. custom keeps "
             "--designer-author-cmd / AUTODESIGN_DESIGNER_AUTHOR_CMD behavior; "
-            "deepseek, opencode, kimi, mimo, pi, and zcode adapt their CLI semantics to the "
+            "agy, deepseek, opencode, kimi, mimo, pi, and zcode adapt their CLI semantics to the "
             "designer-author stdin/file contract."
         ),
     )
@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=(
             "Local command for --designer-author external, e.g. "
-            "'codex exec --model gpt-5-codex'. The active artifact harness prompt "
+            "'codex exec --model gpt-6.2-sol'. The active artifact harness prompt "
             "is sent on stdin."
         ),
     )
@@ -196,7 +196,12 @@ def main(argv: list[str] | None = None) -> int:
         dest="designer_author_model",
         metavar="MODEL",
         default=None,
-        help="Optional model hint passed to the external designer author prompt.",
+        help="Model ID passed to the selected author CLI.",
+    )
+    run_p.add_argument(
+        "--coding-reasoning-effort",
+        choices=("auto", "low", "medium", "high", "xhigh", "max"),
+        help="Reasoning level for the selected coding agent and model.",
     )
     run_p.add_argument(
         "--designer-author-timeout",
@@ -258,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
             designer_author_harness=getattr(args, "designer_author_harness", None),
             designer_author_cmd=getattr(args, "designer_author_cmd", None),
             designer_author_model=getattr(args, "designer_author_model", None),
+            coding_reasoning_effort=getattr(args, "coding_reasoning_effort", None),
             designer_author_timeout=getattr(args, "designer_author_timeout", None),
             designer_author_max_attempts=getattr(args, "designer_author_max_attempts", None),
         )
@@ -282,6 +288,7 @@ def _run_oneshot(brief: str | None, from_file: list[str],
                  designer_author_harness: str | None = None,
                  designer_author_cmd: str | None = None,
                  designer_author_model: str | None = None,
+                 coding_reasoning_effort: str | None = None,
                  designer_author_timeout: int | None = None,
                  designer_author_max_attempts: int | None = None) -> int:
     """One-shot mode — single brief (+ optional attachments) → single artifact."""
@@ -396,6 +403,8 @@ def _run_oneshot(brief: str | None, from_file: list[str],
         settings_updates["designer_author_cmd"] = designer_author_cmd
     if designer_author_model is not None:
         settings_updates["designer_author_model"] = designer_author_model or None
+    if coding_reasoning_effort is not None:
+        settings_updates["coding_reasoning_effort"] = coding_reasoning_effort
     if designer_author_timeout is not None:
         settings_updates["designer_author_timeout_s"] = designer_author_timeout
     if designer_author_max_attempts is not None:
@@ -406,7 +415,8 @@ def _run_oneshot(brief: str | None, from_file: list[str],
         if (
             designer_author_cmd is None
             and settings.designer_author_harness != "custom"
-            and (designer_author_harness is not None or designer_author_model is not None)
+            and (designer_author_harness is not None or designer_author_model is not None
+                 or coding_reasoning_effort is not None)
         ):
             from .config import designer_author_command_for_harness
             settings = replace(
@@ -414,6 +424,7 @@ def _run_oneshot(brief: str | None, from_file: list[str],
                 designer_author_cmd=designer_author_command_for_harness(
                     settings.designer_author_harness,
                     settings.designer_author_model,
+                    reasoning_effort=settings.coding_reasoning_effort,
                 ),
             )
     if reference_path is not None and settings.designer_author_mode != "external":

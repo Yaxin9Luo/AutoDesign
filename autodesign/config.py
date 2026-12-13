@@ -1,28 +1,8 @@
 """Runtime settings — env vars, model ids, paths, caps.
 
-Multi-provider LLM backend (v2.1):
-- Designer / Critic LLM access goes through `llm_backend.LLMBackend` so we
-  can mix Anthropic Claude with OpenAI-compatible models (Moonshot Kimi,
-  DeepSeek, Doubao, vLLM-served Qwen, etc.) without changing tool schemas
-  or runtime contracts.
-- Provider is auto-detected from model id prefix: `anthropic/...` and
-  `claude-...` → Anthropic backend; everything else → OpenAI-compat
-  backend (defaults to OpenRouter base_url).
-- Override per-role: `DESIGNER_PROVIDER=anthropic|openai_compat|auto`
-  (same for `CRITIC_PROVIDER`).
-- Designer mirrors the coding-harness model when the Web UI can route it,
-  with a `gpt-5.5` OpenAI-compatible fallback. Helper API roles default to
-  `gpt-5.4-nano`. Every role remains swappable via env.
-
-Credentials (any subset works depending on which providers you call):
-- `OPENROUTER_API_KEY`: powers BOTH Anthropic-via-OpenRouter and the
-  OpenAI-compat backend (single key, both endpoints).
-- `ANTHROPIC_API_KEY`: stock Anthropic endpoint.
-- `OPENAI_COMPAT_API_KEY` + `OPENAI_COMPAT_BASE_URL`: explicit override
-  for self-hosted vLLM / native Moonshot / DeepSeek / Doubao endpoints.
-- `GEMINI_API_KEY`: only required when `IMAGE_PROVIDER` resolves to
-  native `gemini` (auto-routing on a model id starting with `gemini-` or
-  `imagen-`).
+Per-role model IDs and providers override the provider defaults. Direct
+OpenAI, Gemini, Anthropic, OpenRouter and custom OpenAI-compatible routes
+can coexist. Local authoring CLIs have independent login and model settings.
 """
 
 from __future__ import annotations
@@ -40,6 +20,8 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
+
+from .model_catalog import DEFAULTS, claude_effort_args, coding_effort, codex_model_args
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -97,41 +79,14 @@ OPENROUTER_BASE_URL_ANTHROPIC = "https://openrouter.ai/api"
 # OpenAI client DOES want the /v1 prefix (it appends /chat/completions itself).
 OPENROUTER_BASE_URL_OPENAI = "https://openrouter.ai/api/v1"
 
-# Multi-provider text-model defaults. The Web UI mirrors an explicit
-# coding-harness model onto Designer when the configured API route can serve it.
-# These values are only the provider-correct fallback when no model is mirrored.
-DEFAULT_DESIGNER_MODEL = "gpt-5.5"
-OPENROUTER_DEFAULT_DESIGNER_MODEL = "openai/gpt-5.5"
-DEFAULT_CRITIC_MODEL = "gpt-5.4-nano"
-ANTHROPIC_FALLBACK_DESIGNER = "claude-opus-4-7"            # if user only has ANTHROPIC_API_KEY
-ANTHROPIC_FALLBACK_CRITIC = "claude-opus-4-7"
-
-# v2.4 Prompt Enhancer — runs once before designer.start, converting a raw
-# user brief into a structured multi-section enhanced brief.
-DEFAULT_ENHANCER_MODEL = "gpt-5.4-nano"
-ANTHROPIC_FALLBACK_ENHANCER = "claude-opus-4-7"
-
-# v2.8.0 ClaimGraph extractor — runs between enhancer and planner when
-# the input attaches a PDF.
-DEFAULT_CLAIM_GRAPH_MODEL = "gpt-5.4-nano"
-ANTHROPIC_FALLBACK_CLAIM_GRAPH = "claude-opus-4-7"
-
-# Deck outline planner — runs after document ingest to choose source-aware
-# slide count and outline before the main planner writes the DesignSpec.
-DEFAULT_DECK_OUTLINE_MODEL = "gpt-5.4-nano"
-ANTHROPIC_FALLBACK_DECK_OUTLINE = "claude-opus-4-7"
-
-# Paper memory curator — runs after PDF ingest builds canonical paper_memory.
-# Users can pin another model with PAPER_MEMORY_MODEL.
-DEFAULT_PAPER_MEMORY_MODEL = "gpt-5.4-nano"
-ANTHROPIC_FALLBACK_PAPER_MEMORY = "claude-opus-4-7"
-
-# v2.8.1 HyperFrames Composer — single-turn LLM agent that writes index.html
-# for a HyperFrames video project scaffolded by `export_video`.
-# `SKIP_VIDEO_COMPOSER=1` disables the stage so power users can author
-# index.html themselves (same escape-hatch as `SKIP_PROMPT_ENHANCER`).
-DEFAULT_COMPOSER_MODEL = "gpt-5.4-nano"
-ANTHROPIC_FALLBACK_COMPOSER = "claude-opus-4-7"
+# Internal design and helper API defaults, independent of the author CLI.
+DEFAULT_DESIGNER_MODEL = DEFAULTS["designer"]
+OPENROUTER_DEFAULT_DESIGNER_MODEL = f"openai/{DEFAULT_DESIGNER_MODEL}"
+DEFAULT_CRITIC_MODEL = DEFAULTS["helper"]
+DEFAULT_ENHANCER_MODEL = DEFAULT_CLAIM_GRAPH_MODEL = DEFAULT_CRITIC_MODEL
+DEFAULT_DECK_OUTLINE_MODEL = DEFAULT_PAPER_MEMORY_MODEL = DEFAULT_COMPOSER_MODEL = DEFAULT_CRITIC_MODEL
+ANTHROPIC_FALLBACK_DESIGNER = "claude-opus-5-5"
+ANTHROPIC_FALLBACK_CRITIC = "claude-sonnet-5-5"
 
 # Local coding-agent harness defaults. These are CLI model aliases, not
 # AutoDesign planner model ids. ZCode has no stable top-level --model flag,
@@ -141,30 +96,17 @@ DEFAULT_KIMI_CODE_HARNESS_MODEL = "kimi-k2.7-code-highspeed"
 DEFAULT_ZCODE_HARNESS_MODEL = "glm-5.2"
 
 
-_MODEL_ID_ALIASES: dict[str, str] = {
-    # Gemini 3 Pro Preview was removed from OpenRouter routing; keep old saved
-    # browser settings and older short slugs working by migrating to 3.1.
-    "gemini-3-pro": "gemini-3.1-pro-preview",
-    "gemini-3-pro-preview": "gemini-3.1-pro-preview",
-    "gemini-3.1-pro": "gemini-3.1-pro-preview",
-    "google/gemini-3-pro": "google/gemini-3.1-pro-preview",
-    "google/gemini-3-pro-preview": "google/gemini-3.1-pro-preview",
-    "google/gemini-3.1-pro": "google/gemini-3.1-pro-preview",
-}
-
-
 def normalize_model_id(model: str | None) -> str:
-    """Return the provider-correct model id for known legacy aliases."""
-    cleaned = (model or "").strip()
-    return _MODEL_ID_ALIASES.get(cleaned, cleaned)
+    """Keep explicit IDs intact, including private endpoint aliases."""
+    return (model or "").strip()
 
 
-ProviderChoice = Literal["auto", "anthropic", "openai_compat"]
-ImageProviderChoice = Literal["auto", "gemini", "openrouter", "openai_compat"]
+ProviderChoice = Literal["auto", "anthropic", "openai_compat", "openai", "openrouter", "gemini", "custom_openai"]
+ImageProviderChoice = Literal["auto", "gemini", "openrouter", "openai", "openai_compat"]
 SectionNumberPolicy = Literal["renumber", "strip", "preserve"]
 DesignerAuthorMode = Literal["internal", "external"]
-DesignerAuthorHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
-CodeEditorHarness = Literal["custom", "codex", "claude", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
+DesignerAuthorHarness = Literal["custom", "codex", "claude", "agy", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
+CodeEditorHarness = Literal["custom", "codex", "claude", "agy", "deepseek", "opencode", "kimi", "mimo", "pi", "zcode"]
 OpenResearchSubmitterMode = Literal["off", "custom"]
 
 POSTER_HARNESS_MODES = frozenset({"cheap", "standard", "quality", "dogfood"})
@@ -271,6 +213,7 @@ def _claude_artifact_prompt_file_command(
     prompt_file: str,
     target_files: list[str],
     done_file: str,
+    reasoning_effort: str | None = None,
 ) -> str:
     required_outputs = [*target_files, done_file]
     output_list = ", ".join(required_outputs)
@@ -297,8 +240,7 @@ def _claude_artifact_prompt_file_command(
         # OAuth or the keychain, so an account connected through the Web UI
         # (or a plain `claude` login) has no credential it may use.
         "--safe-mode",
-        "--effort",
-        "high",
+        *claude_effort_args(model, reasoning_effort),
         "--append-system-prompt",
         system_guard,
     ]
@@ -314,10 +256,13 @@ def _claude_artifact_prompt_file_command(
     return shlex.join(["/bin/sh", "-c", script])
 
 
-def _claude_prompt_file_command(binary: str, model: str | None = None) -> str:
+def _claude_prompt_file_command(
+    binary: str, model: str | None = None, reasoning_effort: str | None = None,
+) -> str:
     return _claude_artifact_prompt_file_command(
         binary,
         model,
+        reasoning_effort=reasoning_effort,
         prompt_file=".autodesign_claude_prompt.md",
         target_files=["poster.html"],
         done_file="designer_author_done.json",
@@ -709,6 +654,11 @@ def harness_subprocess_env(
     harness = (harness or "").strip().lower()
     api_key = (api_key or "").strip()
     explicit_dir = (config_dir or "").strip()
+    if harness == "agy":
+        # Subscription login is local to Antigravity, independent of API routing.
+        for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"):
+            env.pop(name, None)
+        return env
     if harness == "deepseek":
         env.setdefault("DSH_PERMISSION_MODE", "workspace-write")
         env.setdefault("DSH_TELEMETRY_DISABLED", "1")
@@ -799,6 +749,8 @@ def _parse_designer_author_harness(
         "claude": "claude",
         "claude-code": "claude",
         "cloud-code": "claude",
+        "agy": "agy",
+        "antigravity": "agy",
         "deepseek": "deepseek",
         "deepseek-harness": "deepseek",
         "dsh": "deepseek",
@@ -901,6 +853,26 @@ def _kimi_code_agent_command(
         cmd.extend(["--done-file", done_file])
     if model:
         cmd.extend(["--model", model])
+    return shlex.join(cmd)
+
+
+def _agy_agent_command(
+    *, model: str, reasoning_effort: str | None, prompt_file: str,
+    target_files: list[str], done_file: str = "", editor: bool = False,
+) -> str:
+    prefix = "CODE_EDITOR" if editor else "DESIGNER_AUTHOR"
+    binary = _project_env_first(f"{prefix}_AGY_BIN", default="agy")
+    model = model or "gemini-4-neon"
+    cmd = [
+        sys.executable, str(REPO_ROOT / "autodesign" / "agents" / "agy_code_agent.py"),
+        "--agy-bin", binary, "--model", model, "--strict",
+        "--effort", coding_effort("agy", model, reasoning_effort) or "high",
+        "--prompt-file", prompt_file, "--output-format", "stream-json",
+    ]
+    for target in target_files:
+        cmd.extend(["--target-file", target])
+    if done_file:
+        cmd.extend(["--done-file", done_file])
     return shlex.join(cmd)
 
 
@@ -1049,13 +1021,24 @@ def _default_model_for_code_harness(harness: str) -> str:
     return ""
 
 
+def _validate_coding_effort(harness: str, effort: str | None) -> None:
+    if harness not in {"agy", "claude", "codex"} and effort not in {None, "", "auto"}:
+        raise ValueError(f"{harness} has no verified reasoning effort control")
+
+
 def coding_agent_smoke_command_for_harness(
     harness: str | None,
     model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
     """Return a staged-file command for harnesses needing a smoke adapter."""
 
     resolved_harness = _parse_designer_author_harness(harness)
+    if resolved_harness == "agy":
+        return _agy_agent_command(
+            model=model or "", reasoning_effort=reasoning_effort, editor=True,
+            prompt_file="coding_agent_smoke_prompt.md", target_files=["coding_agent_smoke_output.json"],
+        )
     if resolved_harness != "deepseek":
         return ""
     return _deepseek_harness_agent_command(
@@ -1072,6 +1055,7 @@ def designer_author_command_for_harness(
     model: str | None = None,
     *,
     explicit_cmd: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
     """Return the subprocess command for a known external author harness."""
 
@@ -1084,6 +1068,13 @@ def designer_author_command_for_harness(
         model = _default_model_for_code_harness(resolved_harness)
     if resolved_harness == "custom":
         return ""
+    _validate_coding_effort(resolved_harness, reasoning_effort)
+    if resolved_harness == "agy":
+        return _agy_agent_command(
+            model=model, reasoning_effort=reasoning_effort,
+            prompt_file="designer_author_prompt.md", target_files=["poster.html"],
+            done_file="designer_author_done.json",
+        )
     if resolved_harness == "codex":
         cmd = [
             _resolve_cmd_binary(
@@ -1101,8 +1092,7 @@ def designer_author_command_for_harness(
             "-C",
             ".",
         ]
-        if model:
-            cmd.extend(["--model", model])
+        cmd.extend(codex_model_args(model, reasoning_effort))
         return shlex.join(cmd)
     if resolved_harness == "claude":
         return _claude_prompt_file_command(
@@ -1114,7 +1104,7 @@ def designer_author_command_for_harness(
                 ),
                 "claude",
             ),
-            model=model,
+            model=model, reasoning_effort=reasoning_effort,
         )
     if resolved_harness == "deepseek":
         return _deepseek_harness_agent_command(
@@ -1206,6 +1196,7 @@ def artifact_author_command_for_harness(
     artifact_type: str,
     model: str | None = None,
     explicit_cmd: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> str:
     """Build a coding-agent command for one artifact-specific author harness.
 
@@ -1219,7 +1210,7 @@ def artifact_author_command_for_harness(
         return explicit
     artifact = str(artifact_type or "").strip().lower()
     if artifact == "poster":
-        return designer_author_command_for_harness(harness, model)
+        return designer_author_command_for_harness(harness, model, reasoning_effort=reasoning_effort)
     contracts = {
         "landing": (
             "landing_author_prompt.md",
@@ -1244,8 +1235,14 @@ def artifact_author_command_for_harness(
     resolved_model = (model or "").strip() or _default_model_for_code_harness(resolved_harness)
     if resolved_harness == "custom":
         return ""
+    _validate_coding_effort(resolved_harness, reasoning_effort)
+    if resolved_harness == "agy":
+        return _agy_agent_command(
+            model=resolved_model, reasoning_effort=reasoning_effort,
+            prompt_file=prompt_file, target_files=target_files, done_file="designer_author_done.json",
+        )
     if resolved_harness == "codex":
-        return designer_author_command_for_harness("codex", resolved_model)
+        return designer_author_command_for_harness("codex", resolved_model, reasoning_effort=reasoning_effort)
     if resolved_harness == "claude":
         return _claude_artifact_prompt_file_command(
             _resolve_cmd_binary(
@@ -1256,7 +1253,7 @@ def artifact_author_command_for_harness(
                 ),
                 "claude",
             ),
-            resolved_model,
+            resolved_model, reasoning_effort=reasoning_effort,
             prompt_file=prompt_file,
             target_files=target_files,
             done_file="designer_author_done.json",
@@ -1354,6 +1351,8 @@ def code_editor_command_for_harness(
     model: str | None = None,
     *,
     explicit_cmd: str | None = None,
+    export_pptx: bool = False,
+    reasoning_effort: str | None = None,
 ) -> str:
     """Return the subprocess command for multi-turn poster HTML revisions."""
 
@@ -1366,6 +1365,16 @@ def code_editor_command_for_harness(
         model = _default_model_for_code_harness(resolved_harness)
     if resolved_harness == "custom":
         return ""
+    _validate_coding_effort(resolved_harness, reasoning_effort)
+    prompt_file = "export_prompt.md" if export_pptx else "edit_prompt.md"
+    task = "AutoDesign PowerPoint export" if export_pptx else "AutoDesign paper-poster code-editor revision"
+    target = "export.pptx" if export_pptx else "poster.html"
+    marker = "export_done.json" if export_pptx else "code_editor_done.json"
+    if resolved_harness == "agy":
+        return _agy_agent_command(
+            model=model, reasoning_effort=reasoning_effort, editor=True,
+            prompt_file=prompt_file, target_files=[target], done_file=marker,
+        )
     if resolved_harness == "codex":
         cmd = [
             _resolve_cmd_binary(
@@ -1377,8 +1386,7 @@ def code_editor_command_for_harness(
             "--dangerously-bypass-approvals-and-sandbox",
             "-",
         ]
-        if model:
-            cmd.extend(["--model", model])
+        cmd.extend(codex_model_args(model, reasoning_effort))
         return shlex.join(cmd)
     if resolved_harness == "claude":
         return _claude_artifact_prompt_file_command(
@@ -1386,25 +1394,26 @@ def code_editor_command_for_harness(
                 ("AUTODESIGN_CODE_EDITOR_CLAUDE_BIN", "DESIGN_ANYTHING_CODE_EDITOR_CLAUDE_BIN"),
                 "claude",
             ),
-            model,
-            prompt_file=".autodesign_claude_prompt.md",
-            target_files=["poster.html"],
-            done_file="code_editor_done.json",
+            model, reasoning_effort=reasoning_effort,
+            prompt_file=prompt_file if export_pptx else ".autodesign_claude_prompt.md",
+            target_files=[target],
+            done_file=marker,
         )
     if resolved_harness == "deepseek":
         return _deepseek_harness_agent_command(
             env_prefix=("AUTODESIGN_CODE_EDITOR", "DESIGN_ANYTHING_CODE_EDITOR"),
             model=model,
-            prompt_file="edit_prompt.md",
-            task="AutoDesign paper-poster code-editor revision",
-            target_files=["poster.html"],
-            done_file="code_editor_done.json",
+            prompt_file=prompt_file,
+            task=task,
+            target_files=[target],
+            done_file=marker,
         )
     if resolved_harness == "opencode":
         wrapper = REPO_ROOT / "autodesign" / "agents" / "opencode_code_editor.py"
         cmd = [
             sys.executable,
             str(wrapper),
+            *(["--export-pptx"] if export_pptx else []),
             "--opencode-bin",
             _resolve_cmd_binary(
                 ("AUTODESIGN_CODE_EDITOR_OPENCODE_BIN", "DESIGN_ANYTHING_CODE_EDITOR_OPENCODE_BIN"),
@@ -1423,37 +1432,37 @@ def code_editor_command_for_harness(
         return _kimi_code_agent_command(
             env_prefix=("AUTODESIGN_CODE_EDITOR", "DESIGN_ANYTHING_CODE_EDITOR"),
             model=model,
-            prompt_file="edit_prompt.md",
-            task="AutoDesign paper-poster code-editor revision",
-            target_files=["poster.html"],
-            done_file="code_editor_done.json",
+            prompt_file=prompt_file,
+            task=task,
+            target_files=[target],
+            done_file=marker,
         )
     if resolved_harness == "mimo":
         return _mimo_code_agent_command(
             env_prefix=("AUTODESIGN_CODE_EDITOR", "DESIGN_ANYTHING_CODE_EDITOR"),
             model=model,
-            prompt_file="edit_prompt.md",
-            task="AutoDesign paper-poster code-editor revision",
-            target_files=["poster.html"],
-            done_file="code_editor_done.json",
+            prompt_file=prompt_file,
+            task=task,
+            target_files=[target],
+            done_file=marker,
         )
     if resolved_harness == "pi":
         return _pi_code_agent_command(
             env_prefix=("AUTODESIGN_CODE_EDITOR", "DESIGN_ANYTHING_CODE_EDITOR"),
             model=model,
-            prompt_file="edit_prompt.md",
-            task="AutoDesign paper-poster code-editor revision",
-            target_files=["poster.html"],
-            done_file="code_editor_done.json",
+            prompt_file=prompt_file,
+            task=task,
+            target_files=[target],
+            done_file=marker,
         )
     if resolved_harness == "zcode":
         return _zcode_code_agent_command(
             env_prefix=("AUTODESIGN_CODE_EDITOR", "DESIGN_ANYTHING_CODE_EDITOR"),
             model=model,
-            prompt_file="edit_prompt.md",
-            task="AutoDesign paper-poster code-editor revision",
-            target_files=["poster.html"],
-            done_file="code_editor_done.json",
+            prompt_file=prompt_file,
+            task=task,
+            target_files=[target],
+            done_file=marker,
         )
     return ""
 
@@ -1502,20 +1511,24 @@ def authoring_max_attempts_for(settings: Any, artifact_type: str) -> int:
 
 @dataclass(frozen=True)
 class Settings:
-    # Anthropic credentials (also reused as OpenRouter creds when in OR mode)
+    # Anthropic Messages endpoint (native or OpenRouter).
     anthropic_api_key: str
     anthropic_base_url: str | None              # None → stock Anthropic endpoint
 
-    # NBP (Gemini) credential — only required when image_provider resolves
-    # to gemini. Empty string is fine when the user runs seedream / any
-    # other OpenRouter image model. Validated lazily inside
-    # `GeminiImageBackend.__init__` so an unset key on the seedream path
-    # doesn't crash startup.
+    # Used for native Gemini text, vision and image requests.
     gemini_api_key: str
 
     # Per-role model + provider selection
     designer_model: str
     critic_model: str
+    openai_api_key: str | None = None
+    custom_openai_api_key: str | None = None
+    text_model_provider: str | None = None
+    vision_model_provider: str | None = None
+    text_reasoning_effort: str | None = None
+    vision_reasoning_effort: str | None = None
+    coding_reasoning_effort: str | None = None
+    openresearch_model: str = DEFAULTS["openresearch"]
     anthropic_auth_token: str | None = None
     anthropic_custom_headers: dict[str, str] = field(default_factory=dict)
     designer_provider: ProviderChoice = "auto"
@@ -1630,40 +1643,11 @@ class Settings:
     # OpenRouter key kept separate for the v1.2 ingest VLM path (util/vlm.py)
     openrouter_api_key: str | None = None
 
-    # v2.5 multi-provider image generation. `image_model` follows the same
-    # auto-detect rule as planner/critic: `gemini-*` / `imagen-*` route to
-    # the GeminiImageBackend; everything else routes to OpenRouter
-    # (chat/completions with modalities=["image","text"]). Users override
-    # with `IMAGE_MODEL=openai/gpt-5-image-mini` (etc) or pin a provider via
-    # `IMAGE_PROVIDER=auto|gemini|openrouter|openai_compat`.
-    #
-    # v2.7.5 (2026-04-26) — default switched away from
-    # `bytedance-seed/seedream-4.5` after a real dogfood run hit
-    # `404 - No endpoints found that support the requested output
-    # modalities: image, text` from OpenRouter (run
-    # `20260426-142635-b46e3e51`, 4 consecutive failures → text-only deck
-    # cascade regression). Seedream lost its image-modality endpoint on
-    # OpenRouter; verified live against the v2.7.5 candidate list.
-    # `google/gemini-2.5-flash-image` via OpenRouter is the new default —
-    # confirmed 200 OK with a one-shot probe (8s, ~$0.0003/image) and
-    # accessible through the same `OPENROUTER_API_KEY` plumbing, so no
-    # new credential required.
-    image_model: str = "google/gemini-2.5-flash-image"
+    image_model: str = DEFAULTS["image"]
     image_provider: ImageProviderChoice = "auto"
-
-    # v2.7.5 hardcoded fallback model — used by `image_backend.generate(...)`
-    # when the user's `image_model` returns 404 / no-endpoints-for-modality
-    # / model-not-found. Different vendor than the default so a
-    # Google-side outage doesn't take both down. Picked
-    # `openai/gpt-5-image-mini` (different vendor, ~$0.000002/image,
-    # ~38s cold latency — slow but reliable). User-overridable via env
-    # `IMAGE_FALLBACK_MODEL=...`; set to empty string to disable the
-    # fallback entirely (fail-loud on first 404 instead of attempting
-    # the second model).
-    image_fallback_model: str = "openai/gpt-5-image-mini"
-
-    # v1.2 paper2any: VLM used by ingest_document
-    ingest_model: str = "gpt-5.4-nano"
+    image_fallback_model: str = DEFAULTS["image_fallback"]
+    ingest_model: str = DEFAULT_CRITIC_MODEL
+    ingest_provider: ProviderChoice = "auto"
     ingest_http_timeout: float = 600.0
 
     repo_root: Path = REPO_ROOT
@@ -1760,12 +1744,7 @@ class Settings:
         return self.designer_provider
 
 
-def load_settings() -> Settings:
-    # Gemini key is now optional — only required when image_provider
-    # resolves to `gemini`. We validate lazily inside the backend so a
-    # seedream-only user doesn't need to set it. The startup check below
-    # used to fail-loud here; that contract moved into
-    # `GeminiImageBackend.__init__` (image_backend.py).
+def load_settings(*, require_llm: bool = True) -> Settings:
     gemini = _credential_env("GEMINI_API_KEY")
 
     ant_auth_token = _credential_env("ANTHROPIC_AUTH_TOKEN") or None
@@ -1778,54 +1757,70 @@ def load_settings() -> Settings:
         os.getenv("ANTHROPIC_CUSTOM_HEADERS", ""),
     )
 
-    # Anthropic SDK credential resolution — same as before. The OpenAI-compat
-    # backend may use the same key (when in OR mode) or its own (next block).
-    if or_key:
-        api_key = or_key
-        base_url = OPENROUTER_BASE_URL_ANTHROPIC
-        anthropic_default_designer = OPENROUTER_DEFAULT_DESIGNER_MODEL
-        anthropic_default_critic = DEFAULT_CRITIC_MODEL
-    elif ant_key or ant_auth_token:
-        api_key = ant_key
-        base_url = base_url_override
-        anthropic_default_designer = ANTHROPIC_FALLBACK_DESIGNER
-        anthropic_default_critic = ANTHROPIC_FALLBACK_CRITIC
-    elif explicit_oai_key:
-        api_key = explicit_oai_key
-        base_url = base_url_override
-        anthropic_default_designer = DEFAULT_DESIGNER_MODEL
-        anthropic_default_critic = DEFAULT_CRITIC_MODEL
-    else:
+    native_key = _credential_env("OPENAI_API_KEY")
+    if require_llm and not (or_key or ant_key or ant_auth_token or native_key or explicit_oai_key or gemini):
         raise RuntimeError(
-            "No LLM credential — set OPENROUTER_API_KEY (preferred, powers both "
-            "providers), ANTHROPIC_API_KEY, or OPENAI_COMPAT_API_KEY in .env"
+            "No LLM credential — set OPENROUTER_API_KEY, ANTHROPIC_API_KEY, "
+            "OPENAI_API_KEY, GEMINI_API_KEY or OPENAI_COMPAT_API_KEY."
         )
+    # The legacy Anthropic adapter can use OpenRouter's Messages endpoint.
+    # Keep a native credential paired only with its own URL when both exist.
+    use_or_messages = bool(or_key and not (ant_key or ant_auth_token or base_url_override))
+    api_key = or_key if use_or_messages else ant_key
+    base_url = OPENROUTER_BASE_URL_ANTHROPIC if use_or_messages else base_url_override
+    if explicit_oai_key:
+        oai_key, oai_base = explicit_oai_key, explicit_oai_base or "https://api.openai.com/v1"
+    elif native_key and not or_key:
+        oai_key, oai_base = native_key, "https://api.openai.com/v1"
+    else:
+        oai_key, oai_base = or_key or None, OPENROUTER_BASE_URL_OPENAI
 
-    # OpenAI-compat backend: defaults to OpenRouter using the same key. User
-    # can override to point at native Moonshot / DeepSeek / vLLM via env.
-    oai_key = explicit_oai_key or (or_key or None)
-    oai_base = explicit_oai_base or OPENROUTER_BASE_URL_OPENAI
+    def group_provider(group: str) -> str | None:
+        value = _project_env_first(f"{group}_MODEL_PROVIDER").lower()
+        if value in ("", "auto"):
+            return None
+        if value not in ("openai", "openrouter", "anthropic", "gemini", "custom_openai"):
+            raise ValueError(f"Unknown {group.lower()} model provider: {value}")
+        return value
 
+    if or_key:
+        default_provider = "openrouter"
+    elif ant_key or ant_auth_token:
+        default_provider = "anthropic"
+    elif gemini and not (native_key or explicit_oai_key):
+        default_provider = "gemini"
+    else:
+        default_provider = "openai"
+    text_provider = group_provider("TEXT")
+    vision_provider = group_provider("VISION")
+
+    def defaults(provider: str | None) -> tuple[str, str]:
+        match provider or default_provider:
+            case "openrouter":
+                return OPENROUTER_DEFAULT_DESIGNER_MODEL, f"openai/{DEFAULT_CRITIC_MODEL}"
+            case "anthropic":
+                return ANTHROPIC_FALLBACK_DESIGNER, ANTHROPIC_FALLBACK_CRITIC
+            case "gemini":
+                return "gemini-4-neon", "gemini-4-hydrogen"
+            case _:
+                return DEFAULT_DESIGNER_MODEL, DEFAULT_CRITIC_MODEL
+
+    designer_default, _ = defaults(None)
+    _, helper_default = defaults(text_provider)
+    _, critic_default = defaults(vision_provider)
     designer_model = normalize_model_id(
-        _env_first("DESIGNER_MODEL", "PLANNER_MODEL", default=anthropic_default_designer)
+        _env_first("DESIGNER_MODEL", "PLANNER_MODEL", default=designer_default)
     )
     critic_model = normalize_model_id(
-        os.getenv("CRITIC_MODEL", "").strip() or anthropic_default_critic
+        os.getenv("CRITIC_MODEL", "").strip() or critic_default
     )
     designer_provider = _parse_provider(
         _env_first("DESIGNER_PROVIDER", "PLANNER_PROVIDER", default="auto")
     )
     critic_provider = _parse_provider(os.getenv("CRITIC_PROVIDER", "auto"))
 
-    # v2.4 enhancer resolution — default is Opus 4.7, but if the user only
-    # has ANTHROPIC_API_KEY (no OpenRouter), strip the `anthropic/` prefix
-    # so the stock Anthropic endpoint accepts the model id.
-    if or_key or explicit_oai_key:
-        enhancer_default = DEFAULT_ENHANCER_MODEL
-    else:
-        enhancer_default = ANTHROPIC_FALLBACK_ENHANCER
     enhancer_model = normalize_model_id(
-        os.getenv("ENHANCER_MODEL", "").strip() or enhancer_default
+        os.getenv("ENHANCER_MODEL", "").strip() or helper_default
     )
     enhancer_provider = _parse_provider(os.getenv("ENHANCER_PROVIDER", "auto"))
     enhancer_budget = _parse_int_env("ENHANCER_THINKING_BUDGET", 10000)
@@ -1836,14 +1831,8 @@ def load_settings() -> Settings:
     )
     enable_prompt_enhancer = not skip_enhancer_env
 
-    # v2.8.0 ClaimGraph extractor resolution — same fallback rule as the
-    # enhancer (drop OpenRouter prefix when only ANTHROPIC_API_KEY is set).
-    if or_key or explicit_oai_key:
-        claim_graph_default = DEFAULT_CLAIM_GRAPH_MODEL
-    else:
-        claim_graph_default = ANTHROPIC_FALLBACK_CLAIM_GRAPH
     claim_graph_model = normalize_model_id(
-        os.getenv("CLAIM_GRAPH_MODEL", "").strip() or claim_graph_default
+        os.getenv("CLAIM_GRAPH_MODEL", "").strip() or helper_default
     )
     claim_graph_provider = _parse_provider(
         os.getenv("CLAIM_GRAPH_PROVIDER", "auto"),
@@ -1855,14 +1844,8 @@ def load_settings() -> Settings:
     )
     enable_claim_graph = not no_claim_graph_env
 
-    # DeckOutlineAgent resolution — same fallback rule as the other text
-    # agents (drop OpenRouter prefix when only ANTHROPIC_API_KEY is set).
-    if or_key or explicit_oai_key:
-        deck_outline_default = DEFAULT_DECK_OUTLINE_MODEL
-    else:
-        deck_outline_default = ANTHROPIC_FALLBACK_DECK_OUTLINE
     deck_outline_model = normalize_model_id(
-        os.getenv("DECK_OUTLINE_MODEL", "").strip() or deck_outline_default
+        os.getenv("DECK_OUTLINE_MODEL", "").strip() or helper_default
     )
     deck_outline_provider = _parse_provider(
         os.getenv("DECK_OUTLINE_PROVIDER", "auto"),
@@ -1874,17 +1857,9 @@ def load_settings() -> Settings:
     )
     enable_deck_outline = not skip_deck_outline_env
 
-    # PaperMemoryAgent resolution — defaults to the resolved claim-graph model
-    # unless explicitly overridden.
-    paper_memory_default = (
-        DEFAULT_PAPER_MEMORY_MODEL
-        if or_key or explicit_oai_key
-        else ANTHROPIC_FALLBACK_PAPER_MEMORY
-    )
     paper_memory_model = normalize_model_id(
         os.getenv("PAPER_MEMORY_MODEL", "").strip()
         or claim_graph_model
-        or paper_memory_default
     )
     paper_memory_provider = _parse_provider(
         os.getenv("PAPER_MEMORY_PROVIDER", "auto"),
@@ -1895,13 +1870,8 @@ def load_settings() -> Settings:
         "1", "true", "True", "yes",
     )
     enable_paper_memory_agent = not no_paper_memory_agent_env
-    # v2.8.1 HyperFrames Composer resolution — same fallback rule as above.
-    if or_key or explicit_oai_key:
-        composer_default = DEFAULT_COMPOSER_MODEL
-    else:
-        composer_default = ANTHROPIC_FALLBACK_COMPOSER
     composer_model = normalize_model_id(
-        os.getenv("COMPOSER_MODEL", "").strip() or composer_default
+        os.getenv("COMPOSER_MODEL", "").strip() or helper_default
     )
     composer_provider = _parse_provider(os.getenv("COMPOSER_PROVIDER", "auto"))
     skip_composer_env = os.getenv("SKIP_VIDEO_COMPOSER", "").strip() in (
@@ -1932,9 +1902,11 @@ def load_settings() -> Settings:
         "DESIGNER_AUTHOR_MODEL",
         aliases=("DESIGN_ANYTHING_PLANNER_AUTHOR_MODEL",),
     ) or None
+    effort = _project_env_first("CODING_REASONING_EFFORT") or None
     designer_author_cmd = designer_author_command_for_harness(
         designer_author_harness,
         designer_author_model,
+        reasoning_effort=effort,
         explicit_cmd=_project_env_first(
             "DESIGNER_AUTHOR_CMD",
             aliases=("DESIGN_ANYTHING_PLANNER_AUTHOR_CMD",),
@@ -1987,6 +1959,7 @@ def load_settings() -> Settings:
     code_editor_cmd = code_editor_command_for_harness(
         code_editor_harness,
         code_editor_model,
+        reasoning_effort=effort,
         explicit_cmd=_project_env_first("CODE_EDITOR_CMD"),
     )
     code_editor_timeout = _parse_int_env_any(_project_env_keys("CODE_EDITOR_TIMEOUT_SECONDS"), 600)
@@ -2035,15 +2008,8 @@ def load_settings() -> Settings:
         300,
     )
 
-    has_explicit_openai_compat_route = bool(explicit_oai_key or explicit_oai_base)
-    if has_explicit_openai_compat_route:
-        ingest_default = "gpt-5.4-nano"
-    elif or_key:
-        ingest_default = DEFAULT_CRITIC_MODEL
-    else:
-        ingest_default = "claude-sonnet-4-6"
     ingest_model = normalize_model_id(
-        os.getenv("INGEST_MODEL", "").strip() or ingest_default
+        os.getenv("INGEST_MODEL", "").strip() or critic_default
     )
 
     designer_budget = _parse_int_env_any(("DESIGNER_THINKING_BUDGET", "PLANNER_THINKING_BUDGET"), 10000)
@@ -2062,21 +2028,30 @@ def load_settings() -> Settings:
     ingest_timeout = float(_parse_int_env("INGEST_HTTP_TIMEOUT", 600))
     llm_http_timeout = _resolve_llm_http_timeout()
 
-    # v2.5 image-backend resolution. Default model is the v2.7.5
-    # `google/gemini-2.5-flash-image` via OpenRouter; `image_provider`
-    # lets the user pin a backend even when auto-detection would pick
-    # the other one (e.g. running an internal mirror that serves a
-    # `gemini-*` slug from a non-Google endpoint).
     image_model_env = normalize_model_id(os.getenv("IMAGE_MODEL", "").strip())
     image_provider_env = _parse_image_provider(os.getenv("IMAGE_PROVIDER", "auto"))
 
-    # v2.7.5 — hardcoded fallback model for image generation. Resolved
+    if not image_model_env and (image_provider_env == "gemini" or (
+        image_provider_env == "auto" and gemini and not or_key
+    )):
+        image_model_env = DEFAULTS["image"].removeprefix("google/")
+
+    native_images = native_key or (explicit_oai_key and urlsplit(oai_base).hostname == "api.openai.com")
+    if not image_model_env and (image_provider_env == "openai" or (
+        image_provider_env == "auto" and native_images and not or_key
+    )):
+        image_model_env = DEFAULTS["image_openai"]
+        image_provider_env = "openai"
+
+    # Default fallback model for image generation. Resolved
     # here so users can override via env without touching the dataclass
     # default. An explicitly empty string disables the fallback chain
     # (`IMAGE_FALLBACK_MODEL=` in .env), which is what dogfood SFT
     # capture wants when probing failure modes deterministically.
     image_fallback_env_raw = os.getenv("IMAGE_FALLBACK_MODEL")
     image_fallback_kwargs: dict[str, Any] = {}
+    if image_fallback_env_raw is None and not or_key:
+        image_fallback_env_raw = ""
     if image_fallback_env_raw is not None:
         image_fallback_kwargs["image_fallback_model"] = normalize_model_id(
             image_fallback_env_raw.strip()
@@ -2089,6 +2064,14 @@ def load_settings() -> Settings:
         anthropic_auth_token=ant_auth_token,
         anthropic_custom_headers=anthropic_custom_headers,
         openrouter_api_key=or_key or None,
+        openai_api_key=native_key or None,
+        custom_openai_api_key=explicit_oai_key or None,
+        text_model_provider=text_provider,
+        vision_model_provider=vision_provider,
+        text_reasoning_effort=_project_env_first("TEXT_REASONING_EFFORT") or None,
+        vision_reasoning_effort=_project_env_first("VISION_REASONING_EFFORT") or None,
+        coding_reasoning_effort=effort,
+        openresearch_model=_project_env_first("OPENRESEARCH_MODEL", default=DEFAULTS["openresearch"]),
         openai_compat_api_key=oai_key,
         openai_compat_base_url=oai_base,
         llm_http_timeout=llm_http_timeout,
@@ -2143,6 +2126,7 @@ def load_settings() -> Settings:
         openresearch_submitter_timeout_s=openresearch_submitter_timeout,
         poster_harness_mode=poster_harness_mode,
         ingest_model=ingest_model,
+        ingest_provider=_parse_provider(os.getenv("INGEST_PROVIDER", "auto")),
         ingest_http_timeout=ingest_timeout,
         designer_thinking_budget=designer_budget,
         critic_thinking_budget=critic_budget,
@@ -2162,9 +2146,9 @@ def load_settings() -> Settings:
 
 def _parse_provider(raw: str) -> ProviderChoice:
     raw = (raw or "").strip().lower()
-    if raw in ("auto", "anthropic", "openai_compat"):
+    if raw in ("auto", "anthropic", "openai_compat", "openai", "openrouter", "gemini", "custom_openai"):
         return raw  # type: ignore[return-value]
-    if raw in ("openai", "openrouter", "moonshot", "deepseek", "kimi", "doubao"):
+    if raw in ("moonshot", "deepseek", "kimi", "doubao"):
         return "openai_compat"
     if raw in ("claude",):
         return "anthropic"
@@ -2191,7 +2175,7 @@ def _parse_image_provider(raw: str) -> ImageProviderChoice:
     (`google`, `nbp` → gemini; `or`, `seedream`, `bytedance` → openrouter)
     so users don't have to remember the canonical token."""
     raw = (raw or "").strip().lower()
-    if raw in ("auto", "gemini", "openrouter", "openai_compat"):
+    if raw in ("auto", "gemini", "openrouter", "openai", "openai_compat"):
         return raw  # type: ignore[return-value]
     if raw in ("google", "nbp", "imagen"):
         return "gemini"

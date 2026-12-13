@@ -33,6 +33,7 @@ from .util.io import atomic_write_json, sha256_file
 CODING_HARNESSES: tuple[str, ...] = (
     "codex",
     "claude",
+    "agy",
     "deepseek",
     "opencode",
     "kimi",
@@ -45,6 +46,7 @@ _MODEL_SELECTION_MODE: dict[str, str] = {
     "custom": "explicit_command",
     "codex": "cli_flag",
     "claude": "cli_flag",
+    "agy": "cli_flag",
     "deepseek": "config_overlay",
     "opencode": "cli_flag",
     "kimi": "cli_flag",
@@ -56,6 +58,7 @@ _MODEL_SELECTION_MODE: dict[str, str] = {
 _HARNESS_BINARY: dict[str, tuple[str, Path | None]] = {
     "codex": ("codex", None),
     "claude": ("claude", None),
+    "agy": ("agy", None),
     "deepseek": ("dsh", None),
     "opencode": ("opencode", None),
     "kimi": ("kimi", None),
@@ -673,6 +676,7 @@ def _normalize_cell_spec(spec: HarnessMatrixCellSpec) -> HarnessMatrixCellSpec:
     aliases = {
         "claude-code": "claude",
         "cloud-code": "claude",
+        "antigravity": "agy",
         "deepseek-harness": "deepseek",
         "dsh": "deepseek",
         "open-code": "opencode",

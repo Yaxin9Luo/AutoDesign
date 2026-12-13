@@ -60,7 +60,7 @@ class ConfigCredentialPlaceholderTest(unittest.TestCase):
         self.assertEqual(settings.openrouter_api_key, bootstrap_key)
         self.assertEqual(settings.anthropic_api_key, bootstrap_key)
 
-    def test_direct_openai_credentials_keep_designer_on_gpt_5_5(self) -> None:
+    def test_direct_openai_credentials_keep_designer_on_gpt_6_2_sol(self) -> None:
         with patch.dict(
             os.environ,
             {
@@ -72,7 +72,9 @@ class ConfigCredentialPlaceholderTest(unittest.TestCase):
             settings = load_settings()
 
         self.assertEqual(settings.openai_compat_api_key, "test-openai-key")
-        self.assertEqual(settings.designer_model, "gpt-5.5")
+        self.assertEqual(settings.designer_model, "gpt-6.2-sol")
+        self.assertEqual(settings.image_model, "gpt-image-2.6-sunburst")
+        self.assertEqual(settings.image_provider, "openai")
         self.assertEqual(
             {
                 settings.enhancer_model,
@@ -83,10 +85,10 @@ class ConfigCredentialPlaceholderTest(unittest.TestCase):
                 settings.composer_model,
                 settings.ingest_model,
             },
-            {"gpt-5.4-nano"},
+            {"gpt-6-luna"},
         )
 
-    def test_openrouter_credentials_use_routable_gpt_5_5_designer_fallback(self) -> None:
+    def test_openrouter_credentials_use_routable_gpt_6_2_sol_designer_fallback(self) -> None:
         with patch.dict(
             os.environ,
             {"OPENROUTER_API_KEY": "test-openrouter-key"},
@@ -94,7 +96,7 @@ class ConfigCredentialPlaceholderTest(unittest.TestCase):
         ):
             settings = load_settings()
 
-        self.assertEqual(settings.designer_model, "openai/gpt-5.5")
+        self.assertEqual(settings.designer_model, "openai/gpt-6.2-sol")
 
     def test_anthropic_only_ingest_default_is_a_model_the_web_catalog_offers(self) -> None:
         with patch.dict(
@@ -104,8 +106,8 @@ class ConfigCredentialPlaceholderTest(unittest.TestCase):
         ):
             settings = load_settings()
 
-        catalog = (ROOT / "web" / "src" / "lib" / "catalog.ts").read_text(encoding="utf-8")
-        self.assertEqual(settings.ingest_model, "claude-sonnet-4-6")
+        catalog = (ROOT / "autodesign" / "model_catalog.json").read_text(encoding="utf-8")
+        self.assertEqual(settings.ingest_model, "claude-sonnet-5-5")
         self.assertIn(f'"{settings.ingest_model}"', catalog)
 
 

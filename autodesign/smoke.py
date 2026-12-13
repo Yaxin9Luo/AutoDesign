@@ -412,6 +412,7 @@ def check_paper_memory_retrieval_no_api() -> None:
         _fail(f"raw retrieve_paper_context should preserve lexical retrieval: {raw_obs}")
 
     agent_settings = Settings(
+        openrouter_api_key="stub",
         anthropic_api_key="sk-stub",
         anthropic_base_url=None,
         gemini_api_key="stub",
@@ -18601,6 +18602,7 @@ def _make_smoke_settings(out_root: Path) -> "Settings":  # noqa: F821
     """Build a Settings stub that points at a writable smoke run dir."""
     from .config import Settings
     return Settings(
+        openrouter_api_key="stub",
         anthropic_api_key="sk-stub",
         anthropic_base_url=None,
         gemini_api_key="stub",
@@ -24589,7 +24591,7 @@ def check_harness_matrix_no_api() -> None:
     out_root.mkdir(parents=True, exist_ok=True)
 
     capabilities = build_coding_harness_capabilities(None)
-    for harness in ("codex", "claude", "deepseek", "opencode", "kimi", "mimo", "zcode"):
+    for harness in ("codex", "claude", "agy", "deepseek", "opencode", "kimi", "mimo", "zcode"):
         if harness not in capabilities:
             _fail(f"harness capability missing: {harness}")
     if capabilities["deepseek"]["model_selection_mode"] != "config_overlay":
@@ -24992,6 +24994,7 @@ def _make_smoke_claim_graph_settings(out_root: Path) -> "Settings":  # noqa: F82
     inside a unit-test budget."""
     from .config import Settings
     return Settings(
+        openrouter_api_key="stub",
         anthropic_api_key="sk-stub",
         anthropic_base_url=None,
         gemini_api_key="stub",

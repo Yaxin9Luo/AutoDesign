@@ -8,7 +8,8 @@ export function customOpenAIBaseUrlError(
   if (!/^https?:\/\//i.test(baseUrl)) return "invalid";
   try {
     const parsed = new URL(baseUrl);
-    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname
+      || parsed.username || parsed.password || parsed.search || parsed.hash) {
       return "invalid";
     }
   } catch {

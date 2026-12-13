@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/lib/store";
 import {
-  type AgentId,
   type ApiConfig,
   type CodingHarness,
-  type PipelineModelConfig,
   clearConfig,
   maskKey,
   readConfig,
   saveConfig,
 } from "@/lib/api_settings";
 import {
+  MODEL_CATALOG,
   PROVIDERS,
+  codingSelection,
+  invalidHelperSettings,
   type ProviderSpec,
 } from "@/lib/catalog";
 import { customOpenAIBaseUrlError } from "@/lib/settings_validation";
@@ -27,6 +28,7 @@ import {
 } from "@/lib/api";
 import { translate } from "@/lib/i18n";
 import { I } from "./icons";
+import { ModelField, PipelineModelsCard, ReasoningField } from "./ModelSettings";
 
 type Tab = "providers" | "harnesses" | "openresearch";
 
@@ -37,7 +39,7 @@ type AuthStatusCheck = {
 };
 
 const CODING_HARNESSES: Array<{
-  id: Extract<CodingHarness, "codex" | "claude" | "deepseek" | "opencode" | "pi">;
+  id: Extract<CodingHarness, "codex" | "claude" | "deepseek" | "agy" | "opencode" | "pi">;
   label: string;
   detail: string;
 }> = [
@@ -57,6 +59,11 @@ const CODING_HARNESSES: Array<{
     detail: "Uses the official DSH CLI in released headless mode.",
   },
   {
+    id: "agy",
+    label: "Antigravity",
+    detail: "Uses the local Antigravity CLI.",
+  },
+  {
     id: "opencode",
     label: "OpenCode",
     detail: "Uses the repo OpenCode wrapper.",
@@ -70,40 +77,6 @@ const CODING_HARNESSES: Array<{
 
 function normalizeCodingHarness(value: string | undefined): CodingHarness {
   return CODING_HARNESSES.find((h) => h.id === value)?.id ?? "codex";
-}
-
-const CLEARED_API_MODEL_AGENTS: AgentId[] = [
-  "designer",
-  "enhancer",
-  "claim_graph",
-  "deck_outline",
-  "paper_memory",
-  "composer",
-];
-
-function syncConfigToCodingAgent(cfg: ApiConfig): ApiConfig {
-  const current = cfg.harnesses ?? {};
-  const harness = normalizeCodingHarness(current.code_editor ?? current.designer_author);
-  const harnessModel = (
-    current.code_editor_model
-      ?? current.designer_author_model
-      ?? ""
-  ).trim();
-  const models = { ...cfg.models };
-  for (const agentId of CLEARED_API_MODEL_AGENTS) {
-    delete models[agentId];
-  }
-  return {
-    ...cfg,
-    models,
-    harnesses: {
-      ...current,
-      designer_author: harness,
-      code_editor: harness,
-      designer_author_model: harnessModel || undefined,
-      code_editor_model: harnessModel || undefined,
-    },
-  };
 }
 
 /** Right-side drawer for providers, coding agent, and submission integrations. */
@@ -132,6 +105,7 @@ export function SettingsDrawer() {
   useEffect(() => {
     if (!open) return;
     setTab("providers");
+    setSavedTick(0);
     setDraft(readConfig());
   }, [open]);
 
@@ -230,13 +204,20 @@ export function SettingsDrawer() {
   }
 
   const onSave = () => {
-    if (customOpenAIBaseUrlError(draft.bases.custom_openai, draft.keys.custom_openai)) {
-      setTab("providers");
+    const profile = backendInfo?.backend_profile;
+    const coding = codingSelection(draft.harnesses, normalizeCodingHarness(
+      profile?.code_editor?.harness ?? profile?.paper_poster?.designer_author_harness,
+    ));
+    const hosted = !!backendInfo?.public_user_isolation;
+    const customEnabled = !hosted && !!draft.bases.custom_openai?.trim() && !!draft.keys.custom_openai?.trim();
+    const providerError = (!hosted && customOpenAIBaseUrlError(draft.bases.custom_openai, draft.keys.custom_openai))
+      || invalidHelperSettings(draft.pipeline_models, customEnabled);
+    if (providerError || coding.invalid) {
+      setTab(providerError ? "providers" : "harnesses");
+      window.requestAnimationFrame(() => document.querySelector<HTMLElement>('[role="dialog"] [aria-invalid="true"]')?.focus());
       return;
     }
-    const synced = syncConfigToCodingAgent(draft);
-    saveConfig(synced);
-    setDraft(synced);
+    saveConfig(draft);
     setSavedTick((t) => t + 1);
     void reload();
     window.setTimeout(close, 600);
@@ -365,6 +346,7 @@ function ProvidersTab({
   setDraft: (next: ApiConfig) => void;
 }) {
   const language = useApp((s) => s.ui_language);
+  const hosted = useApp((s) => !!s.backend_info?.public_user_isolation);
   const t = (text: string, params?: Record<string, string | number>) => translate(language, text, params);
   return (
     <div>
@@ -372,7 +354,7 @@ function ProvidersTab({
         {t("Keys live in this browser's localStorage and travel as HTTP headers on each request — the agent backend never writes them to disk.")} <span className="text-ink-500">{t("You only need ONE provider configured to start; OpenRouter is the easiest.")}</span>
       </p>
       <div className="space-y-4">
-        {PROVIDERS.map((p) => (
+        {PROVIDERS.filter((p) => !hosted || p.id !== "custom_openai").map((p) => (
           <ProviderCard key={p.id} spec={p} draft={draft} setDraft={setDraft} />
         ))}
         <PipelineModelsCard draft={draft} setDraft={setDraft} />
@@ -380,75 +362,6 @@ function ProvidersTab({
       <p className="mt-7 border-t border-ink-300/60 pt-4 text-[10.5px] leading-relaxed text-ink-500">
         {t("Anyone with browser access can read localStorage. For local dev this matches the prior .env path. Don't ship this UI to a public host without HTTPS + per-user authentication.")}
       </p>
-    </div>
-  );
-}
-
-function PipelineModelsCard({
-  draft, setDraft,
-}: {
-  draft: ApiConfig;
-  setDraft: (next: ApiConfig) => void;
-}) {
-  const language = useApp((s) => s.ui_language);
-  const t = (text: string) => translate(language, text);
-  const pm = draft.pipeline_models ?? {};
-  const setPM = (patch: Partial<PipelineModelConfig>) =>
-    setDraft({ ...draft, pipeline_models: { ...pm, ...patch } });
-  const inputCls = "mt-2 h-9 w-full rounded-md border border-ink-300 bg-paper px-3 font-mono text-[11px] text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-accent";
-  const noteCls = "mt-1 text-[10.5px] leading-relaxed text-ink-500";
-  return (
-    <div className="rounded-md border border-ink-300/70 bg-surface-raised p-4">
-      <div
-        className="font-display text-[16px] text-ink-900"
-        style={{ fontVariationSettings: '"opsz" 36' }}
-      >
-        {t("Pipeline models")}
-      </div>
-      <p className="mt-1 text-[11.5px] leading-relaxed text-ink-500">
-        {t("Optional overrides for helper agents, never the coding agent. Leave text or vision blank to use the backend default: gpt-5.4-nano.")}
-      </p>
-      <div className="mt-3.5 space-y-3">
-        <div>
-          <label className="field-label block">{t("Text model")}</label>
-          <input
-            type="text"
-            value={pm.text ?? ""}
-            onChange={(e) => setPM({ text: e.target.value })}
-            placeholder="gpt-5.4-nano"
-            spellCheck={false}
-            autoComplete="off"
-            className={inputCls}
-          />
-          <p className={noteCls}>{t("enhancer · claim graph · outline · paper memory · composer")}</p>
-        </div>
-        <div>
-          <label className="field-label block">{t("Vision model")}</label>
-          <input
-            type="text"
-            value={pm.vision ?? ""}
-            onChange={(e) => setPM({ vision: e.target.value })}
-            placeholder="gpt-5.4-nano"
-            spellCheck={false}
-            autoComplete="off"
-            className={inputCls}
-          />
-          <p className={noteCls}>{t("ingest · critic — must be able to read images")}</p>
-        </div>
-        <div>
-          <label className="field-label block">{t("Image model")}</label>
-          <input
-            type="text"
-            value={pm.image ?? ""}
-            onChange={(e) => setPM({ image: e.target.value })}
-            placeholder="openai/gpt-5-image-mini"
-            spellCheck={false}
-            autoComplete="off"
-            className={inputCls}
-          />
-          <p className={noteCls}>{t("image generation · default openai/gpt-5-image-mini")}</p>
-        </div>
-      </div>
     </div>
   );
 }
@@ -544,7 +457,7 @@ function ProviderCard({
             <p id="custom-openai-base-url-error" role="alert" className="mt-1.5 text-[10.5px] leading-relaxed text-amber-900">
               {baseUrlError === "required"
                 ? t("A Base URL is required when a Custom OpenAI-compatible API key is set.")
-                : t("Enter a complete http:// or https:// URL with a host. Localhost and private network hosts are supported.")}
+                : t("Use an HTTP or HTTPS base URL without credentials, a query or a fragment. Local and private hosts are supported.")}
             </p>
           )}
         </div>
@@ -639,18 +552,12 @@ function HarnessesTab({
   const [keyVisible, setKeyVisible] = useState(false);
   const loginEsRef = useRef<EventSource | null>(null);
   const cfg = draft.harnesses ?? {};
-  const selectedHarness = normalizeCodingHarness(
-    cfg.code_editor
-      ?? cfg.designer_author
-      ?? codeEditorProfile?.harness
-      ?? paperProfile?.designer_author_harness,
+  const { harness: selectedHarness, model: selectedModel, models, efforts, separate, invalid } = codingSelection(
+    cfg, normalizeCodingHarness(codeEditorProfile?.harness ?? paperProfile?.designer_author_harness),
   );
   const selectedCapability = capabilities?.[selectedHarness];
   const selectedSurface = selectedCapability?.surfaces?.code_editor
     ?? selectedCapability?.surfaces?.designer_author;
-  const selectedModel = cfg.code_editor_model
-    ?? cfg.designer_author_model
-    ?? "";
   const derivedModel = selectedModel.trim() || t(defaultHarnessModelLabel(selectedHarness));
   const profileAvailability = codeEditorProfile?.harness === selectedHarness
     ? codeEditorProfile.available
@@ -720,54 +627,41 @@ function HarnessesTab({
       : authStatus.phase === "ready" && !authStatus.result?.logged_in
         ? t("Next: connect an account or use a Harness API key, then run the smoke test.")
         : "";
-  const canTest = commandAvailable && smoke.status !== "running";
+  const canTest = commandAvailable && !invalid && smoke.status !== "running";
   const canConnect = commandAvailable
     && authStatus.phase === "ready"
     && authStatus.result?.available !== false;
 
-  const setHarness = (next: CodingHarness) => {
-    const isCurrentHarness = next === selectedHarness;
-    const nextModel = isCurrentHarness ? selectedModel : "";
-    if (!isCurrentHarness) {
-      setSmoke({ status: "idle" });
-      setAuthStatus({ phase: next === "claude" || next === "codex" ? "checking" : "idle" });
-    }
-    setDraft({
-      ...draft,
-      harnesses: {
-        ...cfg,
-        designer_author: next,
-        code_editor: next,
-        designer_author_model: nextModel,
-        code_editor_model: nextModel,
-      },
-    });
+  const smokeRevision = useRef(0);
+  const updateHarness = (patch: Partial<ApiConfig["harnesses"]>) => {
+    smokeRevision.current++;
+    setSmoke({ status: "idle" });
+    setDraft({ ...draft, harnesses: { ...cfg, ...patch } });
   };
 
-  const setHarnessModel = (model: string) => {
-    setSmoke({ status: "idle" });
-    setDraft({
-      ...draft,
-      harnesses: {
-        ...cfg,
-        designer_author: selectedHarness,
-        code_editor: selectedHarness,
-        designer_author_model: model,
-        code_editor_model: model,
-      },
+  const setHarness = (next: CodingHarness, model = "") => {
+    if (next !== selectedHarness) {
+      setAuthStatus({ phase: next === "claude" || next === "codex" ? "checking" : "idle" });
+    }
+    updateHarness({
+      designer_author: next,
+      code_editor: next,
+      designer_author_model: model,
+      code_editor_model: model,
     });
   };
 
   const runSmoke = async () => {
-    if (!commandAvailable || smoke.status === "running") return;
-    const synced = syncConfigToCodingAgent(draft);
-    setDraft(synced);
+    if (!canTest) return;
+    const revision = ++smokeRevision.current;
     setSmoke({ status: "running" });
     try {
-      const result = await testCodingAgent(synced, { timeout_s: 60 });
+      const result = await testCodingAgent(draft, { timeout_s: 60 });
+      if (revision !== smokeRevision.current) return;
       setSmoke({ status: "done", result });
       void reload();
     } catch (err) {
+      if (revision !== smokeRevision.current) return;
       setSmoke({
         status: "done",
         error: err instanceof Error ? err.message : String(err),
@@ -801,7 +695,7 @@ function HarnessesTab({
   useEffect(() => () => { loginEsRef.current?.close(); }, []);
 
   const setHarnessKey = (val: string) => {
-    setDraft({ ...draft, harnesses: { ...cfg, harness_api_key: val.trim() || undefined } });
+    updateHarness({ harness_api_key: val.trim() || undefined });
   };
 
   const startLogin = async () => {
@@ -874,7 +768,8 @@ function HarnessesTab({
             <button
               key={h.id}
               type="button"
-              onClick={() => setHarness(h.id)}
+              aria-pressed={active}
+              onClick={() => { if (!active || !cfg.code_editor) setHarness(h.id, active ? selectedModel : ""); }}
               className={`rounded-md border p-3 text-left transition ${
                 active
                   ? "border-accent bg-accent/8 shadow-soft"
@@ -907,45 +802,47 @@ function HarnessesTab({
         })}
       </div>
 
-      {selectedHarness === "opencode" || selectedHarness === "pi" ? (
-        <label className="mt-5 block rounded-md border border-ink-300/70 bg-surface-raised p-4">
-          <span className="eyebrow text-ink-400">
-            {t(selectedHarness === "pi" ? "Pi model" : "OpenCode model")}
-          </span>
-          <input
-            value={selectedModel}
-            onChange={(e) => setHarnessModel(e.target.value)}
-            placeholder={selectedHarness === "pi"
-              ? "openai/gpt-5.5"
-              : "qwen/qwen3-coder"}
-            spellCheck={false}
-            autoComplete="off"
-            className="mt-2 h-9 w-full rounded-md border border-ink-300 bg-paper px-3 font-mono text-[11px] text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-accent"
-          />
-          <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+      <div className="mt-5 space-y-3 rounded-md border border-ink-300/70 bg-surface-raised p-4">
+        {separate && (
+          <p className="text-[11px] text-ink-600">
+            {t("The author uses {model}. Selecting a model here updates both author and editor.", {
+              model: cfg.designer_author_model || cfg.designer_author || t("Server default"),
+            })}
+          </p>
+        )}
+        {!models.length && (
+          <p role="alert" className="text-[11px] text-amber-900">
+            {t("Saved agent {agent} is outside the catalog. Its model ID is preserved.", { agent: selectedHarness })}
+          </p>
+        )}
+        <ModelField
+          key={selectedHarness}
+          label={t("Model version")}
+          models={models}
+          value={selectedModel}
+          onChange={(value) => setHarness(selectedHarness, value)}
+          defaultLabel={t(defaultHarnessModelLabel(selectedHarness))}
+          recommended={selectedHarness === "codex" ? MODEL_CATALOG.defaults.designer : undefined}
+        />
+        {selectedHarness === "agy" && (
+          <p className="text-[11px] leading-relaxed text-ink-600">
+            {t("Sign in with the local agy CLI. Gemini API settings are separate.")}
+          </p>
+        )}
+        {(selectedHarness === "pi" || selectedHarness === "opencode") && (
+          <p className="text-[11px] leading-relaxed text-ink-600">
             {t(selectedHarness === "pi"
               ? "Leave it blank to use Pi's configured default model, or enter a provider/model id."
               : "Leave it blank to use OpenCode's CLI default, or enter a provider/model id.")}
           </p>
-        </label>
-      ) : (
-        <label className="mt-5 block rounded-md border border-ink-300/70 bg-surface-raised p-4">
-          <span className="eyebrow text-ink-400">{t("Model version")}</span>
-          <select
-            value={selectedModel}
-            onChange={(e) => setHarnessModel(e.target.value)}
-            className="mt-2 h-9 w-full rounded-md border border-ink-300 bg-paper px-3 font-mono text-[11px] text-ink-900 outline-none transition focus:border-accent"
-          >
-            <option value="">{t(defaultHarnessModelLabel(selectedHarness))}</option>
-            {modelOptionsForHarness(selectedHarness).map((model) => (
-              <option key={model} value={model}>{model}</option>
-            ))}
-          </select>
-          <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
-            {t("Leave blank to use the coding agent's own default model.")}
-          </p>
-        </label>
-      )}
+        )}
+        <ReasoningField
+          label={t("Reasoning effort")}
+          efforts={efforts}
+          value={cfg.reasoning_effort}
+          onChange={(reasoning_effort) => updateHarness({ reasoning_effort })}
+        />
+      </div>
 
       {supportsHarnessKey && (
         <label className="mt-3 block rounded-md border border-ink-300/70 bg-surface-raised p-4">
@@ -1156,6 +1053,8 @@ function defaultHarnessModelLabel(harness: CodingHarness): string {
       return "Claude Code default";
     case "deepseek":
       return "DeepSeek Harness default";
+    case "agy":
+      return "Gemini 4 Neon (high)";
     case "opencode":
       return "OpenCode CLI default";
     case "kimi":
@@ -1177,6 +1076,8 @@ function harnessCardDescription(harness: CodingHarness): string {
       return "Claude Code with selectable Claude model";
     case "deepseek":
       return "Official DeepSeek Harness with selectable DeepSeek model";
+    case "agy":
+      return "Antigravity CLI with Gemini models";
     case "opencode":
       return "OpenCode with custom model id";
     case "kimi":
@@ -1187,19 +1088,6 @@ function harnessCardDescription(harness: CodingHarness): string {
       return "Pi coding agent with optional provider/model selection";
     case "zcode":
       return "Default model: GLM";
-  }
-}
-
-function modelOptionsForHarness(harness: CodingHarness): string[] {
-  switch (harness) {
-    case "codex":
-      return ["gpt-5.4", "gpt-5.4-nano", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"];
-    case "claude":
-      return ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"];
-    case "deepseek":
-      return ["deepseek-v4-flash", "deepseek-v4-pro"];
-    default:
-      return [];
   }
 }
 
@@ -1309,6 +1197,8 @@ function missingCommandNextAction(
       return t("Next: install OpenCode and put opencode on PATH.");
     case "deepseek":
       return t("Next: install or upgrade DeepSeek Harness with npm install -g @deepseek-ai/dsh@latest, then restart AutoDesign.");
+    case "agy":
+      return t("Install Antigravity CLI and put agy on PATH.");
     case "pi":
       return t("Next: install Pi and put pi on PATH.");
     default:
@@ -1367,7 +1257,7 @@ function OpenResearchTab({
   setDraft: (next: ApiConfig) => void;
 }) {
   const language = useApp((s) => s.ui_language);
-  const t = (text: string) => translate(language, text);
+  const t = (text: string, params?: Record<string, string | number>) => translate(language, text, params);
   const profile = useApp((s) => s.backend_info?.backend_profile?.openresearch);
   const cfg = draft.openresearch ?? {};
   const enabled = cfg.enabled ?? profile?.submitter === "custom";
@@ -1446,6 +1336,14 @@ function OpenResearchTab({
       </div>
 
       <div className="space-y-4">
+        <ModelField
+          label={t("Submitter model")}
+          models={MODEL_CATALOG.harnesses.codex}
+          value={cfg.model ?? ""}
+          onChange={(model) => patch({ model })}
+          defaultLabel={t("Server default")}
+          recommended={MODEL_CATALOG.defaults.openresearch}
+        />
         <TextField
           label={t("Org ID")}
           value={cfg.org_id ?? ""}

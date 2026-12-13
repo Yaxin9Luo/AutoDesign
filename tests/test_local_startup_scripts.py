@@ -350,7 +350,7 @@ class LocalStartupScriptsTest(unittest.TestCase):
             "COMPOSER",
             "INGEST",
         ):
-            self.assertIn(f"{role}_MODEL=gpt-5.4-nano", completed.stderr)
+            self.assertIn(f"{role}_MODEL=gpt-6-luna", completed.stderr)
 
     def test_setup_installs_locked_video_runtime_before_writing_stamp(self) -> None:
         runtime_dir = self.root / "runtime" / "video"

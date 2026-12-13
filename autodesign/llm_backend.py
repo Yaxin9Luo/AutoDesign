@@ -30,6 +30,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from .llm_requests import (
+    anthropic_reasoning,
+    chat_reasoning,
+    endpoint_provider,
+    openai_endpoint,
+    provider_for_role,
+    reasoning_effort,
+)
 from .run_control import CancellationToken
 from .schema import ThinkingBlockRecord
 from .util.logging import log
@@ -61,13 +69,22 @@ class TurnResponse:
     # Native-format payload for round-tripping. Anthropic = list of content
     # blocks (with signatures); OpenAI-compat = a message dict.
     raw_assistant_content: Any = None
+    resolved_model: str | None = None
+
+
+def _resolved_model(response: Any) -> str | None:
+    for field_name in ("modelVersion", "model_version", "model"):
+        value = getattr(response, field_name, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 # Normalised stop reason vocab — small + provider-agnostic.
 StopReason = Literal["end_turn", "tool_use", "max_tokens", "refusal", "other"]
 _LLM_RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 _LLM_MAX_ATTEMPTS = 3
-_OPENAI_MAX_COMPLETION_TOKEN_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+_OPENAI_MAX_COMPLETION_TOKEN_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
 
 def openai_compat_token_limit_param(model: str, base_url: str | None) -> str:
@@ -77,8 +94,7 @@ def openai_compat_token_limit_param(model: str, base_url: str | None) -> str:
     `max_completion_tokens`. Keep OpenRouter on `max_tokens` because its
     compatibility layer has historically normalized that name.
     """
-    base = str(base_url or "").lower()
-    if "openrouter.ai" in base:
+    if endpoint_provider(base_url or "") == "openrouter":
         return "max_tokens"
     normalized = str(model or "").strip().lower()
     if normalized.startswith("openai/"):
@@ -146,12 +162,17 @@ class AnthropicBackend:
     """
 
     name = "anthropic"
+    _effort: str | None = None
 
-    def __init__(self, settings, model: str):
+    def __init__(self, settings, model: str, *, role: str = "planner"):
         from anthropic import Anthropic
 
-        self.model = model
-        self._enable_interleaved = settings.enable_interleaved_thinking
+        on_router = endpoint_provider(settings.anthropic_base_url or "") == "openrouter"
+        self.model = model if on_router else model.removeprefix("anthropic/")
+        self._effort = reasoning_effort(
+            settings, role, "openrouter" if on_router else "anthropic", self.model,
+        )
+        self._enable_interleaved = getattr(settings, "enable_interleaved_thinking", False)
         client_kwargs: dict[str, Any] = {}
         if settings.anthropic_api_key:
             client_kwargs["api_key"] = settings.anthropic_api_key
@@ -178,34 +199,35 @@ class AnthropicBackend:
         max_tokens: int = 16384,
         extra_headers: dict[str, str] | None = None,
         cancellation_token: CancellationToken | None = None,
+        max_attempts: int = _LLM_MAX_ATTEMPTS,
+        timeout_s: float | None = None,
     ) -> TurnResponse:
         _raise_if_cancelled(cancellation_token, "llm.anthropic.before_request")
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
             "system": system,
-            "tools": tools,
             "messages": messages,
+            **anthropic_reasoning(self._effort, thinking_budget),
         }
-        if thinking_budget > 0:
-            kwargs["thinking"] = {
-                "type": "enabled", "budget_tokens": thinking_budget,
-            }
+        if tools:
+            kwargs["tools"] = tools
         merged_headers: dict[str, str] = {}
-        if thinking_budget > 0 and self._enable_interleaved:
+        if not self._effort and thinking_budget > 0 and self._enable_interleaved:
             merged_headers["anthropic-beta"] = "interleaved-thinking-2025-05-14"
         if extra_headers:
             merged_headers.update(extra_headers)
         if merged_headers:
             kwargs["extra_headers"] = merged_headers
-        kwargs["timeout"] = self._timeout_s
+        kwargs["timeout"] = timeout_s or self._timeout_s
 
         started = time.monotonic()
         log(
             "llm.request",
             backend=self.name,
             model=self.model,
-            timeout_s=self._timeout_s,
+            timeout_s=kwargs["timeout"],
+            reasoning_effort=self._effort,
             n_messages=len(messages),
             n_tools=len(tools),
         )
@@ -216,6 +238,7 @@ class AnthropicBackend:
             model=self.model,
             backend=self.name,
             cancellation_token=cancellation_token,
+            max_attempts=max_attempts,
         )
         _raise_if_cancelled(cancellation_token, "llm.anthropic.after_request")
         log(
@@ -262,6 +285,7 @@ class AnthropicBackend:
                 "cache_create": getattr(resp.usage, "cache_creation_input_tokens", 0) or 0,
             },
             raw_assistant_content=resp.content,
+            resolved_model=_resolved_model(resp),
         )
 
     def append_assistant(self, messages: list[Any], response: TurnResponse) -> None:
@@ -301,18 +325,7 @@ class AnthropicBackend:
 
 
 class OpenAICompatBackend:
-    """OpenAI Chat Completions-compatible backend.
-
-    Used for: OpenRouter (any model), Moonshot Kimi, DeepSeek, ByteDance
-    Doubao, vLLM/SGLang self-host, OpenAI itself.
-
-    Reasoning extraction is best-effort across provider field names:
-    `reasoning` (OpenRouter unified), `reasoning_content` (DeepSeek/Kimi
-    native), `thought` (some local serves). No `signature` mechanism —
-    on round-trip we preserve `reasoning_content` in the message dict but
-    providers don't verify it; if rejected we drop it (caller can fall
-    back via `drop_reasoning_on_replay=True`).
-    """
+    """OpenAI Responses for GPT-6, Chat Completions for compatible providers."""
 
     name = "openai_compat"
 
@@ -323,29 +336,18 @@ class OpenAICompatBackend:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
+        role: str = "planner",
     ):
         from openai import OpenAI
 
-        self.model = model
-        # Resolve base_url + api_key with a precedence chain so a single
-        # OPENROUTER_API_KEY can power both Anthropic-style and OpenAI-style
-        # routing without extra config.
-        resolved_url = (
-            base_url
-            or getattr(settings, "openai_compat_base_url", None)
-            or "https://openrouter.ai/api/v1"
+        self.model, self._base_url, key = openai_endpoint(
+            settings, model, role, base_url=base_url, api_key=api_key,
         )
-        resolved_key = (
-            api_key
-            or getattr(settings, "openai_compat_api_key", None)
-            or settings.anthropic_api_key  # OPENROUTER_API_KEY lives here when OR-mode
-        )
-        self.client = OpenAI(
-            base_url=resolved_url,
-            api_key=resolved_key,
-            max_retries=0,
-        )
-        self._base_url = str(resolved_url)
+        self._provider = endpoint_provider(self._base_url)
+        self._effort = reasoning_effort(settings, role, self._provider, self.model)
+        # GPT-6 Luna cannot call tools with reasoning enabled on Chat Completions.
+        self._responses = self._provider == "openai" and self.model.startswith("gpt-6")
+        self.client = OpenAI(base_url=self._base_url, api_key=key, max_retries=0)
         self._timeout_s = max(1.0, float(getattr(settings, "llm_http_timeout", 180.0)))
 
     def create_turn(
@@ -358,54 +360,38 @@ class OpenAICompatBackend:
         max_tokens: int = 16384,
         extra_headers: dict[str, str] | None = None,
         cancellation_token: CancellationToken | None = None,
+        max_attempts: int = _LLM_MAX_ATTEMPTS,
+        timeout_s: float | None = None,
     ) -> TurnResponse:
         _raise_if_cancelled(cancellation_token, "llm.openai.before_prepare")
-        # Convert our Anthropic-shape tool schemas to OpenAI function shape.
-        oai_tools = [
+        functions = [
             {
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t.get("description", ""),
-                    "parameters": t["input_schema"],
-                },
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "parameters": t["input_schema"],
             }
             for t in tools
         ]
-        # Prepend system as first message (OpenAI style).
-        oai_messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
-        oai_messages.extend(messages)
-
-        token_limit_param = openai_compat_token_limit_param(self.model, self._base_url)
-        kwargs: dict[str, Any] = {
-            "model": self.model,
-            "messages": oai_messages,
-            "tools": oai_tools,
-            token_limit_param: max_tokens,
-            "timeout": self._timeout_s,
-        }
-        extra_body: dict[str, Any] = {}
-        if thinking_budget > 0:
-            # OpenRouter unified reasoning param — providers that don't support
-            # it ignore it silently. For native Moonshot / DeepSeek API the
-            # field name may differ but reasoning is on by default for thinking
-            # variants of those models.
-            extra_body["reasoning"] = {"max_tokens": thinking_budget}
-        # v2.7.1 — OpenRouter provider routing. `OPENROUTER_PROVIDER_IGNORE`
-        # accepts a comma-separated list of upstream provider names to
-        # exclude (e.g. "Together,DeepInfra"). Workaround for short-window
-        # rate-limit storms on a single upstream — observed 2026-04-26 with
-        # `deepseek/deepseek-v4-pro` getting hard-pinned to Together.
-        # Silent no-op when the env var is unset or empty.
-        import os as _os
-        ignored = (_os.getenv("OPENROUTER_PROVIDER_IGNORE", "")
-                   or "").strip()
-        if ignored:
-            extra_body["provider"] = {
-                "ignore": [p.strip() for p in ignored.split(",") if p.strip()],
-            }
-        if extra_body:
-            kwargs["extra_body"] = extra_body
+        kwargs: dict[str, Any] = {"model": self.model, "timeout": timeout_s or self._timeout_s}
+        if self._responses:
+            create = self.client.responses.create
+            # Keep stateless output items (including encrypted reasoning) in this
+            # conversation. Unset optional arguments must stay optional in tool JSON.
+            kwargs.update(
+                instructions=system, input=messages, max_output_tokens=max_tokens,
+                store=False, include=["reasoning.encrypted_content"],
+            )
+            if functions:
+                kwargs["tools"] = [{"type": "function", **f, "strict": False} for f in functions]
+            if self._effort:
+                kwargs["reasoning"] = {"effort": self._effort}
+        else:
+            create = self.client.chat.completions.create
+            kwargs["messages"] = [{"role": "system", "content": system}, *messages]
+            if functions:
+                kwargs["tools"] = [{"type": "function", "function": f} for f in functions]
+            kwargs[openai_compat_token_limit_param(self.model, self._base_url)] = max_tokens
+            kwargs.update(chat_reasoning(self._provider, self._effort, thinking_budget))
         if extra_headers:
             kwargs["extra_headers"] = extra_headers
 
@@ -414,26 +400,31 @@ class OpenAICompatBackend:
             "llm.request",
             backend=self.name,
             model=self.model,
-            timeout_s=self._timeout_s,
-            n_messages=len(oai_messages),
-            n_tools=len(oai_tools),
+            timeout_s=kwargs["timeout"],
+            reasoning_effort=self._effort,
+            n_messages=len(messages),
+            n_tools=len(tools),
         )
         resp = _create_openai_turn_with_retries(
-            self.client.chat.completions.create,
+            create,
             kwargs,
             model=self.model,
             backend=self.name,
             cancellation_token=cancellation_token,
+            max_attempts=max_attempts,
         )
         _raise_if_cancelled(cancellation_token, "llm.openai.after_request")
+        result = _responses_turn(resp) if self._responses else self._chat_turn(resp)
         log(
             "llm.response",
             backend=self.name,
             model=self.model,
             wall_s=round(time.monotonic() - started, 2),
-            stop_reason=getattr(resp.choices[0], "finish_reason", None)
-            if getattr(resp, "choices", None) else None,
+            stop_reason=result.stop_reason,
         )
+        return result
+
+    def _chat_turn(self, resp: Any) -> TurnResponse:
         # v2.7.2 — defensive guard. OpenRouter occasionally returns 200 OK
         # with `choices: null` when the upstream silently rate-limits or
         # content-filters (observed 2026-04-26 with deepseek/deepseek-v4-pro).
@@ -478,14 +469,8 @@ class OpenAICompatBackend:
         tool_calls: list[ToolCall] = []
         msg_tool_calls = getattr(msg, "tool_calls", None) or []
         for tc in msg_tool_calls:
-            try:
-                args = json.loads(tc.function.arguments or "{}")
-            except json.JSONDecodeError:
-                # Some providers occasionally emit non-JSON tool args; preserve
-                # the raw string so the policy can learn the failure mode.
-                args = {"_raw_tool_args": tc.function.arguments or ""}
             tool_calls.append(ToolCall(
-                id=tc.id, name=tc.function.name, input=args,
+                id=tc.id, name=tc.function.name, input=_tool_args(tc.function.arguments),
             ))
 
         # Cache token telemetry (DeepSeek + others expose under prompt_tokens_details)
@@ -495,29 +480,8 @@ class OpenAICompatBackend:
             if ptd is not None:
                 cache_read = getattr(ptd, "cached_tokens", 0) or 0
 
-        # Build the assistant message dict for round-tripping into the next turn.
-        # Some providers (e.g. Anthropic-via-OpenRouter via OpenAI endpoint)
-        # reject `reasoning_content` on subsequent turns, so by default we
-        # DON'T include it. We keep thinking blocks in the runtime response
-        # object without persisting model reasoning as training data.
-        #
-        # v2.7.2 — DeepSeek V4-pro (and presumably future DeepSeek thinking
-        # models) ENFORCE `reasoning_content` round-trip when reasoning is
-        # enabled — without it the next turn 400s with
-        # `The reasoning_content in the thinking mode must be passed back
-        # to the API`. Detected by model id prefix `deepseek/`. This may
-        # also be needed for other thinking-strict families later; extend
-        # the prefix tuple as those surface.
-        #
-        # v2.7.4 — `content` MUST always be present on an assistant message,
-        # even when it is empty. OpenAI Chat Completions spec requires the
-        # field; OpenRouter and Anthropic tolerate omission, but stricter
-        # upstream providers (Alibaba-routed `qwen/qwen-vl-max`, observed
-        # 2026-04-26) reject the message with `<400> InternalError.Algo.
-        # InvalidParameter: The model input format error` once a
-        # tool-only assistant turn is replayed in the history. Use empty
-        # string (not None) so the field is never sent as JSON `null`,
-        # which a third class of providers also rejects.
+        # Some third-party providers require a non-null content field even
+        # for tool-only messages. Preserve provider signatures for subsequent turns.
         assistant_msg: dict[str, Any] = {
             "role": "assistant",
             "content": getattr(msg, "content", None) or "",
@@ -534,8 +498,13 @@ class OpenAICompatBackend:
                 }
                 for tc in msg_tool_calls
             ]
-        _STRICT_REASONING_PREFIXES = ("deepseek/",)
-        if reasoning_text and self.model.startswith(_STRICT_REASONING_PREFIXES):
+            for call, tc in zip(assistant_msg["tool_calls"], msg_tool_calls):
+                # Gemini signs function calls under extra_content.google.
+                if getattr(tc, "extra_content", None):
+                    call["extra_content"] = tc.extra_content
+        if self._provider == "openrouter" and getattr(msg, "reasoning_details", None):
+            assistant_msg["reasoning_details"] = msg.reasoning_details
+        if reasoning_text and self.model.startswith(("deepseek/", "deepseek-")):
             assistant_msg["reasoning_content"] = reasoning_text
 
         return TurnResponse(
@@ -550,10 +519,14 @@ class OpenAICompatBackend:
                 "cache_create": 0,
             },
             raw_assistant_content=assistant_msg,
+            resolved_model=_resolved_model(resp),
         )
 
     def append_assistant(self, messages: list[Any], response: TurnResponse) -> None:
-        messages.append(response.raw_assistant_content)
+        if self._responses:
+            messages.extend(response.raw_assistant_content)
+        else:
+            messages.append(response.raw_assistant_content)
 
     def append_tool_results(
         self,
@@ -561,6 +534,9 @@ class OpenAICompatBackend:
         results: list[tuple[str, str, bool]],
     ) -> None:
         for tu_id, payload, _is_err in results:
+            if getattr(self, "_responses", False):
+                messages.append({"type": "function_call_output", "call_id": tu_id, "output": payload})
+                continue
             messages.append({
                 "role": "tool",
                 "tool_call_id": tu_id,
@@ -570,6 +546,14 @@ class OpenAICompatBackend:
     def vision_user_message(
         self, *, image_b64: str, media_type: str, text: str,
     ) -> dict[str, Any]:
+        if getattr(self, "_responses", False):
+            return {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": text},
+                    {"type": "input_image", "image_url": f"data:{media_type};base64,{image_b64}"},
+                ],
+            }
         # OpenAI-compat uses an `image_url` block with a data: URI string.
         # v2.7.4 — text block precedes image_url. The OpenAI Chat
         # Completions vision examples use this order; Alibaba's
@@ -586,6 +570,55 @@ class OpenAICompatBackend:
         }
 
 
+def _tool_args(raw: str) -> dict[str, Any]:
+    try:
+        return json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {"_raw_tool_args": raw}
+
+
+def _responses_turn(resp: Any) -> TurnResponse:
+    """Normalize Responses output, retaining every item needed for stateless replay."""
+    if resp.status in {"failed", "cancelled"}:
+        raise RuntimeError(f"OpenAI response {resp.status}: {resp.error}")
+    text, calls = [], []
+    reason = getattr(resp.incomplete_details, "reason", None)
+    refused = reason == "content_filter"
+    for item in resp.output:
+        if item.type == "function_call":
+            calls.append(ToolCall(id=item.call_id, name=item.name, input=_tool_args(item.arguments)))
+        elif item.type == "message":
+            for part in item.content:
+                if part.type == "output_text":
+                    text.append(part.text)
+                elif part.type == "refusal":
+                    refused = True
+                    text.append(part.refusal)
+    if reason == "max_output_tokens":
+        stop = "max_tokens"
+    elif refused:
+        stop = "refusal"
+    elif calls:
+        stop = "tool_use"
+    else:
+        stop = "end_turn" if resp.status == "completed" else "other"
+    usage = resp.usage
+    details = getattr(usage, "input_tokens_details", None)
+    return TurnResponse(
+        text="".join(text),
+        tool_calls=calls,
+        stop_reason=stop,
+        usage={
+            "input": getattr(usage, "input_tokens", 0) or 0,
+            "output": getattr(usage, "output_tokens", 0) or 0,
+            "cache_read": getattr(details, "cached_tokens", 0) or 0,
+            "cache_create": 0,
+        },
+        raw_assistant_content=[item.to_dict() for item in resp.output],
+        resolved_model=_resolved_model(resp),
+    )
+
+
 def _create_openai_turn_with_retries(
     create_fn: Any,
     kwargs: dict[str, Any],
@@ -593,9 +626,10 @@ def _create_openai_turn_with_retries(
     model: str,
     backend: str,
     cancellation_token: CancellationToken | None = None,
+    max_attempts: int = _LLM_MAX_ATTEMPTS,
 ) -> Any:
     last_exc: Exception | None = None
-    for attempt in range(1, _LLM_MAX_ATTEMPTS + 1):
+    for attempt in range(1, max_attempts + 1):
         _raise_if_cancelled(cancellation_token, "llm.retry.before_request")
         try:
             response = create_fn(**kwargs)
@@ -604,7 +638,7 @@ def _create_openai_turn_with_retries(
         except Exception as exc:  # noqa: BLE001 - provider SDKs vary here
             last_exc = exc
             _raise_if_cancelled(cancellation_token, "llm.retry.after_error")
-            if attempt >= _LLM_MAX_ATTEMPTS or not _is_retryable_llm_error(exc):
+            if attempt >= max_attempts or not _is_retryable_llm_error(exc):
                 raise
             delay_s = _llm_retry_delay_s(exc, attempt)
             log(
@@ -612,7 +646,7 @@ def _create_openai_turn_with_retries(
                 backend=backend,
                 model=model,
                 attempt=attempt,
-                max_attempts=_LLM_MAX_ATTEMPTS,
+                max_attempts=max_attempts,
                 delay_s=round(delay_s, 2),
                 error=f"{type(exc).__name__}: {exc}",
             )
@@ -717,34 +751,11 @@ def _normalize_stop(raw: str | None, provider: str) -> str:
     return "other"
 
 
-def _auto_provider(model: str) -> str:
-    """Pick a backend based on model id when settings don't pin one."""
-    m = model.lower()
-    if m.startswith((
-        "anthropic/",
-        "claude-",
-        "aws.claude",
-        "vertex.claude",
-    )):
-        return "anthropic"
-    # Anything else routed through OpenRouter / native OpenAI-compat APIs.
-    # Covers: moonshotai/kimi-*, deepseek/*, qwen/*, mistralai/*, meta-llama/*,
-    # google/* (Gemini-OpenAI-compat), openai/*, etc.
-    return "openai_compat"
-
-
 def make_backend(settings, model: str, *, role: str = "planner") -> LLMBackend:
-    """Construct a backend instance for `model`.
-
-    Provider precedence: settings.<role>_provider override > auto-detect from
-    model id prefix. The settings hook is `designer_provider` / `critic_provider`
-    (Literal["auto", "anthropic", "openai_compat"], default "auto").
-    """
-    explicit = getattr(settings, f"{role}_provider", "auto")
-    provider = explicit if explicit != "auto" else _auto_provider(model)
-
+    """Construct a backend using the same role and transport rules as document ingest."""
+    provider = provider_for_role(settings, model, role)
     if provider == "anthropic":
-        return AnthropicBackend(settings, model)
-    if provider == "openai_compat":
-        return OpenAICompatBackend(settings, model)
+        return AnthropicBackend(settings, model, role=role)
+    if provider in {"openai_compat", "openai", "openrouter", "custom_openai", "gemini"}:
+        return OpenAICompatBackend(settings, model, role=role)
     raise ValueError(f"unknown LLM provider: {provider!r}")

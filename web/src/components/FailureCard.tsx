@@ -340,17 +340,24 @@ function formatElapsed(ms: number): string {
   return s === 0 ? `${m}m` : `${m}m ${s}s`;
 }
 
-/** "anthropic/claude-opus-4-7" → "Claude Opus 4.7"; "moonshotai/kimi-k2.6" →
- *  "Kimi K2.6". Falls back to the bare slug if not recognized. */
+/** Short repair labels for both native and provider-qualified model IDs. */
 function shortenModelId(id: string): string {
-  const slug = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
+  const slug = id.slice(id.lastIndexOf("/") + 1);
+  const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)[.-](\d+)$/.exec(slug);
+  if (claude) {
+    const [, family, major, minor] = claude;
+    return `Claude ${family[0].toUpperCase()}${family.slice(1)} ${major}.${minor}`;
+  }
   const known: Record<string, string> = {
-    "claude-opus-4-7": "Claude Opus 4.7",
-    "claude-sonnet-4-6": "Claude Sonnet 4.6",
+    "kimi-k3.1-pro": "Kimi K3.1 Pro",
     "kimi-k2.6": "Kimi K2.6",
+    "gemini-4-neon": "Gemini 4 Neon",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "gemini-2.5-pro": "Gemini 2.5 Pro",
     "gemini-3.1-pro-preview": "Gemini 3.1 Pro Preview",
-    "google/gemini-3.1-pro-preview": "Gemini 3.1 Pro Preview",
+    "gpt-6.3-astra": "GPT-6.3 Astra",
+    "gpt-6.2-sol": "GPT-6.2 Sol",
+    "gpt-6-luna": "GPT-6 Luna",
     "gpt-5": "GPT-5",
   };
   return known[slug] ?? slug;

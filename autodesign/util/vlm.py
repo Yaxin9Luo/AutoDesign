@@ -1,27 +1,7 @@
-"""Neutral VLM dispatcher for `tools/ingest_document` (v1.2+).
+"""Single-turn JSON document ingest using the same model transports as the agents.
 
-Why this exists
----------------
-The project's planner and critic stay 100 % on the Anthropic SDK
-(OpenRouter's Anthropic-compatible endpoint keeps the tool_use
-protocol identical, so those paths do not mix in the OpenAI SDK).
-Ingest is different: it is a
-stateless single-turn "read this document" call, with no tool_use, and
-Qwen-VL-Max on OpenRouter is the cost/speed sweet spot for that
-workload. Qwen is served only via OpenRouter's OpenAI-compatible
-endpoint, so ingest needs a second SDK path.
-
-Scope: THIS MODULE IS INGEST-ONLY. Do not import it from designer.py or
-critic.py — doing so would silently downgrade tool_use support.
-
-Public surface
---------------
-- `vlm_call_json(...)` — one-shot JSON-producing request with one or
-  more attached images. Picks the SDK based on `model`:
-    * `qwen/*`, any non-Anthropic id → openai.OpenAI against OpenRouter.
-    * `claude-*`, `anthropic/*`      → anthropic.Anthropic against whichever
-                                        base_url `settings` dictates.
-  Returns the parsed JSON dict. Raises `RuntimeError` on non-JSON output.
+This module owns image preparation, ingest timeouts and retries, and JSON parsing.
+The agent backends own provider routing, credentials and wire formats.
 """
 
 from __future__ import annotations
@@ -32,31 +12,17 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from anthropic import Anthropic
-from openai import OpenAI
 from PIL import Image, UnidentifiedImageError
 
-from ..llm_backend import openai_compat_token_limit_param
+from ..llm_backend import AnthropicBackend, OpenAICompatBackend
+from ..llm_requests import provider_for_role
 from ..run_control import CancellationToken
 from .logging import log
-
-
-# Known VLM providers keyed by OpenRouter model id. Unknown ids fall
-# back to prefix inference (see `_provider_for_model`).
-_VLM_PROVIDERS: dict[str, str] = {
-    "qwen/qwen-vl-max": "openai",
-    "qwen/qwen-vl-plus": "openai",
-    "qwen/qwen2.5-vl-72b-instruct": "openai",
-    "qwen/qwen2.5-vl-32b-instruct": "openai",
-}
-
-# Anthropic-SDK endpoint for stock Anthropic when `anthropic_base_url`
-# is None. OpenAI SDK (for Qwen) always hits OpenRouter v1.
-_OPENROUTER_OPENAI_BASE = "https://openrouter.ai/api/v1"
 
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -344,19 +310,12 @@ def vlm_call_json(
 # ────────────────────────── internals ─────────────────────────────────
 
 def _provider_for_model(model: str, *, settings: Any | None = None) -> str:
-    if model in _VLM_PROVIDERS:
-        return _VLM_PROVIDERS[model]
-    if model.startswith((
-        "claude-", "anthropic/", "aws.claude", "vertex.claude",
-    )):
-        return "anthropic"
-    if model.startswith(("gpt-", "openai/", "o1", "o3", "o4")):
-        return "openai"
-    # Unknown → assume the configured OpenAI-compatible endpoint.
-    return "openai"
+    provider = provider_for_role(settings, model, "ingest")
+    return "anthropic" if provider == "anthropic" else "openai"
 
 
-def _call_anthropic(
+def _call_backend(
+    backend_class: type[AnthropicBackend] | type[OpenAICompatBackend],
     *,
     settings,
     model: str,
@@ -367,102 +326,31 @@ def _call_anthropic(
     timeout_s: float,
     cancellation_token: CancellationToken | None = None,
 ) -> str:
-    _raise_if_cancelled(cancellation_token, "vlm.anthropic.before_request")
-    kwargs: dict[str, Any] = {"timeout": timeout_s, "max_retries": 0}
-    if settings.anthropic_api_key:
-        kwargs["api_key"] = settings.anthropic_api_key
-    elif getattr(settings, "anthropic_auth_token", None):
-        kwargs["auth_token"] = settings.anthropic_auth_token
-    custom_headers = dict(
-        getattr(settings, "anthropic_custom_headers", {}) or {},
-    )
-    if custom_headers:
-        kwargs["default_headers"] = custom_headers
-    if settings.anthropic_base_url:
-        kwargs["base_url"] = settings.anthropic_base_url
-    client = Anthropic(**kwargs)
-
-    content: list[dict[str, Any]] = []
-    for img in images:
-        content.append({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": img.media_type,
-                "data": base64.standard_b64encode(img.data).decode("ascii"),
-            },
-        })
-    content.append({"type": "text", "text": user_text})
-
-    _raise_if_cancelled(cancellation_token, "vlm.anthropic.before_request")
-    resp = client.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        system=system,
-        messages=[{"role": "user", "content": content}],
-    )
-    _raise_if_cancelled(cancellation_token, "vlm.anthropic.after_request")
-    parts = [getattr(b, "text", "") for b in resp.content
-             if getattr(b, "type", None) == "text"]
-    return "".join(parts)
-
-
-def _call_openai(
-    *,
-    settings,
-    model: str,
-    system: str,
-    user_text: str,
-    images: list[VlmImage],
-    max_tokens: int,
-    timeout_s: float,
-    cancellation_token: CancellationToken | None = None,
-) -> str:
-    _raise_if_cancelled(cancellation_token, "vlm.openai.before_request")
-    # OpenAI-compatible VLMs may live on OpenRouter or a self-hosted endpoint.
-    # Prefer the explicit compat key/base when set.
-    api_key = (
-        getattr(settings, "openai_compat_api_key", None)
-        or getattr(settings, "openrouter_api_key", None)
-        or settings.anthropic_api_key
-    )
-    if not api_key:
-        raise RuntimeError(
-            "VLM openai branch needs OPENAI_COMPAT_API_KEY or OPENROUTER_API_KEY."
+    _raise_if_cancelled(cancellation_token, "vlm.before_request")
+    backend = backend_class(settings, model, role="ingest")
+    message: dict[str, Any] = {"role": "user", "content": user_text}
+    for index, img in enumerate(images):
+        image_message = backend.vision_user_message(
+            image_b64=base64.standard_b64encode(img.data).decode("ascii"),
+            media_type=img.media_type,
+            text=user_text if index == 0 else "",
         )
+        if index == 0:
+            message = image_message
+        else:
+            message["content"].extend(
+                block for block in image_message["content"]
+                if block["type"] not in {"text", "input_text"}
+            )
+    # Only vlm_call_json retries. Nested retries multiply the user's limit.
+    return backend.create_turn(
+        system=system, messages=[message], tools=[], max_tokens=max_tokens,
+        max_attempts=1, timeout_s=timeout_s, cancellation_token=cancellation_token,
+    ).text
 
-    base_url = getattr(settings, "openai_compat_base_url", None) or _OPENROUTER_OPENAI_BASE
-    user_content: list[dict[str, Any]] = []
-    for img in images:
-        b64 = base64.standard_b64encode(img.data).decode("ascii")
-        user_content.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{img.media_type};base64,{b64}"},
-        })
-    user_content.append({"type": "text", "text": user_text})
 
-    client = OpenAI(
-        api_key=api_key,
-        base_url=base_url,
-        timeout=timeout_s,
-        max_retries=0,
-    )
-
-    token_limit_param = openai_compat_token_limit_param(model, base_url)
-    _raise_if_cancelled(cancellation_token, "vlm.openai.before_request")
-    resp = client.chat.completions.create(
-        model=model,
-        **{token_limit_param: max_tokens},
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user_content},
-        ],
-    )
-    _raise_if_cancelled(cancellation_token, "vlm.openai.after_request")
-    choice = resp.choices[0] if resp.choices else None
-    if not choice or not choice.message or not choice.message.content:
-        return ""
-    return choice.message.content
+_call_anthropic = partial(_call_backend, AnthropicBackend)
+_call_openai = partial(_call_backend, OpenAICompatBackend)
 
 
 def _raise_if_cancelled(

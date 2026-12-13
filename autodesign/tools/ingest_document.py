@@ -67,6 +67,7 @@ from ..util.academic_palette import (
     select_academic_color_system,
 )
 from ..util.pipeline_cache import (
+    model_cache_key,
     cache_entry_dir,
     pipeline_cache_enabled,
     stable_cache_key,
@@ -7746,7 +7747,8 @@ def _pdf_ingest_cache_key(fp: Path, ctx: ToolContext, *, source_sha: str | None 
         "crop_quality_heuristics": 4,
         "pdf_sha256": pdf_sha,
         "page_count": pages,
-        "ingest_model": getattr(ctx.settings, "ingest_model", ""),
+        "ingest_route": model_cache_key(ctx.settings, "ingest"),
+        "paper_memory_route": model_cache_key(ctx.settings, "paper_memory"),
         "source_scope": _paper_source_scope(),
         "harness_mode": _poster_harness_mode(ctx),
         "claim_graph_sha256": _claim_graph_cache_fingerprint(ctx.state.get("claim_graph")),
