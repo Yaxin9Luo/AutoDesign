@@ -240,7 +240,10 @@ class ProfessionalAestheticsCacheTests(unittest.TestCase):
 
         def fake_judge(**kwargs):  # noqa: ANN003
             models.append(kwargs["model"])
-            return dict(result or {"status": "ok", "score_0_10": 7.0, "model": kwargs["model"]})
+            return dict(result or {
+                "status": "ok", "score_0_10": 7.0, "model": kwargs["model"],
+                "judge_revision": aesthetics_eval.JUDGE_REVISION, "judge_resolved_model": kwargs["model"],
+            })
 
         argv = ["prog", "--poster-root", str(root), "--paper-root", str(root), "--out-dir", str(out_dir), *extra]
         with patch.object(aesthetics_eval, "tool_vlm_judge", side_effect=fake_judge), \

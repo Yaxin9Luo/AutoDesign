@@ -15,6 +15,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from autodesign.evaluator.protocol import VLM_PROMPT_FINGERPRINT  # noqa: E402
+from autodesign.evaluator.benchmark_evidence import JUDGE_REVISION, verified_judge  # noqa: E402
 from autodesign.evaluator.tools import DEFAULT_BENCHMARK_JUDGE_MODEL, tool_vlm_judge  # noqa: E402
 from autodesign.util.io import atomic_write_json, sha256_file  # noqa: E402
 
@@ -78,7 +79,7 @@ def _reusable_report(report_path: Path, *, judge_model: str, artifact_sha256: st
     dims = report.get("dimensions")
     return (
         report.get("artifact_sha256") == artifact_sha256
-        and report.get("judge_model") == judge_model
+        and verified_judge(report, judge_model)
         and report.get("vlm_prompt_fingerprint") == VLM_PROMPT_FINGERPRINT
         and isinstance(dims, list)
         and len(dims) == 1
@@ -134,7 +135,9 @@ def _write_candidate_report(
         "version": "professional-aesthetics-vlm-0.1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "aesthetics_vlm",
+        "judge_resolved_model": result.get("judge_resolved_model"),
         "judge_model": judge_model,
+        "judge_revision": JUDGE_REVISION,
         "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
         "candidate_name": candidate_name,
         "artifact": str(image.resolve()),
@@ -214,6 +217,7 @@ def main() -> int:
     atomic_write_json(args.out_dir / "professional_aesthetics_batch.json", {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "judge_model": judge_model,
+        "judge_revision": JUDGE_REVISION,
         "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
         "completed": completed,
         "failures": failures,

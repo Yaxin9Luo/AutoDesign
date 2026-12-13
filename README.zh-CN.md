@@ -8,6 +8,7 @@
 
 | 日期 | 更新 |
 | :--- | :--- |
+| **2026-12-13** | [新增 GPT-6.3 Astra、Claude 5.5、Gemini 4 和 DeepSeek Flash，可刷新服务商模型列表、调节推理强度，也可用本地登录的 Antigravity CLI 创作和编辑。](#model-settings) |
 | **2026-12-13** | [导出前自动保存最新修改，PPT 宽表保留全部列，OpenResearch 任务断线后可重新连接。PosterBench 仅将检测结果完整的样本计入正式评分。](https://github.com/Yaxin9Luo/AutoDesign/commit/cd44fdd73a2e78a01c3f3ace1861e3c59e970c21) |
 | **2026-12-02** | [全仓库审计修复：评分缺维度或 judge 调用失败时判为 `incomplete`，不再给出 `pass`；Web 重试、回滚与撤销不再丢失工作；已登录的 Claude Code 可直接作为作者 Agent；最低 Python 版本升至 3.12](https://github.com/Yaxin9Luo/AutoDesign/pull/9) |
 | **2026-08-19** | [海报画布控制：Prompt 中的模板、宽高比与精确像素尺寸优先执行，Web UI 新增常用学术海报预设](https://github.com/Yaxin9Luo/AutoDesign/compare/51dc4212c86f850bb7915d0e1e7096c1a29cd040...55b18da6bff0e541e6d204c525b0f9d715fc17da) |
@@ -137,6 +138,14 @@ npm --prefix web ci
 ```
 
 在 `.env` 中配置服务商密钥，或在 Web UI 的设置抽屉中填写。更新时不要覆盖已有的 `.env`。
+
+<a id="model-settings"></a>
+
+**模型设置**　编程助手和文本、视觉、图片 API 可分别配置。选择文本或视觉服务商后，可以刷新模型列表，也可以手填完整模型 ID。已保存的旧型号会保留，实际可用性取决于账号权限和 CLI 版本。
+
+- 使用 OpenAI 时，设计模型默认为 `gpt-6.2-sol`，辅助模型默认为 `gpt-6-luna`。OpenRouter 使用带 `openai/` 前缀的对应 ID。支持高推理的已知型号默认使用 `high`，各型号可选档位见[共享模型目录](./autodesign/model_catalog.json)。
+- 使用 [Antigravity CLI](https://antigravity.google/docs/cli/headless/) 时，先在本机登录，再选择 `agy`、`gemini-4-neon` 和 `high`。生成前会核对实际解析出的型号和档位。使用 Gemini API 的步骤仍需单独配置凭据，详见[配置示例](./.env.example)。
+- 新的 PosterBench 评测使用 `posterbench-judge-v2`，默认裁判为 `gemini-3.6-flash`，同时记录请求型号和服务端返回的型号。不同裁判的分数分开统计，下方历史结果保持原样。
 
 #### 2. 启动工作台
 

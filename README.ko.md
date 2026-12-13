@@ -8,6 +8,7 @@
 
 | 날짜 | 업데이트 |
 | :--- | :--- |
+| **2026-12-13** | [GPT-6.3 Astra, Claude 5.5, Gemini 4, DeepSeek Flash를 선택하고 제공자별 모델 목록과 추론 강도를 관리할 수 있습니다. 로컬 로그인으로 Antigravity CLI도 사용할 수 있습니다.](#model-settings) |
 | **2026-12-13** | [내보내기 전에 변경 사항을 자동으로 저장하고, PowerPoint에서 넓은 표의 모든 열을 유지합니다. 진행 중인 OpenResearch 작업에 다시 연결할 수 있으며, PosterBench는 모든 필수 검사 결과가 있는 경우에만 공식 점수에 반영합니다.](https://github.com/Yaxin9Luo/AutoDesign/commit/cd44fdd73a2e78a01c3f3ace1861e3c59e970c21) |
 | **2026-12-02** | [저장소 전체 점검: 평가 차원이 빠지거나 judge 호출이 실패하면 `pass` 대신 `incomplete`로 판정, Web 재시도·롤백·실행 취소 시 작업 손실 수정, 로그인된 Claude Code를 작성 에이전트로 바로 사용 가능, Python 3.12 이상 필요](https://github.com/Yaxin9Luo/AutoDesign/pull/9) |
 | **2026-08-19** | [포스터 캔버스 제어: 프롬프트의 템플릿·가로세로 비율·정확한 픽셀 크기를 우선 적용하고 Web UI에 학술 포스터 프리셋 추가](https://github.com/Yaxin9Luo/AutoDesign/compare/51dc4212c86f850bb7915d0e1e7096c1a29cd040...55b18da6bff0e541e6d204c525b0f9d715fc17da) |
@@ -140,6 +141,14 @@ npm --prefix web ci
 ```
 
 Provider 키는 `.env`에 설정하거나 Web UI의 Settings 패널에 입력하세요. 업데이트할 때 기존 `.env`를 덮어쓰지 마세요.
+
+<a id="model-settings"></a>
+
+**모델 설정**　코딩 에이전트와 텍스트·비전·이미지 API를 따로 설정합니다. 텍스트나 비전 제공자를 선택한 뒤 모델 목록을 새로 고치거나 모델 ID를 직접 입력할 수 있습니다. 저장된 기존 모델은 유지되며 실제 사용 가능 여부는 계정 권한과 CLI 버전에 따라 다릅니다.
+
+- OpenAI를 사용하면 디자인에는 `gpt-6.2-sol`, 보조 작업에는 `gpt-6-luna`가 기본으로 설정됩니다. OpenRouter에서는 앞에 `openai/`를 붙입니다. 지원 모델의 기본 추론 강도는 `high`이며, 선택 가능한 단계는 [공유 모델 목록](./autodesign/model_catalog.json)에서 확인할 수 있습니다.
+- [Antigravity CLI](https://antigravity.google/docs/cli/headless/)에 로컬로 로그인한 뒤 `agy`, `gemini-4-neon`, `high`를 선택합니다. 생성 전에 CLI가 인식한 모델과 추론 강도를 확인합니다. Gemini API에는 별도 인증이 필요합니다. [설정 예시](./.env.example)를 참고하세요.
+- 새 PosterBench 평가는 `posterbench-judge-v2`를 사용하며 기본 평가 모델은 `gemini-3.6-flash`입니다. 요청한 모델과 실제 응답 모델을 모두 기록하고 평가 모델별로 점수를 구분합니다. 아래 표의 기존 결과는 그대로 유지했습니다.
 
 #### 2. Workbench 실행
 

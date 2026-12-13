@@ -11,6 +11,47 @@ BENCHMARK_REVISION = "posterbench-images-detectors-v2"
 JUDGE_IMAGE_NAME = "judge_input.jpg"
 REQUIRED_DETECTORS = {"ocr": "ok", "cv": "ok", "layout": "ok"}
 
+# Keep the judging protocol independent from the app's generation defaults.
+# Google now routes the former Flash ID to 3.6. An old requested ID alone
+# cannot tell us which model scored a historical poster.
+LEGACY_JUDGE_REVISION = "posterbench-judge-legacy"
+LEGACY_BENCHMARK_JUDGE_MODEL = "gemini-3.5-flash"
+JUDGE_REVISION = "posterbench-judge-v2"
+DEFAULT_BENCHMARK_JUDGE_MODEL = "gemini-3.6-flash"
+VLM_DIMS = [
+    "paper_coverage",
+    "source_faithfulness",
+    "visual_evidence_use",
+    "layout_readability",
+    "professional_aesthetics",
+]
+
+
+def judge_metadata(model: str, response: Any = None) -> dict[str, Any]:
+    """Bind a response to provider metadata, never to the judge's generated text."""
+    resolved = getattr(response, "resolved_model", None)
+    return {
+        "judge_revision": JUDGE_REVISION,
+        "judge_model": model,
+        "judge_resolved_model": (resolved.strip() or None) if isinstance(resolved, str) else None,
+    }
+
+
+def verified_judge(report: dict[str, Any], model: str, *, dimensions: bool = False) -> bool:
+    """Only a single pinned, observed model can supply comparable scores."""
+    if not model or not isinstance(model, str) or model.endswith("-latest"):
+        return False
+    if model.removeprefix("models/").removeprefix("google/") in {
+        LEGACY_BENCHMARK_JUDGE_MODEL, "gemini-3.7-flash", "gemini-2.5-pro",
+    }:
+        return False
+    return (
+        report.get("judge_revision") == JUDGE_REVISION
+        and report.get("judge_model") == model
+        and report.get("judge_resolved_model") == model
+        and (not dimensions or report.get("judge_dimension_models") == dict.fromkeys(VLM_DIMS, model))
+    )
+
 
 def detector_status(report: dict[str, Any]) -> dict[str, str]:
     """Read actual per-poster coverage, independently of preflight and cached flags."""

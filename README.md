@@ -8,6 +8,7 @@
 
 | Date | Update |
 | :--- | :--- |
+| **2026-12-13** | [Choose GPT-6.3 Astra, Claude 5.5, Gemini 4 or DeepSeek Flash, refresh provider models, and set reasoning effort. Antigravity CLI can now author and edit with a local login.](#model-settings) |
 | **2026-12-13** | [Exports now save pending edits first, PowerPoint preserves all columns in wide tables, and you can reconnect to running OpenResearch jobs. PosterBench requires complete detector results for official scores.](https://github.com/Yaxin9Luo/AutoDesign/commit/cd44fdd73a2e78a01c3f3ace1861e3c59e970c21) |
 | **2026-12-02** | [Repository audit: benchmark scoring reports `incomplete` instead of `pass` when a dimension or judge call is missing; web retries, rollbacks and undo no longer lose work; logged-in Claude Code works as the author; Python 3.12+ is now required](https://github.com/Yaxin9Luo/AutoDesign/pull/9) |
 | **2026-08-19** | [Poster canvas controls: prompt-first templates, aspect ratios, and exact pixel sizes, plus academic presets in the Web UI](https://github.com/Yaxin9Luo/AutoDesign/compare/51dc4212c86f850bb7915d0e1e7096c1a29cd040...55b18da6bff0e541e6d204c525b0f9d715fc17da) |
@@ -147,6 +148,14 @@ npm --prefix web ci
 
 Configure provider keys in `.env` or enter them in the Web UI Settings drawer.
 Do not replace an existing `.env` during an update.
+
+<a id="model-settings"></a>
+
+**Model settings.** Choose a local coding agent separately from the text, vision and image APIs. For text and vision, select a provider to refresh its model list or enter an exact model ID. Older selections are preserved. Availability depends on your account and CLI version.
+
+- With OpenAI, design defaults to `gpt-6.2-sol` and helpers to `gpt-6-luna`. OpenRouter uses the corresponding `openai/` IDs. The [shared catalog](./autodesign/model_catalog.json) lists the available effort choices. Supported models use `high` by default.
+- For [Antigravity CLI](https://antigravity.google/docs/cli/headless/), sign in locally, select `agy`, then choose `gemini-4-neon` and `high`. AutoDesign checks the resolved model and effort before generation. The Gemini API requires separate credentials. See the [configuration examples](./.env.example).
+- New PosterBench evaluations record the requested and reported judge under `posterbench-judge-v2`. The default is `gemini-3.6-flash`. Keep scores from different judges separate. The tables below retain their original results.
 
 #### 2. Launch the workbench
 

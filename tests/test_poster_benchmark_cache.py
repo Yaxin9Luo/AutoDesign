@@ -32,7 +32,13 @@ CURRENT_FINAL_METADATA = {
     "source_evaluator_fingerprint": EVALUATOR_FINGERPRINT,
     "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
 }
+TEST_JUDGE = {
+    "judge_revision": benchmark.JUDGE_REVISION,
+    "judge_model": "judge-v1",
+    "judge_resolved_model": "judge-v1",
+}
 ELIGIBLE_RECORD = {
+    **TEST_JUDGE,
     "benchmark_revision": benchmark.BENCHMARK_REVISION,
     "detector_status": {"ocr": "ok", "cv": "ok", "layout": "ok"},
     "officially_eligible": True,
@@ -62,6 +68,111 @@ PRE_RENAME_BENCHMARK_EVALUATOR_FINGERPRINT = (
 
 
 class PosterBenchmarkCacheTest(unittest.TestCase):
+    def test_scoring_directory_preserves_historical_and_other_judge_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prior = root / "benchmark_summary.json"
+            prior.write_text('{"judge_models": ["gemini-3.5-flash"]}')
+            with self.assertRaisesRegex(ValueError, "--out-dir"):
+                benchmark._prepare_scoring_directory(root, DEFAULT_BENCHMARK_JUDGE_MODEL)
+            self.assertEqual(json.loads(prior.read_text())["judge_models"], ["gemini-3.5-flash"])
+            fresh = root / "new"
+            fresh.mkdir()
+            benchmark._prepare_scoring_directory(fresh, "gemini-4-carbon")
+            benchmark._prepare_scoring_directory(fresh, "gemini-4-carbon")
+            with self.assertRaisesRegex(ValueError, "--out-dir"):
+                benchmark._prepare_scoring_directory(fresh, DEFAULT_BENCHMARK_JUDGE_MODEL)
+
+    def test_only_provider_observed_model_is_trusted(self) -> None:
+        self.assertEqual(DEFAULT_BENCHMARK_JUDGE_MODEL, "gemini-3.6-flash")
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "preview.png"
+            Image.new("RGB", (32, 16), "white").save(image)
+            with patch.object(tools, "make_judge_backend") as build:
+                for requested, resolved, trusted in (
+                    ("gemini-4-carbon", "gemini-4-carbon", True),
+                    ("gemini-4-carbon", None, False),
+                    ("gemini-3.5-flash", "gemini-3.6-flash", False),
+                    ("gemini-3.5-flash", "gemini-3.5-flash", False),
+                    ("gemini-3.6-flash", "gemini-4-carbon", False),
+                ):
+                    with self.subTest(requested=requested, resolved=resolved):
+                        build.return_value.create_turn.return_value = SimpleNamespace(
+                            text=json.dumps({"score_0_10": 8, "judge_resolved_model": requested}),
+                            resolved_model=resolved,
+                        )
+                        report = tools.tool_vlm_judge(
+                            dimension="paper_coverage", image=image, model=requested,
+                        )
+                        build.assert_called_with(requested)
+                        self.assertEqual(report["judge_resolved_model"], resolved)
+                        self.assertEqual(benchmark.verified_judge(report, requested), trusted)
+
+    def test_judge_request_uses_its_own_provider_and_effort(self) -> None:
+        from autodesign.config import Settings
+
+        settings = Settings(
+            anthropic_api_key="", anthropic_base_url=None, gemini_api_key="mock",
+            designer_model="other", critic_model="other", critic_provider="anthropic",
+            vision_model_provider="openai", vision_reasoning_effort="low",
+        )
+        with tempfile.TemporaryDirectory() as tmp, patch("openai.OpenAI") as sdk, \
+                patch("autodesign.config.load_settings", return_value=settings):
+            image = Path(tmp) / "preview.png"
+            Image.new("RGB", (32, 16), "white").save(image)
+            create = sdk.return_value.chat.completions.create
+            for model in (DEFAULT_BENCHMARK_JUDGE_MODEL, "gemini-4-carbon"):
+                create.return_value = SimpleNamespace(
+                    model=model, modelVersion="observed-model", usage=None, choices=[SimpleNamespace(
+                        message=SimpleNamespace(content='{"score_0_10":8}'), finish_reason="stop",
+                    )],
+                )
+                report = tools.tool_vlm_judge(dimension="paper_coverage", image=image, model=model)
+                self.assertIn("generativelanguage.googleapis.com", sdk.call_args.kwargs["base_url"])
+                self.assertEqual(create.call_args.kwargs["model"], model)
+                self.assertEqual(create.call_args.kwargs["reasoning_effort"], "high")
+                self.assertEqual(report["judge_resolved_model"], "observed-model")
+        self.assertEqual(settings.vision_reasoning_effort, "low")
+
+    def test_mixed_or_missing_dimension_identity_excludes_scores_and_forces_fresh_judgment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            poster = root / "poster.png"
+            Image.new("RGB", (100, 50), "white").save(poster)
+            paper = root / "paper.txt"
+            paper.write_text("Synthetic paper")
+            job = benchmark.CandidateJob("test", "biomed_health", "case", paper, poster, poster.name)
+            deterministic = {"dimension_components": {d.id: {"score_0_10": 8.0} for d in DIMENSIONS}}
+            deterministic["dimension_components"]["basic_layout_integrity"].update(VALID_LAYOUT)
+            requested = "gemini-4-carbon"
+
+            def judge(*, dimension, **kwargs):
+                return {
+                    "dimension": dimension, "model": requested, "status": "ok", "score_0_10": 8,
+                    "judge_revision": benchmark.JUDGE_REVISION, "judge_model": requested,
+                    "judge_resolved_model": observed if dimension == "paper_coverage" else requested,
+                }
+
+            with patch.object(benchmark, "compute_deterministic_report", return_value=deterministic), \
+                    patch.object(benchmark, "tool_vlm_judge", side_effect=judge) as backend:
+                for observed in (None, "gemini-3.6-flash", requested):
+                    backend.reset_mock()
+                    record = benchmark._score_job(
+                        job, out_dir=root, model=requested, force=False, force_vlm=False, retries=1,
+                    )
+                    if observed != requested:
+                        self.assertEqual(record["status"], "judge_identity_degraded")
+                        self.assertIsNone(record["overall"])
+                        self.assertEqual(record["diagnostic_overall"], 80.0)
+                        offline = benchmark._reaggregate_job(job, out_dir=root)
+                        self.assertFalse(offline["officially_eligible"])
+                    else:
+                        self.assertEqual(record["overall"], 80.0)
+                        self.assertEqual(record["judge_resolved_model"], requested)
+                    if observed:
+                        backend.assert_called_once()
+                        self.assertEqual(backend.call_args.kwargs["dimension"], "paper_coverage")
+
     def test_previous_detector_results_require_remeasurement(self) -> None:
         report = {
             "eval_protocol": EVAL_PROTOCOL,
@@ -202,7 +313,10 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
 
             def judge(*, dimension, model, **kwargs):
                 self.assertEqual(kwargs["image"], cdir / "judge_input.jpg")
-                return {"dimension": dimension, "model": model, "status": "ok", "score_0_10": 8.0}
+                return {
+                    "dimension": dimension, "model": model, "status": "ok", "score_0_10": 8.0,
+                    "judge_revision": benchmark.JUDGE_REVISION, "judge_model": model, "judge_resolved_model": model,
+                }
 
             deterministic = {"dimension_components": {
                 dim.id: {"score_0_10": 8.0} for dim in DIMENSIONS
@@ -253,6 +367,8 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                 layout.update(status="warning", metrics=metrics)
                 final = {
                     **CURRENT_FINAL_METADATA,
+                    **TEST_JUDGE,
+                    "judge_dimension_models": dict.fromkeys(benchmark.VLM_DIMS, "judge-v1"),
                     "benchmark_revision": benchmark.BENCHMARK_REVISION,
                     "judge_input_path": image.name,
                     "judge_input_sha256": _file_sha256(image),
@@ -851,7 +967,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
         self.assertFalse(benchmark._complete_final_report(stale))
         self.assertTrue(benchmark._complete_final_report(current))
 
-    def test_all_vlm_dimensions_reuse_prior_arithmetic_only_rubric_cache(self) -> None:
+    def test_vlm_dimensions_reject_prior_cache_with_unknown_judge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cdir = Path(tmp)
             Image.new("RGB", (20, 10), "white").save(cdir / "poster.png")
@@ -864,7 +980,10 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                 "model": DEFAULT_BENCHMARK_JUDGE_MODEL,
             }
             path.write_text(json.dumps(cached), encoding="utf-8")
-            with patch.object(benchmark, "tool_vlm_judge") as judge:
+            with patch.object(benchmark, "tool_vlm_judge", return_value={
+                "dimension": "paper_coverage", "status": "ok", "model": DEFAULT_BENCHMARK_JUDGE_MODEL,
+                "score_0_10": 8.5,
+            }) as judge:
                 result = benchmark._run_vlm_dim(
                     dim="paper_coverage",
                     image=cdir / "poster.png",
@@ -876,8 +995,8 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                     retries=1,
                 )
 
-        self.assertEqual(result, cached)
-        judge.assert_not_called()
+        self.assertEqual(result["score_0_10"], 8.5)
+        judge.assert_called_once()
 
     def test_recalibrated_vlm_dimension_rejects_legacy_prompt_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1692,6 +1811,8 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
     def test_presentation_viability_explainability_flows_to_record_aggregate_and_csv(self) -> None:
         final = {
             **CURRENT_FINAL_METADATA,
+            **TEST_JUDGE,
+            "judge_dimension_models": dict.fromkeys(benchmark.VLM_DIMS, "judge-v1"),
             "overall_score_0_100": 67.5,
             "verdict": "revise",
             "gate_triggered": False,
@@ -1784,7 +1905,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                 benchmark,
                 "evaluate_batch_style_homogeneity",
                 return_value={
-                    "status": "ok", "adjustment_points": 0.0,
+                    **TEST_JUDGE, "status": "ok", "adjustment_points": 0.0,
                     "artifact_hashes": sorted(row["judge_input_sha256"] for row in records),
                 },
             ) as evaluate:
@@ -1810,10 +1931,29 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                 "status": "ok", "artifact_hashes": ["different"] * len(records),
             }):
                 adjusted, results = benchmark._apply_batch_style_homogeneity(
-                    records, out_dir=root, judge_model="mock", reaggregate_only=True, force_judge=False,
+                    records, out_dir=root, judge_model="judge-v1", reaggregate_only=True, force_judge=False,
                 )
         self.assertEqual(results["anonymous-system"]["status"], "degraded")
         self.assertTrue(all(row["overall"] is None for row in adjusted))
+
+    def test_mixed_case_or_batch_models_do_not_enter_official_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = self._batch_records(root)
+            other = {**records[0], "judge_model": "judge-v2", "judge_resolved_model": "judge-v2"}
+            with self.assertRaisesRegex(ValueError, "different judges"):
+                benchmark._aggregate([*records, other])
+            with patch.object(benchmark, "evaluate_batch_style_homogeneity", return_value={
+                **TEST_JUDGE, "status": "ok", "judge_resolved_model": "judge-v2",
+                "artifact_hashes": sorted(row["judge_input_sha256"] for row in records),
+            }) as batch:
+                adjusted, results = benchmark._apply_batch_style_homogeneity(
+                    [*records, other], out_dir=root, judge_model="judge-v1", reaggregate_only=True, force_judge=False,
+                )
+            self.assertEqual(len(batch.call_args.args[0]), len(records))
+            self.assertEqual(results["anonymous-system"]["status"], "degraded")
+            self.assertEqual(adjusted[-1]["status"], "judge_identity_degraded")
+            self.assertTrue(all(row["overall"] is None for row in adjusted))
 
     def test_missing_batch_artifact_degrades_entire_publishable_system(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

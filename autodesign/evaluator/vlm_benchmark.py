@@ -19,12 +19,13 @@ from typing import Any
 import fitz
 from PIL import Image
 
-from autodesign.config import Settings, load_settings
-from autodesign.llm_backend import LLMBackend, make_backend
+from autodesign.config import Settings
+from autodesign.llm_backend import LLMBackend
 from autodesign.util.io import atomic_write_json
 
 from .adapter import snapshot_artifact
-from .tools import DEFAULT_BENCHMARK_JUDGE_MODEL
+from .benchmark_evidence import DEFAULT_BENCHMARK_JUDGE_MODEL, JUDGE_REVISION, judge_metadata
+from .tools import make_judge_backend
 
 
 POSTER_BENCHMARK_VERSION = "0.1.1"
@@ -66,8 +67,7 @@ def run_poster_benchmark(
     backend: LLMBackend | None = None
     judge_model = model or DEFAULT_BENCHMARK_JUDGE_MODEL
     if not dry_run:
-        settings = settings or load_settings()
-        backend = make_backend(settings, judge_model, role="critic")
+        backend = make_judge_backend(judge_model, settings)
 
     brief_dir = out_dir / "paper_brief"
     paper_brief = _run_paper_brief_judge(
@@ -116,6 +116,7 @@ def run_poster_benchmark(
         "officially_eligible": False,
         "mode": "dry_run" if dry_run else "vlm",
         "model": judge_model,
+        "judge_revision": JUDGE_REVISION,
         "profile": profile,
         "paper": str(paper),
         "input_contract": {
@@ -248,6 +249,7 @@ def _run_paper_brief_judge(
     report.setdefault("status", "ok")
     report.update({
         "model": model,
+        **judge_metadata(model, response),
         "usage": response.usage,
         "raw_response_path": str(out_dir / "raw_response.txt"),
     })
@@ -296,6 +298,7 @@ def _run_single_poster_judge(
         report.setdefault("status", "ok")
         report.update({
             "model": model,
+            **judge_metadata(model, response),
             "usage": response.usage,
             "raw_response_path": str(out_dir / "judge_raw_response.txt"),
         })
@@ -368,6 +371,7 @@ def _run_pairwise_judge(
         report.setdefault("status", "ok")
         report.update({
             "model": model,
+            **judge_metadata(model, response),
             "usage": response.usage,
             "raw_response_path": str(pair_dir / "judge_raw_response.txt"),
             "candidate_mapping_path": str(pair_dir / "candidate_mapping.json"),

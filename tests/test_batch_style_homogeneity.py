@@ -8,6 +8,7 @@ import unittest
 
 from PIL import Image
 
+from autodesign.evaluator.benchmark_evidence import JUDGE_REVISION
 from autodesign.evaluator.batch_style_homogeneity import (
     BATCH_STYLE_FINGERPRINT,
     LEGACY_BATCH_STYLE_MODULE_VERSION,
@@ -51,7 +52,7 @@ class CapturingJudgeBackend:
 
     def create_turn(self, **kwargs: object) -> SimpleNamespace:
         self.turn_calls.append(kwargs)
-        return SimpleNamespace(text=self.text)
+        return SimpleNamespace(text=self.text, resolved_model="judge-v1")
 
 
 class BatchStyleHomogeneityTest(unittest.TestCase):
@@ -300,6 +301,8 @@ class BatchStyleHomogeneityTest(unittest.TestCase):
                         "eval_protocol": "posterbench-final",
                         "batch_style_fingerprint": BATCH_STYLE_FINGERPRINT,
                         "judge_model": "judge-v1",
+                        "judge_resolved_model": "judge-v1",
+                        "judge_revision": JUDGE_REVISION,
                         "status": "ok",
                         "style_adaptability_score_0_10": 6.2,
                         "adjustment_points": -0.5,
@@ -323,6 +326,8 @@ class BatchStyleHomogeneityTest(unittest.TestCase):
                         "eval_protocol": "posterbench-final",
                         "batch_style_fingerprint": "sha256:" + "0" * 64,
                         "judge_model": "judge-v1",
+                        "judge_resolved_model": "judge-v1",
+                        "judge_revision": JUDGE_REVISION,
                         "status": "ok",
                         "style_adaptability_score_0_10": 2.0,
                         "adjustment_points": -1.5,
@@ -344,7 +349,7 @@ class BatchStyleHomogeneityTest(unittest.TestCase):
         self.assertEqual(invalid["cache_status"], "invalid")
         self.assertEqual(invalid["adjustment_points"], 0.0)
 
-    def test_legacy_manual_version_cache_is_read_only_compatible(self) -> None:
+    def test_legacy_manual_version_cache_cannot_prove_judge_identity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             artifacts = _write_batch(root / "batch")
@@ -370,16 +375,9 @@ class BatchStyleHomogeneityTest(unittest.TestCase):
                 cache_path=cache_path,
             )
 
-        self.assertEqual(result["cache_status"], "legacy_hit")
-        self.assertEqual(result["adjustment_points"], -0.5)
-        self.assertEqual(result["batch_style_fingerprint"], BATCH_STYLE_FINGERPRINT)
-        self.assertEqual(result["eval_protocol"], "posterbench-final")
-        self.assertEqual(
-            result["legacy_batch_style_rubric_version"],
-            LEGACY_BATCH_STYLE_RUBRIC_VERSION,
-        )
-        self.assertNotIn("rubric_version", result)
-        self.assertNotIn("module_version", result)
+        self.assertEqual(result["cache_status"], "invalid")
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["adjustment_points"], 0.0)
 
     def test_non_numeric_cached_adjustment_is_invalid_not_fatal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -395,6 +393,8 @@ class BatchStyleHomogeneityTest(unittest.TestCase):
                 "eval_protocol": "posterbench-final",
                 "batch_style_fingerprint": BATCH_STYLE_FINGERPRINT,
                 "judge_model": "judge-v1",
+                "judge_resolved_model": "judge-v1",
+                "judge_revision": JUDGE_REVISION,
                 "status": "ok",
                 "style_adaptability_score_0_10": 6.0,
                 "adjustment_points": "bad",

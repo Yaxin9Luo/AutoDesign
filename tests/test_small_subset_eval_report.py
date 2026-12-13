@@ -7,7 +7,9 @@ import unittest
 
 from PIL import Image
 
-from autodesign.evaluator.benchmark_evidence import BENCHMARK_REVISION, JUDGE_IMAGE_NAME, REQUIRED_DETECTORS
+from autodesign.evaluator.benchmark_evidence import (
+    BENCHMARK_REVISION, JUDGE_IMAGE_NAME, JUDGE_REVISION, REQUIRED_DETECTORS, VLM_DIMS,
+)
 from autodesign.util.io import sha256_file
 from scripts.build_small_subset_eval_report import (
     _compatible_vlm_provenance,
@@ -29,10 +31,19 @@ DIMENSION_IDS = (
 )
 
 
+JUDGE = {
+    "judge_model": "gemini-3.6-flash",
+    "judge_resolved_model": "gemini-3.6-flash",
+    "judge_revision": JUDGE_REVISION,
+}
+
+
 def _evidence(report_path: Path) -> tuple[dict, dict]:
     image = report_path.parent / JUDGE_IMAGE_NAME
     Image.new("RGB", (20, 10), "blue").save(image)
     evidence = {
+        **JUDGE,
+        "judge_dimension_models": dict.fromkeys(VLM_DIMS, JUDGE["judge_model"]),
         "benchmark_revision": BENCHMARK_REVISION,
         "judge_input_path": image.name,
         "judge_input_sha256": sha256_file(image),
@@ -76,7 +87,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                     "evaluator_fingerprint": "sha256:" + "a" * 64,
                     "source_evaluator_fingerprint": "sha256:" + "c" * 64,
                     "vlm_prompt_fingerprint": "sha256:" + "b" * 64,
-                    "judge_model": "gemini-3.5-flash",
+                    "judge_model": "gemini-3.6-flash",
                     "artifact_sha256": str(index),
                     "overall_score_0_100": 60.0 + index,
                     "verdict": "revise",
@@ -97,11 +108,12 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                     "vlm_prompt_fingerprints": ["sha256:" + "b" * 64],
                     "source_evaluator_fingerprints": ["sha256:" + "c" * 64],
                     "batch_style_fingerprint": "sha256:" + "d" * 64,
-                    "judge_models": ["gemini-3.5-flash"],
+                    **JUDGE,
+                    "judge_models": ["gemini-3.6-flash"],
                     "batch_style_homogeneity": {"test-system": {
                         "status": "not_applicable",
                         "batch_style_fingerprint": "sha256:" + "d" * 64,
-                        "judge_model": "gemini-3.5-flash",
+                        "judge_model": "gemini-3.6-flash",
                         "adjustment_points": 0.0,
                     }},
                     "records": [{
@@ -120,7 +132,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                     },
                     "batch_style_status": "not_applicable",
                     "batch_style_fingerprint": "sha256:" + "d" * 64,
-                    "batch_style_judge_model": "gemini-3.5-flash",
+                    "batch_style_judge_model": "gemini-3.6-flash",
                     "homogeneity_adjustment": 0.0,
                     "report_path": str(report),
                 }]}))
@@ -143,6 +155,12 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
 
             stale_summary_path = suite / "systems" / systems[0]["key"] / "benchmark_summary.json"
             stale_summary = json.loads(stale_summary_path.read_text(encoding="utf-8"))
+            for entry in (stale_summary, stale_summary["records"][0]):
+                entry["judge_resolved_model"] = "gemini-4-carbon"
+                stale_summary_path.write_text(json.dumps(stale_summary), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "unverified judge"):
+                    _load_records(suite, manifest)
+                entry["judge_resolved_model"] = JUDGE["judge_resolved_model"]
             stale_summary["records"][0]["overall"] = 99.0
             stale_summary_path.write_text(json.dumps(stale_summary), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "score disagrees"):
@@ -173,7 +191,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
         self.assertIn("2 张海报", rendered)
         self.assertIn("显示 ${count} / 2", rendered)
         self.assertIn("PosterBench Final Eval", rendered)
-        self.assertIn("judge gemini-3.5-flash", rendered)
+        self.assertIn("judge gemini-3.6-flash", rendered)
         self.assertNotIn("rubric", rendered.lower())
         self.assertNotIn("sha256:", rendered)
         for field in (
@@ -201,7 +219,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                 "evaluator_fingerprint": "sha256:" + "a" * 64,
                 "source_evaluator_fingerprint": "sha256:" + "c" * 64,
                 "vlm_prompt_fingerprint": "sha256:" + "b" * 64,
-                "judge_model": "gemini-3.5-flash",
+                "judge_model": "gemini-3.6-flash",
                 "artifact_sha256": "poster-hash",
                 "reaggregation_status": "ok",
                 "overall_score_0_100": 60.0,
@@ -221,11 +239,12 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                 "vlm_prompt_fingerprints": ["sha256:" + "b" * 64],
                 "source_evaluator_fingerprints": ["sha256:" + "c" * 64],
                 "batch_style_fingerprint": "sha256:" + "d" * 64,
-                "judge_models": ["gemini-3.5-flash"],
+                **JUDGE,
+                "judge_models": ["gemini-3.6-flash"],
                 "batch_style_homogeneity": {"test-system": {
                     "status": "not_applicable",
                     "batch_style_fingerprint": "sha256:" + "d" * 64,
-                    "judge_model": "gemini-3.5-flash",
+                    "judge_model": "gemini-3.6-flash",
                     "adjustment_points": 0.0,
                 }},
                 "records": [{
@@ -240,7 +259,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                     "dimensions": {dimension: 6.0 for dimension in DIMENSION_IDS},
                     "batch_style_status": "not_applicable",
                     "batch_style_fingerprint": "sha256:" + "d" * 64,
-                    "batch_style_judge_model": "gemini-3.5-flash",
+                    "batch_style_judge_model": "gemini-3.6-flash",
                     "homogeneity_adjustment": 0.0,
                     "report_path": str(report_path),
                 }],

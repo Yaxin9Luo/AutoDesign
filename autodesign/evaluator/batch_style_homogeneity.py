@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, UnidentifiedImageError
 from ..eval_protocol import EVAL_PROTOCOL, fingerprint_python_symbols
 from ..util.io import atomic_write_json
 from ..util.pipeline_cache import stable_cache_key
+from .benchmark_evidence import JUDGE_REVISION, judge_metadata, verified_judge
 
 
 LEGACY_BATCH_STYLE_MODULE_VERSION = "0.1.0"
@@ -66,10 +67,6 @@ def evaluate_batch_style_homogeneity(
             artifact_paths,
             judge_model=judge_model,
         )
-        legacy_cache_key = build_legacy_batch_style_cache_key(
-            artifact_paths,
-            judge_model=judge_model,
-        )
     except OSError as exc:
         return _skipped(
             f"Unable to hash poster artifacts for batch style cache: {type(exc).__name__}: {exc}",
@@ -83,22 +80,12 @@ def evaluate_batch_style_homogeneity(
         cached, cache_status = _read_valid_cache(
             cache_file,
             cache_key=cache_key,
-            legacy_cache_key=legacy_cache_key,
             judge_model=judge_model,
         )
         if cached is not None:
             cached = dict(cached)
             cached["cache_status"] = cache_status
             cached.setdefault("source", "cache")
-            if cache_status == "legacy_hit":
-                cached["legacy_batch_style_rubric_version"] = cached.pop(
-                    "rubric_version", None
-                )
-                cached["legacy_batch_style_module_version"] = cached.pop(
-                    "module_version", None
-                )
-                cached["eval_protocol"] = EVAL_PROTOCOL
-                cached["batch_style_fingerprint"] = BATCH_STYLE_FINGERPRINT
             return cached
 
     if judge_backend is None:
@@ -134,7 +121,7 @@ def evaluate_batch_style_homogeneity(
     prompt = build_batch_style_prompt(records)
 
     try:
-        raw_response = _call_batch_judge(
+        response = _call_batch_judge(
             judge_backend,
             contact_sheet=contact_sheet,
             prompt=prompt,
@@ -149,7 +136,7 @@ def evaluate_batch_style_homogeneity(
             judge_status="error",
         )
 
-    parsed = parse_batch_style_judge_response(raw_response)
+    parsed = parse_batch_style_judge_response(response.text)
     if parsed.get("status") != "ok":
         return _degraded(
             str(parsed.get("error") or "Batch style judge returned an invalid response."),
@@ -166,7 +153,7 @@ def evaluate_batch_style_homogeneity(
         "source": "judge",
         "eval_protocol": EVAL_PROTOCOL,
         "batch_style_fingerprint": BATCH_STYLE_FINGERPRINT,
-        "judge_model": judge_model,
+        **judge_metadata(judge_model, response),
         "cache_key": cache_key,
         "cache_status": cache_status,
         "artifact_count": len(artifact_paths),
@@ -195,7 +182,14 @@ def evaluate_batch_style_homogeneity(
         if key in parsed:
             result[key] = parsed[key]
 
-    if cache_file is not None:
+    if not verified_judge(result, judge_model):
+        result.update(
+            status="degraded",
+            judge_status="unverified_model",
+            adjustment_points=0.0,
+            explanation="The batch judge did not confirm the requested model.",
+        )
+    elif cache_file is not None:
         atomic_write_json(cache_file, result)
     return result
 
@@ -212,6 +206,7 @@ def build_batch_style_cache_key(
         {
             "artifact_hashes": artifact_hashes,
             "judge_model": str(judge_model),
+            "judge_revision": JUDGE_REVISION,
             "eval_protocol": EVAL_PROTOCOL,
             "batch_style_fingerprint": batch_style_fingerprint or BATCH_STYLE_FINGERPRINT,
         }
@@ -367,20 +362,19 @@ def _call_batch_judge(
     *,
     contact_sheet: Path,
     prompt: str,
-) -> str:
+) -> Any:
     message = judge_backend.vision_user_message(
         image_b64=base64.b64encode(contact_sheet.read_bytes()).decode("ascii"),
         media_type="image/png",
         text=prompt,
     )
-    response = judge_backend.create_turn(
+    return judge_backend.create_turn(
         system=_BATCH_STYLE_SYSTEM,
         messages=[message],
         tools=[],
         thinking_budget=0,
-        max_tokens=4096,
+        max_tokens=16384,
     )
-    return str(getattr(response, "text", "") or "")
 
 
 _BATCH_STYLE_SYSTEM = (
@@ -441,7 +435,6 @@ def _read_valid_cache(
     cache_path: Path,
     *,
     cache_key: str,
-    legacy_cache_key: str,
     judge_model: str,
 ) -> tuple[dict[str, Any] | None, str]:
     if not cache_path.exists():
@@ -452,19 +445,14 @@ def _read_valid_cache(
         return None, "invalid"
     if not isinstance(payload, dict):
         return None, "invalid"
-    if payload.get("judge_model") != judge_model:
+    if not verified_judge(payload, judge_model):
         return None, "invalid"
     current_cache = (
         payload.get("cache_key") == cache_key
         and payload.get("eval_protocol") == EVAL_PROTOCOL
         and payload.get("batch_style_fingerprint") == BATCH_STYLE_FINGERPRINT
     )
-    legacy_cache = (
-        payload.get("cache_key") == legacy_cache_key
-        and payload.get("rubric_version") == LEGACY_BATCH_STYLE_RUBRIC_VERSION
-        and payload.get("module_version") == LEGACY_BATCH_STYLE_MODULE_VERSION
-    )
-    if not current_cache and not legacy_cache:
+    if not current_cache:
         return None, "invalid"
     if payload.get("status") != "ok":
         return None, "invalid"
@@ -479,7 +467,7 @@ def _read_valid_cache(
         return None, "invalid"
     if not math.isfinite(cached_adjustment) or cached_adjustment != parsed["adjustment_points"]:
         return None, "invalid"
-    return payload, "hit" if current_cache else "legacy_hit"
+    return payload, "hit"
 
 
 def _artifact_content_hash(path: Path) -> str:

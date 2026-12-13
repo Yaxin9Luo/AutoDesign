@@ -62,8 +62,12 @@ from autodesign.evaluator.benchmark_calibration_report import (  # noqa: E402
 from autodesign.evaluator.benchmark_evidence import (  # noqa: E402
     BENCHMARK_REVISION,
     JUDGE_IMAGE_NAME,
+    JUDGE_REVISION,
+    LEGACY_JUDGE_REVISION,
     REQUIRED_DETECTORS,
+    VLM_DIMS,
     detector_status,
+    verified_judge,
     verified_judge_image,
 )
 from autodesign.evaluator.quality_rubric import (  # noqa: E402
@@ -78,6 +82,7 @@ from autodesign.evaluator.quality_schema import RubricDimensionScore  # noqa: E4
 from autodesign.evaluator.tools import (  # noqa: E402
     DEFAULT_BENCHMARK_JUDGE_MODEL,
     _format_grounding,
+    make_judge_backend,
     tool_vlm_judge,
 )
 from autodesign.evaluator.vlm_benchmark import _extract_paper_text, _safe_name  # noqa: E402
@@ -132,14 +137,6 @@ DIM_LABELS = {
     "layout_readability": "Layout Readability",
     "professional_aesthetics": "Professional Aesthetics",
 }
-
-VLM_DIMS = [
-    "paper_coverage",
-    "source_faithfulness",
-    "visual_evidence_use",
-    "layout_readability",
-    "professional_aesthetics",
-]
 
 ALL_DIMS = [d.id for d in DIMENSIONS]
 FORCEABLE_VLM_DIMS = {
@@ -923,7 +920,6 @@ def _run_vlm_dim(
     retries: int,
     call_limiter: _VLMCallLimiter | None = None,
     image_sha256: str | None = None,
-    allow_legacy_cache: bool = True,
 ) -> dict[str, Any]:
     judge_model = model or DEFAULT_BENCHMARK_JUDGE_MODEL
     path = cdir / "vlm" / f"{dim}.json"
@@ -940,6 +936,7 @@ def _run_vlm_dim(
             "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
             "dimension": dim,
             "judge_model": judge_model,
+            "judge_revision": JUDGE_REVISION,
             "image_sha256": image_sha256,
             "paper_brief": brief,
             "grounding_text": _format_grounding(dim, grounding),
@@ -948,16 +945,15 @@ def _run_vlm_dim(
     )
     if not force:
         cached = _load_json(path)
-        if not allow_legacy_cache and cached and cached.get("vlm_prompt_fingerprint") != VLM_PROMPT_FINGERPRINT:
+        if cached and cached.get("vlm_prompt_fingerprint") != VLM_PROMPT_FINGERPRINT:
             cached = None
-        if _valid_vlm_result(
+        if cached and verified_judge(cached, judge_model) and _valid_vlm_result(
             cached,
             judge_model=judge_model,
-            legacy_rubric_versions=_legacy_compatible_vlm_rubric_versions(dim),
             dimension=dim,
             expected_input_fingerprint=input_fingerprint,
         ):
-            return cached  # type: ignore[return-value]
+            return cached
     path.parent.mkdir(parents=True, exist_ok=True)
     last: dict[str, Any] | None = None
     max_attempts = max(1, retries)
@@ -1081,6 +1077,7 @@ def _score_job(
         )
 
     dim_scores: dict[str, dict[str, Any]] = {}
+    dimension_models: dict[str, str | None] = {}
     for dim in VLM_DIMS:
         result = _run_vlm_dim(
             dim=dim,
@@ -1090,9 +1087,7 @@ def _score_job(
             cdir=cdir,
             model=model,
             # Interrupted runs can reuse dimensions with matching input hashes.
-            # Legacy scores need the final report to confirm both source hashes.
             force=force_vlm or dim in selected_force_vlm_dims,
-            allow_legacy_cache=not inputs_changed,
             image_sha256=image_sha256,
             retries=retries,
             call_limiter=vlm_call_limiter,
@@ -1103,6 +1098,11 @@ def _score_job(
             legacy_rubric_versions=_legacy_compatible_vlm_rubric_versions(dim),
             dimension=dim,
         ):
+            dimension_models[dim] = (
+                result.get("judge_resolved_model")
+                if result.get("judge_revision") == JUDGE_REVISION and result.get("judge_model") == judge_model
+                else None
+            )
             dim_scores[dim] = {
                 "score_0_10": result.get("score_0_10"),
                 "rationale": result.get("rationale", ""),
@@ -1131,6 +1131,13 @@ def _score_job(
     final["judge_input_sha256"] = image_sha256
     final["detector_status"] = detector_status(final)
     final["judge_model"] = judge_model
+    final["judge_revision"] = JUDGE_REVISION
+    final["judge_dimension_models"] = dimension_models
+    final["judge_resolved_model"] = (
+        next(iter(dimension_models.values()))
+        if len(dimension_models) == len(VLM_DIMS) and len(set(dimension_models.values())) == 1
+        else None
+    )
     atomic_write_json(final_path, final)
     return _record_from_final(job, final, "scored", candidate_dir=cdir)
 
@@ -1173,6 +1180,8 @@ def _reaggregate_job(job: CandidateJob, *, out_dir: Path) -> dict[str, Any]:
         source_integrity_errors.append("paper_sha256_mismatch_or_missing")
     if verified_judge_image(final, cdir) is None:
         source_integrity_errors.append("judge_input_incompatible_or_missing")
+    if not verified_judge(final, final.get("judge_model"), dimensions=True):
+        source_integrity_errors.append("judge_identity_incompatible_or_missing")
     reaggregated["detector_status"] = detector_status(reaggregated)
     if reaggregated["detector_status"] != REQUIRED_DETECTORS:
         source_integrity_errors.append("required_detector_evidence_degraded_or_missing")
@@ -1204,8 +1213,7 @@ def _reaggregate_job(job: CandidateJob, *, out_dir: Path) -> dict[str, Any]:
     )
     # An offline reaggregation cannot turn legacy or incomplete measurements
     # into current observations. Keep the original evidence intact for review.
-    if status == "reaggregated_degraded":
-        final_path = cdir / "poster_quality_report.reaggregated.json"
+    final_path = cdir / "poster_quality_report.reaggregated.json"
     atomic_write_json(final_path, reaggregated)
     record = _record_from_final(job, reaggregated, status, candidate_dir=cdir)
     record["report_path"] = str(final_path)
@@ -1643,11 +1651,16 @@ def _record_from_final(
         notes.append(f"required detectors: {', '.join(failures)}")
     if not judge_input:
         notes.append("missing or incompatible canonical judge image")
+    judge_verified = verified_judge(final, final.get("judge_model"), dimensions=True)
+    if not judge_verified:
+        notes.append("unverified judge revision or inconsistent resolved model across dimensions")
     if record_status in {"scored", "cached", "reaggregated"}:
         if failures:
             record_status = "detectors_degraded"
         elif not judge_input:
             record_status = "judge_input_degraded"
+        elif not judge_verified:
+            record_status = "judge_identity_degraded"
     officially_eligible = (
         not missing
         and record_status in {"scored", "cached", "reaggregated"}
@@ -1699,6 +1712,8 @@ def _record_from_final(
         "legacy_source_rubric_version": final.get("legacy_source_rubric_version"),
         "vlm_prompt_fingerprint": final.get("vlm_prompt_fingerprint"),
         "judge_model": final.get("judge_model"),
+        "judge_revision": final.get("judge_revision") or LEGACY_JUDGE_REVISION,
+        "judge_resolved_model": final.get("judge_resolved_model"),
         "reaggregation_status": final.get("reaggregation_status"),
     }
 
@@ -1728,6 +1743,8 @@ def _apply_batch_style_result(
         "batch_style_status": status,
         "batch_style_fingerprint": batch_result.get("batch_style_fingerprint"),
         "batch_style_judge_model": batch_result.get("judge_model"),
+        "batch_style_judge_revision": batch_result.get("judge_revision"),
+        "batch_style_judge_resolved_model": batch_result.get("judge_resolved_model"),
         "batch_style_cache_status": batch_result.get("cache_status"),
         "batch_style_source": batch_result.get("source"),
         "batch_style_explanation": str(batch_result.get("explanation") or ""),
@@ -1812,9 +1829,17 @@ def _apply_batch_style_homogeneity(
     force_judge: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Evaluate and apply one anonymous batch adjustment per benchmark system."""
+    records = list(records)
     by_system: dict[str, list[dict[str, Any]]] = {}
-    for record in records:
+    for index, record in enumerate(records):
         if not _is_official_record(record):
+            continue
+        if not verified_judge(record, judge_model):
+            records[index] = {
+                **record, "status": "judge_identity_degraded",
+                "note": f"Candidate was scored by a different judge than {judge_model}.",
+                "officially_eligible": False, "diagnostic_overall": record["overall"], "overall": None,
+            }
             continue
         by_system.setdefault(str(record.get("system") or "unknown"), []).append(record)
 
@@ -1824,10 +1849,7 @@ def _apply_batch_style_homogeneity(
         len(items) >= BATCH_STYLE_MIN_BATCH_SIZE for items in by_system.values()
     ):
         try:
-            from autodesign.config import load_settings
-            from autodesign.llm_backend import make_backend
-
-            backend = make_backend(load_settings(), judge_model, role="critic")
+            backend = make_judge_backend(judge_model)
         except Exception as exc:  # noqa: BLE001
             backend_error = f"{type(exc).__name__}: {exc}"
 
@@ -1889,6 +1911,12 @@ def _apply_batch_style_homogeneity(
                     adjustment_points=0.0,
                     explanation="Batch image hashes disagree with the individual judgments.",
                 )
+            elif not verified_judge(result, judge_model):
+                result.update(
+                    status="degraded",
+                    adjustment_points=0.0,
+                    explanation="The batch judge model differs from the individual judgments.",
+                )
         if result.get("status") != "ok" and reaggregate_only:
             result["status"] = "degraded"
             result["explanation"] = (
@@ -1918,6 +1946,8 @@ def _mean(values: list[float]) -> float | None:
 
 
 def _aggregate(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if len({r["judge_model"] for r in records if _is_official_record(r)}) > 1:
+        raise ValueError("Cannot combine scores from different judges")
     rows: list[dict[str, Any]] = []
     systems = [s for s in SYSTEM_ORDER if any(r.get("system") == s for r in records)]
     systems.extend(
@@ -2005,6 +2035,7 @@ def _is_official_record(record: dict[str, Any]) -> bool:
         and record.get("status") in {"scored", "cached", "reaggregated"}
         and record.get("benchmark_revision") == BENCHMARK_REVISION
         and record.get("detector_status") == REQUIRED_DETECTORS
+        and verified_judge(record, record.get("judge_model"))
     )
 
 
@@ -2023,6 +2054,8 @@ def _write_scores_csv(path: Path, records: list[dict[str, Any]]) -> None:
         "benchmark_revision", "ocr_status", "cv_status", "layout_status", "note",
         "eval_protocol", "evaluator_fingerprint", "source_evaluator_fingerprint",
         "legacy_source_rubric_version", "vlm_prompt_fingerprint", "judge_model",
+        "judge_revision", "judge_resolved_model",
+        "batch_style_judge_revision", "batch_style_judge_resolved_model",
         "reaggregation_status", "batch_style_fingerprint", "batch_style_judge_model",
         "batch_style_cache_status", "batch_style_source",
         "raw_professional_aesthetics", "adjusted_professional_aesthetics", "style_adaptability",
@@ -2324,6 +2357,7 @@ ul{{margin-top:8px}}
 <body><main>
 <h1>Poster Benchmark Main Table</h1>
 <p class="sub">5 个学科 poster benchmark；Overall 为 0-100，7 个 metric 为 0-10。生成时间：{H.escape(generated)}。</p>
+<p class="sub">裁判版本 {JUDGE_REVISION} · 已核实的模型 {H.escape(scored[0]["judge_resolved_model"]) if scored else "无"}</p>
 <div class="note">
 评分口径：deterministic 维度走当前 Python 规则；source/layout/visual evidence 与 paper coverage/professional aesthetics 走当前单维 VLM judge；
 最终分数由 <code>aggregate_final</code> 按现有权重计算。评测版本为 <code>{BENCHMARK_REVISION}</code>。
@@ -2385,7 +2419,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--limit", type=int, default=0, help="Limit ready jobs for smoke tests.")
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--model", default=None)
+    parser.add_argument("--model", default=DEFAULT_BENCHMARK_JUDGE_MODEL,
+                        help="Pinned benchmark judge (default %(default)s). Use a separate output directory per model.")
     parser.add_argument("--force", action="store_true", help="Recompute deterministic and final reports.")
     parser.add_argument("--force-vlm", action="store_true", help="Re-run VLM judge calls even when cached.")
     parser.add_argument(
@@ -2401,7 +2436,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--reaggregate-only",
         action="store_true",
-        help="Reuse existing per-case reports and only recompute overall scores/tables with current rubric weights.",
+        help="Read cached reports and write recalculated tables under reaggregated/ without judge calls.",
     )
     parser.add_argument("--retries", type=int, default=2)
     parser.add_argument(
@@ -2437,10 +2472,32 @@ def _force_batch_style_judge(args: argparse.Namespace) -> bool:
     return bool(args.force_vlm)
 
 
+def _prepare_scoring_directory(out_dir: Path, model: str) -> None:
+    """Reserve a run for one judge, including resumable runs with no summary yet."""
+    marker = out_dir / "judge_config.json"
+    config = {"judge_revision": JUDGE_REVISION, "judge_model": model}
+    if marker.exists() or any((out_dir / name).exists() for name in (
+        "benchmark_summary.json", "candidates", "batch_style", "scores.jsonl",
+    )):
+        if _load_json(marker) != config:
+            raise ValueError("Existing results use a different or unknown judge. Select a fresh --out-dir.")
+        return
+    atomic_write_json(marker, config)
+
+
 def main() -> int:
     args = parse_args()
     systems = {s.strip() for s in args.systems.split(",") if s.strip()}
+    source_dir = args.out_dir
+    if args.reaggregate_only:
+        args.out_dir = source_dir / "reaggregated"
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    if not args.reaggregate_only and not args.dry_map:
+        try:
+            _prepare_scoring_directory(args.out_dir, args.model)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     jobs, mapping_rows = _discover_jobs(
         paper_root=args.paper_root,
         design_root=args.design_root,
@@ -2474,7 +2531,7 @@ def main() -> int:
     skipped = [job for job in jobs if job.status != "ready"]
     for job in skipped:
         if args.reaggregate_only:
-            records.append(_reaggregate_job(job, out_dir=args.out_dir))
+            records.append(_reaggregate_job(job, out_dir=source_dir))
         else:
             records.append(_score_job(
                 job,
@@ -2489,7 +2546,7 @@ def main() -> int:
 
     def run(job: CandidateJob) -> dict[str, Any]:
         if args.reaggregate_only:
-            return _reaggregate_job(job, out_dir=args.out_dir)
+            return _reaggregate_job(job, out_dir=source_dir)
         return _score_job(
             job,
             out_dir=args.out_dir,
@@ -2526,8 +2583,8 @@ def main() -> int:
 
     records, batch_style_results = _apply_batch_style_homogeneity(
         records,
-        out_dir=args.out_dir,
-        judge_model=args.model or DEFAULT_BENCHMARK_JUDGE_MODEL,
+        out_dir=source_dir,
+        judge_model=args.model,
         reaggregate_only=args.reaggregate_only,
         force_judge=_force_batch_style_judge(args),
     )
@@ -2581,6 +2638,11 @@ def main() -> int:
         ),
         "vlm_prompt_fingerprints": vlm_prompt_fingerprints,
         "batch_style_fingerprint": BATCH_STYLE_FINGERPRINT,
+        "judge_revision": JUDGE_REVISION,
+        "judge_model": args.model,
+        "judge_resolved_model": next((
+            record["judge_resolved_model"] for record in records if _is_official_record(record)
+        ), None),
         "judge_models": sorted({
             str(record.get("judge_model"))
             for record in records

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the REAL benchmark judge (default gemini-3.5-flash) visual_evidence_use judge on real posters and build a
+"""Run the benchmark visual_evidence_use judge on real posters and build a
 Chinese HTML report showing, per poster, the full trajectory:
   ① CV detection (figure boxes + signals)
   ② the grounding injected into the judge (verbatim)

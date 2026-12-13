@@ -15,6 +15,7 @@ import base64
 import json
 import re
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +28,12 @@ from .metrics import (
     html_structure_metrics,
 )
 from .adapter import snapshot_artifact
+from .benchmark_evidence import DEFAULT_BENCHMARK_JUDGE_MODEL, judge_metadata
 from .ocr import run_ocr
 from .poster_rubric import dimension_by_id
 
 
 _IMAGE_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
-DEFAULT_BENCHMARK_JUDGE_MODEL = "gemini-3.5-flash"
 
 
 # --- deterministic tools -----------------------------------------------------
@@ -223,6 +224,20 @@ def _pct_metric(value: Any) -> str:
         return "unknown"
 
 
+def make_judge_backend(model: str, settings: Any = None) -> Any:
+    """Select the judge by model ID, independent of the app's vision role."""
+    from ..config import Settings, load_settings
+    from ..llm_backend import make_backend
+
+    settings = settings or load_settings()
+    if isinstance(settings, Settings):
+        # The backend selects the supported high effort for the judge's model.
+        settings = replace(
+            settings, critic_provider="auto", vision_model_provider=None, vision_reasoning_effort=None,
+        )
+    return make_backend(settings, model, role="critic")
+
+
 def tool_vlm_judge(
     *,
     dimension: str,
@@ -254,12 +269,9 @@ def tool_vlm_judge(
             "visible_evidence": [],
             "judge_confidence": None,
             "model": judge_model,
+            **judge_metadata(judge_model),
         }
-    from ..config import load_settings
-    from ..llm_backend import make_backend
-
-    settings = load_settings()
-    backend = make_backend(settings, judge_model, role="critic")
+    backend = make_judge_backend(judge_model)
     system = _VLM_JUDGE_SYSTEM
     prompt = _VLM_JUDGE_USER.format(
         dimension=dimension,
@@ -281,12 +293,13 @@ def tool_vlm_judge(
         messages=[message],
         tools=[],
         thinking_budget=0,
-        max_tokens=2500,
+        max_tokens=16384,
     )
     report = _parse_json(response.text)
     report.setdefault("dimension", dimension)
     report.setdefault("status", "ok")
     report["model"] = judge_model
+    report.update(judge_metadata(judge_model, response))
     return {"tool": "vlm_judge", **report}
 
 

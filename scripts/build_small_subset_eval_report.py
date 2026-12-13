@@ -24,8 +24,10 @@ if str(_REPO) not in sys.path:
 from autodesign.eval_protocol import EVAL_PROTOCOL  # noqa: E402
 from autodesign.evaluator.benchmark_evidence import (  # noqa: E402
     BENCHMARK_REVISION,
+    JUDGE_REVISION,
     REQUIRED_DETECTORS,
     detector_status,
+    verified_judge,
     verified_judge_image,
 )
 from autodesign.evaluator.poster_rubric import DIMENSIONS as RUBRIC_DIMENSIONS  # noqa: E402
@@ -154,6 +156,8 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
             summary_vlm_fingerprints.add(str(benchmark["vlm_prompt_fingerprint"]))
         if not summary_judge_models or not summary_vlm_fingerprints:
             raise ValueError(f"missing judge provenance in benchmark summary: {summary_path}")
+        if len(summary_judge_models) != 1 or not verified_judge(benchmark, next(iter(summary_judge_models))):
+            raise ValueError(f"inconsistent or unverified judge in benchmark summary: {summary_path}")
         summary_source_fingerprints = {
             str(value)
             for value in benchmark.get("source_evaluator_fingerprints", [])
@@ -216,6 +220,8 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
                 raise ValueError(f"missing judge_model in scored report: {report_path}")
             if summary_judge_models and judge_model not in summary_judge_models:
                 raise ValueError(f"report judge model disagrees with benchmark summary: {report_path}")
+            if not verified_judge(report, judge_model, dimensions=True) or not verified_judge(row, judge_model):
+                raise ValueError(f"inconsistent or unverified judge in scored report: {report_path}")
             protocol = str(report.get("eval_protocol") or "")
             fingerprint = str(report.get("evaluator_fingerprint") or "")
             if protocol != EVAL_PROTOCOL:
@@ -281,6 +287,8 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
                     or ("AutoDesign" if key.startswith("autodesign-") else "Direct CC")
                 ),
                 "judge_model": judge_model,
+                "judge_revision": report["judge_revision"],
+                "judge_resolved_model": report["judge_resolved_model"],
                 "artifact": input_item["staged"],
                 "artifact_sha256": input_item["sha256"],
                 "artifact_uri": Path(input_item["staged"]).resolve().as_uri(),
@@ -367,12 +375,18 @@ def _validate_batch_provenance(
     expected_status = str(result.get("status") or "degraded")
     if expected_status not in {"ok", "not_applicable"}:
         raise ValueError(f"non-publishable batch-style result: {report_path}")
+    if result.get("judge_model") != row["judge_model"] or (
+        expected_status == "ok" and not verified_judge(result, row["judge_model"])
+    ):
+        raise ValueError(f"inconsistent or unverified batch-style judge: {report_path}")
     if expected_status == "ok" and row["judge_input_sha256"] not in (result.get("artifact_hashes") or []):
         raise ValueError(f"canonical judge image missing from batch-style result: {report_path}")
     expected = {
         "batch_style_status": expected_status,
         "batch_style_fingerprint": batch_style_fingerprint,
         "batch_style_judge_model": result.get("judge_model"),
+        "batch_style_judge_revision": result.get("judge_revision"),
+        "batch_style_judge_resolved_model": result.get("judge_resolved_model"),
         "batch_style_cache_status": result.get("cache_status"),
         "batch_style_source": result.get("source"),
     }
@@ -624,6 +638,8 @@ def _write_combined_csv(path: Path, records: list[dict[str, Any]]) -> None:
         "evaluator_fingerprint", "source_evaluator_fingerprint",
         "legacy_source_rubric_version", "vlm_prompt_fingerprint",
         "batch_style_fingerprint", "batch_style_status", "batch_style_judge_model",
+        "batch_style_judge_revision", "batch_style_judge_resolved_model",
+        "judge_revision", "judge_resolved_model",
         "batch_style_cache_status", "batch_style_source", "homogeneity_adjustment",
         "reaggregation_status", "judge_model", "artifact", "artifact_sha256",
         "paper_sha256", "report_path", "benchmark_revision", "judge_input_path", "judge_input_sha256",
@@ -794,7 +810,7 @@ main{{max-width:1520px;margin:auto;padding:0 24px 64px}} h1{{font-size:30px;marg
 .group-grid{{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:16px}} .group-band{{border-left:4px solid var(--blue);padding:8px 14px;background:var(--soft)}} .group-band strong{{font-size:20px}}
 @media(max-width:760px){{main{{padding:0 12px 40px}}header{{padding:22px 16px}}.metrics{{grid-template-columns:1fr 1fr}}.group-grid{{grid-template-columns:1fr}}.details img{{width:170px;height:85px}}}}
 </style></head><body>
-<header><h1>Small Subset {system_count} 系统海报评测</h1><p>{record_count} 张海报 · 10 篇论文 · PosterBench Final Eval · judge {html.escape(judge_model)}</p><p>生成时间：{generated}</p></header>
+<header><h1>Small Subset {system_count} 系统海报评测</h1><p>{record_count} 张海报 · 10 篇论文 · PosterBench Final Eval · judge {html.escape(judge_model)} · {JUDGE_REVISION}</p><p>生成时间：{generated}</p></header>
 <main>
 <section><h2>系统总览</h2><div class="group-grid">{''.join(f'<div class="group-band"><span>{row["label"]} · {row["n"]} 张</span><strong>{row["mean"]:.2f}</strong><p>中位数 {row["median"]:.2f} · 通过/修改/失败 {row["pass"]}/{row["revise"]}/{row["fail"]}</p></div>' for row in group_rows)}</div>
 <div class="table-wrap" style="margin-top:16px"><table><thead><tr><th>系统</th><th>均分</th><th>中位数</th><th>最低</th><th>最高</th><th>通过 / 修改 / 失败</th><th>正文复制 中度 / 严重 / 灾难</th><th>硬门控</th></tr></thead><tbody>{summary_rows}</tbody></table></div>
