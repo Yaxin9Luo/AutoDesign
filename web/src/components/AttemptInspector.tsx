@@ -4,7 +4,10 @@ import {
   candidateAction,
   isAttemptDraftEditing,
   type AttemptCandidateSummary,
+  type AttemptSelectionStatus,
+  type AttemptSelectionPhase,
 } from "@/lib/attempt_candidates";
+import { reconcileRunAttempt } from "@/lib/api";
 import { translate, type UiLanguage } from "@/lib/i18n";
 import { paperBundleBlocksAttemptActions } from "@/lib/paper_bundle";
 import {
@@ -17,6 +20,57 @@ import {
 import { I } from "./icons";
 
 const COLLAPSE_KEY = "autodesign.attempt-inspector.collapsed";
+
+export function AttemptReconciliation({
+  runId, selection, disabled,
+}: {
+  runId: string;
+  selection: AttemptSelectionStatus;
+  disabled: boolean;
+}) {
+  const language = useApp((store) => store.ui_language);
+  const load = useApp((store) => store.loadRunAttempts);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const t = (text: string) => translate(language, text, { attempt: selection.source_attempt });
+  const { delivery_present: present, idempotency_key: key, candidate_sha256: digest } = selection;
+  const resolve = async () => {
+    if (disabled || busy || !key || !digest || present === undefined) return;
+    const prompt = present
+      ? "Have you verified that Attempt {attempt} was delivered? This marks it complete."
+      : "Have you verified that Attempt {attempt} was never delivered? This allows a separate retry.";
+    if (!window.confirm(t(prompt))) return;
+    setBusy(true);
+    setError("");
+    try {
+      await reconcileRunAttempt(
+        runId, selection.source_attempt, digest, key, present ? "delivered" : "not_delivered",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      await load(runId);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="shrink-0 border-y border-accent/25 bg-accent-soft/45 px-4 py-2 text-[11px] text-ink-800">
+      <p role="status">{t("Delivery of Attempt {attempt} was interrupted. Verify the outcome before retrying.")}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {present !== undefined && key && digest ? (
+          <button type="button" disabled={disabled || busy} onClick={() => void resolve()}
+            className="rounded bg-ink-900 px-2 py-1 text-white disabled:opacity-50">
+            {t(present ? "Confirm delivery" : "Confirm no delivery")}
+          </button>
+        ) : null}
+        <button type="button" disabled={busy} onClick={() => void load(runId)} className="underline">
+          {t("Check status")}
+        </button>
+      </div>
+      {error ? <p role="alert">{error}</p> : null}
+    </div>
+  );
+}
 
 export function attemptFinalizationPrompt(
   language: UiLanguage,
@@ -124,6 +178,29 @@ export function AttemptDiagnostics({
   );
 }
 
+export function useAttemptPolling(
+  runId: string | undefined,
+  pending: boolean,
+  phase: AttemptSelectionPhase | undefined,
+) {
+  const load = useApp((store) => store.loadRunAttempts);
+  const polling = phase !== "reconciliation_required" && (
+    pending || phase === "requested" || phase === "terminating"
+    || phase === "promoting" || phase === "delivering"
+  );
+  useEffect(() => {
+    if (runId) void load(runId);
+  }, [load, pending, runId]);
+  useEffect(() => {
+    if (!runId || !polling) return;
+    const timer = window.setInterval(() => {
+      if (!useApp.getState().run_attempts[runId]?.loading) void load(runId);
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [load, polling, runId]);
+  return load;
+}
+
 export function AttemptInspector({
   runId: explicitRunId,
   variant,
@@ -136,7 +213,7 @@ export function AttemptInspector({
     ? attemptRunIdForConversation(conversation)
     : undefined);
   const state = useApp((store) => runId ? store.run_attempts[runId] : undefined);
-  const load = useApp((store) => store.loadRunAttempts);
+  useAttemptPolling(runId, Boolean(conversation?.pending), state?.selection_phase);
   const language = useApp((store) => store.ui_language);
   const [collapsed, setCollapsed] = useState(() => {
     if (typeof window === "undefined") return false;
@@ -150,26 +227,8 @@ export function AttemptInspector({
   const t = (text: string, params?: Record<string, string | number>) =>
     translate(language, text, params);
 
-  useEffect(() => {
-    if (!runId) return;
-    void load(runId);
-    const timer = window.setInterval(() => {
-      const current = useApp.getState().run_attempts[runId];
-      if (
-        conversation?.pending
-        || current?.selection_phase === "requested"
-        || current?.selection_phase === "terminating"
-        || current?.selection_phase === "promoting"
-        || current?.selection_phase === "delivering"
-      ) {
-        if (current?.loading) return;
-        void useApp.getState().loadRunAttempts(runId);
-      }
-    }, 1800);
-    return () => window.clearInterval(timer);
-  }, [conversation?.pending, load, runId]);
-
-  if (!runId || (!state?.loading && !state?.candidates.length && !state?.error)) {
+  if (!runId || (!state?.loading && !state?.candidates.length && !state?.error
+    && state?.selection_phase !== "reconciliation_required")) {
     return null;
   }
 
@@ -419,6 +478,7 @@ function AttemptInspectorBody({
             disabled={
               busy !== null
               || candidateActionsBlocked
+              || selectionBusy
               || !activeDraftIsPublishable
             }
             onClick={() => void perform(
@@ -433,6 +493,15 @@ function AttemptInspectorBody({
             {busy === "publish" ? t("Publishing") : t("Publish as new final")}
           </button>
         </div>
+      ) : null}
+
+      {state?.selection?.state === "reconciliation_required" ? (
+        <AttemptReconciliation
+          key={state.selection.idempotency_key}
+          runId={runId}
+          selection={state.selection}
+          disabled={candidateActionsBlocked || state.loading || busy !== null}
+        />
       ) : null}
 
       {phaseLabel ? (

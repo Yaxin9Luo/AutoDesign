@@ -131,8 +131,8 @@ npm，以及视频生成所需的 `ffmpeg`/`ffprobe`。
 ```bash
 uv sync
 uv run python scripts/install_playwright_browsers.py
-cd runtime/video && npm ci --omit=dev
-cd ../../web && npm install
+npm --prefix runtime/video ci --omit=dev
+npm --prefix web ci
 ```
 
 在 `.env` 中配置服务商密钥，或在 Web UI 的设置抽屉中填写。更新时不要覆盖已有的 `.env`。
@@ -439,6 +439,10 @@ PosterBench 与人类偏好呈正相关，但并不完全等价（**r = 0.34**�
 ## <img src="./assets/readme/icons/terminal.svg" width="26" alt="" align="absmiddle"> 接口与输出
 
 Web UI 提供 Paper All-in-One 生成、模型与服务商设置、进度流、取消与重试、服务端历史记录，以及对受支持 HTML-first 成果的直接编辑。
+
+下载前会先保存待处理的编辑。若交付在确认前中断，请核实所选版本是否已交付。只有确认未交付后，才能重试。使用「检查状态」可重新连接已有的 OpenResearch 任务，无需重复提交。
+
+默认情况下，服务器会将已结束的任务在内存中至少保留 24 小时。设置 `AUTODESIGN_JOB_RETENTION_HOURS` 可调整保留时长，单位为小时，取正整数。到期或重启后，内存中的重试信息可能丢失。清理会保留磁盘上的成果、结果和历史记录。
 
 通过以下命令启动交互式 CLI：
 

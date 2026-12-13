@@ -40,8 +40,8 @@ def build_deck_preview_grid(slide_pngs: list[Path], out_path: Path) -> None:
     rows = (len(paths) + cols - 1) // cols
 
     # Open first to size tiles.
-    first = Image.open(paths[0]).convert("RGB")
-    tile_w, tile_h = first.size
+    with Image.open(paths[0]) as first:
+        tile_w, tile_h = first.size
 
     # Cap overall width at _MAX_W (grid width = cols * tile_w + gaps + pad).
     total_w = cols * tile_w + (cols - 1) * _GAP_PX + 2 * _PAD_PX
@@ -56,7 +56,8 @@ def build_deck_preview_grid(slide_pngs: list[Path], out_path: Path) -> None:
 
     for i, p in enumerate(paths):
         r, c = divmod(i, cols)
-        tile = Image.open(p).convert("RGB").resize((tile_w, tile_h), Image.LANCZOS)
+        with Image.open(p) as source:
+            tile = source.convert("RGB").resize((tile_w, tile_h), Image.LANCZOS)
         x = _PAD_PX + c * (tile_w + _GAP_PX)
         y = _PAD_PX + r * (tile_h + _GAP_PX)
         canvas.paste(tile, (x, y))

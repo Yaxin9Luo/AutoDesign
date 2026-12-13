@@ -23,6 +23,7 @@ import glob
 import hashlib
 import html
 import json
+import math
 import mimetypes
 import os
 import re
@@ -37,13 +38,14 @@ import threading
 import time
 import uuid
 import warnings
+from weakref import WeakValueDictionary
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -81,6 +83,7 @@ from autodesign.harness_matrix import (
     run_harness_matrix,
 )
 from autodesign.runner import _load_resume_state
+from autodesign.util.artifact_intent import infer_artifact_type
 from autodesign.util.canvas_planner import CanvasIntentError, parse_canvas_intent
 from autodesign.run_control import (
     CancellationToken,
@@ -167,6 +170,7 @@ from autodesign.attempt_candidates import (
 from autodesign.attempt_selection import (
     complete_source_run_with_candidate_fork,
     promote_pending_selection,
+    reconcile_attempt_selection,
     request_attempt_selection,
 )
 from autodesign.agents.openresearch_gui_submitter import (
@@ -190,13 +194,10 @@ from autodesign.util.layer_parse import (
     parse_deck_html_as_layer_mode,
     parse_html_layers,
 )
-from autodesign.util.math_typesetting import ensure_poster_katex_document
 from autodesign.util.logging import append_jsonl_event, log, run_context
 from autodesign.util.openresearch_api import OpenResearchApiClient
-from autodesign.util.browser_render import (
-    export_html_pdf,
-    screenshot_html,
-)
+from autodesign.util.browser_render import export_deck_pdf, export_html_pdf, screenshot_deck_slides
+from autodesign.util.css_declaration_transform import parse_inline_style
 from autodesign.util.editable_html import ensure_editable_html_contract
 from autodesign.util.io import atomic_write_json, sha256_file
 from autodesign.video_delivery_validation import (
@@ -426,6 +427,7 @@ _PUBLIC_USER_ISOLATION = _truthy_env(
     "PUBLIC_USER_ISOLATION",
 )
 _RUN_ACCESS_CONTROL = _DEMO_MODE or _PUBLIC_USER_ISOLATION
+_JOB_RETENTION_HOURS = _int_env("AUTODESIGN_JOB_RETENTION_HOURS", 24, minimum=1)
 _DEMO_DAILY_LIMIT = _int_env(
     ("AUTODESIGN_DEMO_DAILY_LIMIT", "DESIGN_ANYTHING_DEMO_DAILY_LIMIT", "DEMO_DAILY_LIMIT"),
     3,
@@ -729,6 +731,10 @@ class CodingAgentSmokeRequest(BaseModel):
 class AttemptSelectionRequest(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
     expected_candidate_sha256: str = Field(min_length=64, max_length=64)
+
+
+class AttemptReconciliationRequest(AttemptSelectionRequest):
+    decision: Literal["delivered", "not_delivered"]
 
 
 class AttemptForkRequest(BaseModel):
@@ -1742,7 +1748,7 @@ class _RunState:
                  "has_pdf", "brief", "attach_paths", "reference_poster_path", "baseline_artifact_json",
                  "conversation_id", "template", "canvas_preset_id", "palette_id", "authoring_max_attempts",
                  "demo_user_id", "queued", "reservation_token", "input_slot_roles",
-                 "reference_poster_handle")
+                 "reference_poster_handle", "settled_since")
 
     def __init__(
         self,
@@ -1764,6 +1770,7 @@ class _RunState:
         self.artifact_type: ArtifactType = artifact_type
         self.task: asyncio.Task | None = None
         self.created_at: float = time.time()
+        self.settled_since: float | None = None
         self.result_message: Message | None = None
         self.result_artifact: Artifact | None = None
         self.error: str | None = None
@@ -1839,17 +1846,18 @@ _WEB_RUN_START_GATE_LOCK = threading.RLock()
 _WEB_RUN_STARTS_BLOCKED = False
 _WEB_RUN_START_TASKS: dict[asyncio.Task[Any], tuple[str, ...]] = {}
 _WEB_RUN_OPERATION_TASKS: dict[asyncio.Task[Any], tuple[str, ...]] = {}
-_RUN_TREE_LOCKS: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+# Each holder and waiter retains its lock. A run with no users needs no
+# registry entry, even when the server lives for many event loops.
+_RUN_TREE_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = WeakValueDictionary()
 
 
 def _run_tree_lock(run_id: str) -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
+    key = (asyncio.get_running_loop(), run_id)
     with _WEB_RUN_START_GATE_LOCK:
-        existing = _RUN_TREE_LOCKS.get(run_id)
-        if existing is not None and existing[0] is loop:
-            return existing[1]
-        lock = asyncio.Lock()
-        _RUN_TREE_LOCKS[run_id] = (loop, lock)
+        lock = _RUN_TREE_LOCKS.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _RUN_TREE_LOCKS[key] = lock
         return lock
 
 
@@ -1983,7 +1991,7 @@ async def _web_run_operation_guard(operation_id: str) -> AsyncIterator[None]:
 class _OpenResearchJobState:
     __slots__ = (
         "job_id", "source_run_id", "artifact_id", "conversation_id",
-        "request", "task", "created_at", "result", "error",
+        "request", "task", "created_at", "result", "error", "settled_since",
     )
 
     def __init__(
@@ -2000,6 +2008,7 @@ class _OpenResearchJobState:
         self.artifact_id = artifact_id
         self.conversation_id = conversation_id
         self.request = request
+        self.settled_since: float | None = None
         self.task: asyncio.Task | None = None
         self.created_at = time.time()
         self.result: BaseModel | None = None
@@ -2011,10 +2020,11 @@ _OPENRESEARCH_JOBS_LOCK = asyncio.Lock()
 
 
 class _HarnessMatrixJobState:
-    __slots__ = ("matrix_id", "matrix_dir", "task", "created_at", "cancel_event", "error")
+    __slots__ = ("matrix_id", "matrix_dir", "task", "created_at", "cancel_event", "error", "settled_since")
 
     def __init__(self, *, matrix_id: str, matrix_dir: Path) -> None:
         self.matrix_id = matrix_id
+        self.settled_since: float | None = None
         self.matrix_dir = matrix_dir
         self.task: asyncio.Task | None = None
         self.created_at = time.time()
@@ -2610,23 +2620,68 @@ async def _recover_web_run_controls() -> None:
             )
 
 
+async def _expire_settled_jobs(terminal_runs: set[str], active_runs: set[str]) -> None:
+    """Only release in-memory entries. Durable results and run controls stay intact."""
+    now = time.monotonic()
+    for registry, lock in (
+        (_RUNS, _RUNS_LOCK),
+        (_OPENRESEARCH_JOBS, _OPENRESEARCH_JOBS_LOCK),
+        (_HARNESS_MATRIX_JOBS, _HARNESS_MATRIX_JOBS_LOCK),
+    ):
+        async with lock:
+            for key, state in list(registry.items()):
+                finished = state.task is not None and state.task.done()
+                if registry is _RUNS:
+                    # A reservation can expire before it ever gets a monitor task.
+                    if state.task is None:
+                        finished = (
+                            key in terminal_runs or state.cancelled
+                            or state.result_message is not None or state.error is not None
+                        )
+                    if state.queued or key in active_runs or key in _ATTEMPT_SELECTION_TASKS:
+                        finished = False
+                if not finished:
+                    state.settled_since = None
+                elif state.settled_since is None:
+                    state.settled_since = now
+                elif now - state.settled_since >= _JOB_RETENTION_HOURS * 3600:
+                    registry.pop(key)
+    async with _PPTX_EXPORT_LOCK:
+        for export_key, run_id in list(_PPTX_EXPORT_RUNS.items()):
+            if run_id not in _RUNS:
+                _PPTX_EXPORT_RUNS.pop(export_key, None)
+
+
 async def _run_lifecycle_reaper() -> None:
+    next_expiry = 0.0
     while True:
         try:
             runtime = _web_run_runtime()
             expired = await runtime.services.reconcile_expired_reservations()
             for run_id in expired:
                 await _reconcile_paper_bundle_for_run(run_id)
+            check_expiry = time.monotonic() >= next_expiry
+            terminal_runs: set[str] = set()
+            active_runs: set[str] = set()
             for control_path in sorted(RUNS_DIR.glob("*/run_control.json")):
                 run_id = control_path.parent.name
                 try:
                     record = runtime.control_store.read(run_id)
                 except RunControlError:
+                    active_runs.add(run_id)
                     continue
+                if check_expiry:
+                    if record.state in {"completed", "failed", "cancelled"}:
+                        terminal_runs.add(run_id)
+                    else:
+                        active_runs.add(run_id)
                 if record.state == "cancelling":
                     await runtime.supervisor.recover(run_id)
                     await _reconcile_paper_bundle_for_run(run_id)
             await _reconcile_all_paper_bundles()
+            if check_expiry:
+                await _expire_settled_jobs(terminal_runs, active_runs)
+                next_expiry = time.monotonic() + 60
             await asyncio.sleep(1.0)
         except asyncio.CancelledError:
             raise
@@ -4593,10 +4648,10 @@ def history(
             "user_isolated": True,
         }
 
-    deleted_ids = _load_web_history_deleted_ids()
+    summaries, deleted_ids = _load_web_history_index()
     stored = {
         conv_id: conv
-        for conv_id, conv in _load_web_history_summaries().items()
+        for conv_id, conv in summaries.items()
         if conv_id not in deleted_ids
     }
     imported = _import_history_from_server_events(
@@ -7808,23 +7863,46 @@ def _export_artifact_sync(
     width, height = _html_export_canvas_size(source, artifact, canvas)
     if req.format == "pdf":
         out = export_dir / f"{stem}.pdf"
-        fallback = source.parent / "preview.png"
-        result = export_html_pdf(
-            source,
-            out,
-            viewport_width=width,
-            viewport_height=height,
-            page_width=f"{width}px",
-            page_height=f"{height}px",
-            fallback_pngs=[fallback] if fallback.exists() else None,
-            enforce_single_page=str(artifact.get("artifact_type") or "") == "poster",
-            canvas_selector="body > .paper-poster, body > .canvas, body > [data-autodesign-artifact-root], body > svg",
-            canvas_width_px=width,
-            canvas_height_px=height,
-            timeout_ms=30_000,
-        )
-        if not out.exists():
-            raise HTTPException(500, detail="PDF export failed: " + "; ".join(result.warnings))
+        with tempfile.TemporaryDirectory(dir=export_dir) as tmp:
+            staged = Path(tmp) / out.name
+            slides = []
+            if artifact.get("artifact_type") == "deck":
+                doc = BeautifulSoup(source.read_bytes(), "html.parser")
+                slides = doc.select(".deck-slide")
+            if slides:
+                # A paginated deck can print only its active slide. Supply
+                # one image per page so the renderer can detect and repair it.
+                images = [source.parent / "slides" / f"slide_{i:02d}.png" for i in range(len(slides))]
+                if not all(image.is_file() for image in images):
+                    capture = screenshot_deck_slides(
+                        source, Path(tmp) / "slides", slide_w=width, slide_h=height,
+                    )
+                    images = list(capture.paths)
+                if len(images) != len(slides):
+                    raise HTTPException(500, detail="PDF export could not capture every slide")
+                result = export_deck_pdf(
+                    source, staged, slide_w=width, slide_h=height,
+                    slide_pngs=images, timeout_ms=30_000,
+                )
+            else:
+                fallback = source.parent / "preview.png"
+                result = export_html_pdf(
+                    source,
+                    staged,
+                    viewport_width=width,
+                    viewport_height=height,
+                    page_width=f"{width}px",
+                    page_height=f"{height}px",
+                    fallback_pngs=[fallback] if fallback.exists() else None,
+                    enforce_single_page=str(artifact.get("artifact_type") or "") == "poster",
+                    canvas_selector="body > .paper-poster, body > .canvas, body > [data-autodesign-artifact-root], body > svg",
+                    canvas_width_px=width,
+                    canvas_height_px=height,
+                    timeout_ms=30_000,
+                )
+            if not staged.is_file() or not staged.stat().st_size or result.backend == "pdf-unavailable":
+                raise HTTPException(500, detail="PDF export failed: " + "; ".join(result.warnings))
+            staged.replace(out)
         return ArtifactExportResponse(
             url=_run_file_url(run_id, _run_relative_path(out)),
             filename=out.name,
@@ -8082,7 +8160,7 @@ def _run_id_from_run_file_url(raw: Any) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     parsed = urlparse(raw.strip())
-    path = unquote(parsed.path or raw.strip()).split("#", 1)[0].split("?", 1)[0]
+    path = unquote(parsed.path)
     prefix = "/api/files/runs/"
     if not path.startswith(prefix):
         return None
@@ -8122,12 +8200,12 @@ def _path_from_run_file_url(raw: Any) -> Path | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     parsed = urlparse(raw.strip())
-    path = unquote(parsed.path or raw.strip()).split("#", 1)[0].split("?", 1)[0]
+    path = unquote(parsed.path)
     prefix = "/api/files/runs/"
     if not path.startswith(prefix):
         return None
     rel = path[len(prefix):].lstrip("/")
-    if not rel or any(part in {"", ".", ".."} for part in rel.split("/")):
+    if not rel or "\x00" in rel or any(part in {"", ".", ".."} for part in rel.split("/")):
         return None
     candidate = (RUNS_DIR / rel).resolve()
     try:
@@ -8173,7 +8251,7 @@ def _html_export_canvas_size(
 def _positive_int(raw: Any) -> int | None:
     try:
         value = int(float(str(raw)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return value if value > 0 else None
 
@@ -8190,10 +8268,22 @@ def _num_from_html_attr(path: Path, attr: str) -> int | None:
 def _write_standalone_html(source: Path, out: Path) -> None:
     text = source.read_text(encoding="utf-8", errors="ignore")
     soup = BeautifulSoup(text, "html.parser")
-    for tag in soup.find_all(src=True):
-        inlined = _html_ref_data_url(tag.get("src"), source.parent)
-        if inlined:
-            tag["src"] = inlined
+    for tag in soup.select("[src], video[poster]"):
+        for attr in ("src", "poster"):
+            if tag.has_attr(attr):
+                inlined = _html_ref_data_url(tag[attr], source.parent)
+                if inlined:
+                    tag[attr] = inlined
+    for tag in soup.select('link[rel~="stylesheet" i][href]'):
+        path = _resolve_html_ref_path(tag["href"], source.parent)
+        if not path or not path.resolve().is_relative_to(source.parent.resolve()):
+            continue
+        try:
+            css = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        css = _inline_css_urls(css, path.parent, root=source.parent)
+        tag["href"] = "data:text/css;base64," + base64.b64encode(css.encode()).decode("ascii")
     for tag in soup.find_all(srcset=True):
         tag["srcset"] = _inline_srcset(str(tag.get("srcset") or ""), source.parent)
     for tag in soup.find_all(style=True):
@@ -8205,38 +8295,38 @@ def _write_standalone_html(source: Path, out: Path) -> None:
 
 
 def _inline_srcset(raw: str, base_dir: Path) -> str:
-    parts: list[str] = []
-    for item in raw.split(","):
-        bits = item.strip().split()
-        if not bits:
-            continue
-        inlined = _html_ref_data_url(bits[0], base_dir) or bits[0]
-        parts.append(" ".join([inlined, *bits[1:]]))
-    return ", ".join(parts)
+    # A data URL contains a comma of its own. Replace just the candidate
+    # URLs and preserve their descriptors and separators verbatim.
+    def repl(match: re.Match[str]) -> str:
+        ref = match.group(2)
+        return match.group(1) + (_html_ref_data_url(ref, base_dir) or ref)
+
+    return re.sub(r"((?:^|,)\s*)(data:[^\s]*[^\s,]|[^,\s]+)", repl, raw, flags=re.I)
 
 
-def _inline_css_urls(raw: str, base_dir: Path) -> str:
+def _inline_css_urls(raw: str, base_dir: Path, *, root: Path | None = None) -> str:
     def repl(match: re.Match[str]) -> str:
         ref = match.group(1).strip().strip("'\"")
-        inlined = _html_ref_data_url(ref, base_dir)
+        inlined = _html_ref_data_url(ref, base_dir, root=root)
         return f"url({inlined})" if inlined else match.group(0)
 
-    return re.sub(r"url\(([^)]+)\)", repl, raw)
+    return re.sub(r"url\(([^)]+)\)", repl, raw, flags=re.I)
 
 
-def _html_ref_data_url(raw: Any, base_dir: Path) -> str | None:
-    path = _resolve_html_ref_path(raw, base_dir)
-    if not path or not path.exists() or not path.is_file():
+def _html_ref_data_url(raw: Any, base_dir: Path, *, root: Path | None = None) -> str | None:
+    path = _resolve_html_ref_path(raw, base_dir, root=root)
+    if not path or not path.is_file():
         return None
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     try:
         data = base64.b64encode(path.read_bytes()).decode("ascii")
     except OSError:
         return None
-    return f"data:{mime};base64,{data}"
+    fragment = urlparse(raw).fragment
+    return f"data:{mime};base64,{data}" + (f"#{fragment}" if fragment else "")
 
 
-def _resolve_html_ref_path(raw: Any, base_dir: Path) -> Path | None:
+def _resolve_html_ref_path(raw: Any, base_dir: Path, *, root: Path | None = None) -> Path | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     value = raw.strip()
@@ -8244,16 +8334,19 @@ def _resolve_html_ref_path(raw: Any, base_dir: Path) -> Path | None:
     if lowered.startswith(("data:", "http://", "https://", "javascript:", "mailto:")):
         return None
     parsed = urlparse(value)
+    if root is not None and (parsed.scheme or value.startswith("/")):
+        return None
     if parsed.scheme == "file":
         return Path(unquote(parsed.path))
     if parsed.path.startswith("/api/files/runs/"):
         return _path_from_run_file_url(parsed.path)
     if parsed.scheme or value.startswith("/"):
         return None
-    clean = unquote(parsed.path).split("#", 1)[0].split("?", 1)[0]
-    if not clean or any(part in {"", ".", ".."} for part in clean.split("/")):
+    clean = unquote(parsed.path)
+    if not clean or "\x00" in clean:
         return None
-    return (base_dir / clean).resolve()
+    path = (base_dir / clean).resolve()
+    return path if path.is_relative_to((root or base_dir).resolve()) else None
 
 
 def _write_agent_pptx_export(
@@ -8803,7 +8896,7 @@ def _positive_float(raw: Any) -> float | None:
         value = float(str(raw).strip())
     except (TypeError, ValueError):
         return None
-    return value if value > 0 else None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def _clean_font_family(raw: str) -> str | None:
@@ -10158,10 +10251,18 @@ def _attempt_state_payload(run_id: str) -> dict[str, Any]:
             except (OSError, TypeError, ValueError, json.JSONDecodeError):
                 continue
     journal = load_selection_journal(run_dir)
+    selection = journal.model_dump(mode="json") if journal else None
+    if journal and journal.state == "reconciliation_required" and selection:
+        for candidate in candidates:
+            if candidate["candidate_id"] == journal.candidate_id:
+                selection["delivery_present"] = _final_render_complete_on_disk(
+                    run_id, candidate["artifact_type"],
+                )
+                break
     return {
         "run_id": run_id,
         "candidates": sorted(candidates, key=lambda item: int(item["attempt"])),
-        "selection": journal.model_dump(mode="json") if journal else None,
+        "selection": selection,
     }
 
 
@@ -10319,6 +10420,53 @@ async def select_run_attempt(
             "candidate_id": result.candidate_id,
             **state,
         }
+
+
+@app.post("/api/runs/{run_id}/attempts/{attempt}/reconcile")
+async def reconcile_run_attempt(
+    run_id: str,
+    attempt: int,
+    req: AttemptReconciliationRequest,
+    request: Request,
+) -> dict[str, Any]:
+    async with _web_run_operation_guard(f"run:{run_id}:attempt-selection"):
+        try:
+            validate_run_id(run_id)
+        except RunControlError as exc:
+            raise HTTPException(404, detail="run not found") from exc
+        _demo_require_run_owner(run_id, request)
+        run_dir = RUNS_DIR / run_id
+        if not run_dir.is_dir():
+            raise HTTPException(404, detail="run not found")
+        # Only the delivery journal changes. A failed run's original files
+        # stay immutable and any subsequent publication uses a fresh run.
+        _assert_controlled_run_source_usable(run_id, mode="snapshot")
+        control_store = RunControlStore(RUNS_DIR)
+
+        def guard() -> None:
+            if (run_dir / "run_control.json").is_file():
+                control_store.assert_writable(run_id)
+            elif _candidate_publish_source_disposition(run_id) == "cancelled":
+                raise RunControlError("run is frozen")
+
+        try:
+            await asyncio.to_thread(
+                reconcile_attempt_selection,
+                run_dir=run_dir,
+                attempt=attempt,
+                expected_candidate_sha256=req.expected_candidate_sha256,
+                idempotency_key=req.idempotency_key,
+                decision=req.decision,
+                delivery_present=lambda candidate: _final_render_complete_on_disk(
+                    run_id, candidate.artifact_type.value,
+                ),
+                writable_guard=guard,
+            )
+        except RunControlError as exc:
+            raise HTTPException(409, detail="Run is unavailable for reconciliation.") from exc
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        return await asyncio.to_thread(_attempt_state_payload, run_id)
 
 
 def _direct_candidate_publish_ack(
@@ -10552,6 +10700,9 @@ async def publish_run_attempt(
         if not source_run_dir.is_dir():
             raise HTTPException(404, detail=f"run not found: {run_id}")
         try:
+            selection = load_selection_journal(source_run_dir)
+            if selection and selection.state in {"promoting", "delivering", "reconciliation_required"}:
+                raise HTTPException(409, detail="Resolve the pending attempt delivery first.")
             candidate = load_attempt_candidate(source_run_dir, attempt)
         except ValueError as exc:
             raise HTTPException(404, detail=str(exc)) from exc
@@ -11198,25 +11349,21 @@ def _read_disk_run_events(
 ) -> tuple[int, list[dict[str, Any]]]:
     """Read complete JSONL events appended after ``offset``."""
     try:
-        size = path.stat().st_size
-        if size < offset:
-            offset = 0
         events: list[dict[str, Any]] = []
-        next_offset = offset
-        with path.open("r", encoding="utf-8") as handle:
+        # A concurrent append may end halfway through a UTF-8 character.
+        # Keep byte offsets and decode only newline-terminated records.
+        with path.open("rb") as handle:
+            if os.fstat(handle.fileno()).st_size < offset:
+                offset = 0
             handle.seek(offset)
-            while True:
-                line_offset = handle.tell()
-                line = handle.readline()
-                if not line:
+            next_offset = offset
+            for line in handle:
+                if not line.endswith(b"\n"):
                     break
-                if not line.endswith("\n"):
-                    next_offset = line_offset
-                    break
-                next_offset = handle.tell()
+                next_offset += len(line)
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
                 if isinstance(event, dict):
                     events.append(event)
@@ -11352,6 +11499,8 @@ async def run_events(run_id: str, request: Request) -> StreamingResponse:
                 event_id = str(disk_event.get("event_id") or "")
                 if not replay_started:
                     if event_id == last_event_id:
+                        if disk_event.get("event") in _TERMINAL_EVENTS:
+                            return
                         replay_started = True
                     continue
                 if disk_event.get("event") == "worker.exit":
@@ -12985,7 +13134,7 @@ def _demo_run_file_token_cookie_path(run_id: str) -> str:
 
 
 def _run_file_url(run_id: str, rel: str) -> str:
-    url = f"/api/files/runs/{run_id}/{rel.lstrip('/')}"
+    url = f"/api/files/runs/{run_id}/{quote(rel.lstrip('/'))}"
     if not _RUN_ACCESS_CONTROL:
         return url
     token = _demo_run_token(run_id)
@@ -13658,7 +13807,7 @@ def _load_web_history_index() -> tuple[dict[str, Any], set[str]]:
         index_path = _web_history_summary_index_path()
         try:
             index = json.loads(index_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             index = None
         if (
             isinstance(index, dict)
@@ -13666,7 +13815,7 @@ def _load_web_history_index() -> tuple[dict[str, Any], set[str]]:
             and isinstance(index.get("conversations"), dict)
             and isinstance(index.get("deleted_conversation_ids"), list)
         ):
-            return index["conversations"], set(index["deleted_conversation_ids"])
+            return index["conversations"], set(_web_history_deleted_ids(index))
 
         data = _load_web_history()
         conversations = data.get("conversations", {})
@@ -13674,20 +13823,20 @@ def _load_web_history_index() -> tuple[dict[str, Any], set[str]]:
             conversations if isinstance(conversations, dict) else {},
         )
         deleted_ids = _web_history_deleted_ids(data)
-        _write_web_history_summary_index(
-            summaries,
-            deleted_conversation_ids=deleted_ids,
-            fingerprint=fingerprint,
-        )
+        try:
+            _write_web_history_summary_index(
+                summaries,
+                deleted_conversation_ids=deleted_ids,
+                fingerprint=fingerprint,
+            )
+        except OSError:
+            # History remains readable even when the optional index cannot be written.
+            pass
         return summaries, set(deleted_ids)
 
 
 def _load_web_history_summaries() -> dict[str, Any]:
     return _load_web_history_index()[0]
-
-
-def _load_web_history_deleted_ids() -> set[str]:
-    return _load_web_history_index()[1]
 
 
 def _write_web_history_summary_index(
@@ -14218,20 +14367,17 @@ def _read_design_session_events() -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for path in sorted(design_dir.glob("*.jsonl")):
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            with path.open("rb") as handle:
+                for line in handle:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict):
+                        event["_ts_ms"] = _event_ms(event, fallback_path=path)
+                        events.append(event)
         except OSError:
             continue
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            event["_ts_ms"] = _event_ms(event, fallback_path=path)
-            events.append(event)
     events.sort(key=lambda e: int(e.get("_ts_ms") or 0))
     return events
 
@@ -14686,15 +14832,15 @@ def _history_run_completion_from_disk(run_dir: Path) -> dict[str, Any]:
     if not events_path.exists():
         return completion
     try:
-        with events_path.open("r", encoding="utf-8") as handle:
+        with events_path.open("rb") as handle:
             for line in handle:
                 if not line.strip():
                     continue
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
-                if not isinstance(event, dict) or event.get("event") != "run.done":
+                if not isinstance(event, dict) or event.get("event") not in ("run.done", "pipeline.finished"):
                     continue
                 for key in (
                     "terminal_status",
@@ -15506,33 +15652,7 @@ def _coerce_result_artifact_type(
 
 
 def _infer_artifact_type_from_brief(brief: str) -> ArtifactType | None:
-    text = (brief or "").strip().lower()
-    if not text:
-        return None
-    compact = re.sub(r"\s+", " ", text)
-    if any(k in compact for k in (
-        "video", "mp4", "movie", "动画", "视频", "讲解视频", "演示视频",
-    )):
-        return "video"
-    if any(k in compact for k in (
-        "slides", "slide deck", "deck", "ppt", "pptx", "keynote",
-        "presentation", "talk deck", "幻灯片", "演示文稿", "汇报", "路演",
-    )):
-        return "deck"
-    landing_markers = (
-        "landing page", "project page", "paper page", "web page",
-        "homepage", "website", "site", "网页", "页面", "网站", "官网",
-        "主页", "项目页", "介绍页",
-    )
-    if any(k in compact for k in landing_markers):
-        return "landing"
-    # In this app, users often say "page" as shorthand for a generated
-    # project/landing page. Keep explicit poster requests on poster.
-    if "page" in compact and not any(k in compact for k in ("poster", "海报")):
-        return "landing"
-    if any(k in compact for k in ("poster", "海报")):
-        return "poster"
-    return None
+    return infer_artifact_type(brief)
 
 
 # Per-type artifact filenames inside <run_dir>/final/. The composite tools
@@ -16239,13 +16359,6 @@ def _safe_choice(value: Any, allowed: set[str], default: str) -> str:
     return s if s in allowed else default
 
 
-def _safe_css(value: Any, default: str) -> str:
-    s = str(value or "").strip()
-    if not s or any(c in s for c in "<>{};"):
-        return default
-    return s
-
-
 def _css_num(value: Any) -> str:
     try:
         n = float(value)
@@ -16869,7 +16982,7 @@ def _authored_paper_poster_size(path: Path) -> tuple[int, int]:
     data_h = _num_attr(root, "data-h")
     if data_w and data_h:
         return (data_w, data_h)
-    style = _style_map(str(root.get("style") or ""))
+    style = parse_inline_style(str(root.get("style") or ""))
     w = _px_int(style.get("width"))
     h = _px_int(style.get("height"))
     if w and h:
@@ -16898,20 +17011,6 @@ def _html_edit_count(edits: dict[str, Any]) -> int:
     return len(layer_edits) + len(layout_edits)
 
 
-def _html_edit_manifest_ids(edits: dict[str, Any]) -> list[str]:
-    layer_edits, layout_edits = _split_html_edit_payload(edits)
-    ids = [str(k) for k in layer_edits]
-    for idx, patch in enumerate(layout_edits, start=1):
-        kind = str(patch.get("kind") or "layout")
-        target = (
-            patch.get("section_id")
-            or patch.get("columns_id")
-            or f"patch_{idx}"
-        )
-        ids.append(f"{kind}:{target}")
-    return sorted(ids)
-
-
 def _css_px_for_selector(css_text: str, selector: str, prop: str) -> int | None:
     pattern = re.compile(
         rf"{re.escape(selector)}\s*\{{[^}}]*\b{re.escape(prop)}\s*:\s*([0-9.]+)px",
@@ -16932,7 +17031,7 @@ def _px_int(raw: str | None) -> int | None:
     clean = str(raw).strip().lower().removesuffix("px").strip()
     try:
         value = int(float(clean))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return value if value > 0 else None
 
@@ -16943,7 +17042,7 @@ def _num_attr(node: Any, attr: str) -> int | None:
         return None
     try:
         value = int(float(str(raw)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return value if value > 0 else None
 
@@ -16987,93 +17086,6 @@ def _validate_required_poster_palette_html(
                 "palette_diagnostics": blocking,
             },
         )
-
-
-def _persist_apply_edits_palette_manifest(
-    run_dir: Path,
-    palette_id: str,
-    required_color_system: dict[str, Any],
-) -> None:
-    final_dir = run_dir / "final"
-    pending_path = run_dir / "authored_poster_edit_manifest.pending.json"
-    payload = _read_json_file(pending_path)
-    if isinstance(payload, dict):
-        manifest_path = final_dir / "authored_poster_edit_manifest.json"
-    else:
-        manifest_path = final_dir / "apply_edits_palette_manifest.json"
-        payload = {
-            "artifact_type": "poster",
-            "render_mode": "apply_edits",
-        }
-    payload["palette_id"] = palette_id
-    payload["required_color_system"] = required_color_system
-    atomic_write_json(manifest_path, payload)
-    pending_path.unlink(missing_ok=True)
-
-
-def _apply_authored_paper_poster_edits(
-    src_path: Path,
-    staged_html: Path,
-    settings: Settings,
-    parent_run_id: str,
-    edits: dict[str, Any],
-    *,
-    required_color_system: dict[str, Any],
-) -> ApplyEditsResult:
-    """Compatibility helper; endpoint execution is owned by artifact_edit worker."""
-
-    new_id = new_run_id()
-    run_dir = settings.out_dir / "runs" / new_id
-    final_dir = run_dir / "final"
-    final_dir.mkdir(parents=True, exist_ok=True)
-    for child in src_path.parent.iterdir():
-        if child.is_dir():
-            shutil.copytree(child, final_dir / child.name, dirs_exist_ok=True)
-    html_path = final_dir / "poster.html"
-    shutil.copy2(staged_html, html_path)
-    ensure_poster_katex_document(
-        html_path,
-        Path(getattr(settings, "repo_root", _REPO_ROOT)),
-        root_selector=".paper-poster",
-    )
-    width, height = _authored_paper_poster_size(html_path)
-    preview_path = final_dir / "preview.png"
-    browser_result = screenshot_html(
-        html_path,
-        preview_path,
-        viewport_width=width,
-        viewport_height=height,
-        selector=".paper-poster",
-        max_edge=settings.poster_preview_max_edge,
-        timeout_ms=30_000,
-    )
-    if browser_result.warnings and (src_path.parent / "preview.png").is_file():
-        shutil.copy2(src_path.parent / "preview.png", preview_path)
-    restored = _html_edit_manifest_ids(edits)
-    atomic_write_json(run_dir / "authored_poster_edit_manifest.pending.json", {
-        "artifact_type": "poster",
-        "render_mode": "authored_paper_poster_edit",
-        "parent_run_id": parent_run_id,
-        "palette_id": str(required_color_system.get("palette_id") or ""),
-        "required_color_system": required_color_system,
-        "edits": restored,
-        "canvas": {"w_px": width, "h_px": height},
-        "preview": {
-            "backend": browser_result.backend,
-            "warnings": browser_result.warnings,
-            "scale": browser_result.scale,
-            "width_px": browser_result.width_px,
-            "height_px": browser_result.height_px,
-        },
-    })
-    return ApplyEditsResult(
-        run_id=new_id,
-        run_dir=str(run_dir),
-        parent_run_id=parent_run_id,
-        restored_layer_ids=restored,
-        skipped=[],
-        artifact_type="poster",
-    )
 
 
 def _apply_authored_html_edits(*_args: Any, **_kwargs: Any) -> ApplyEditsResult:
@@ -17266,7 +17278,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
         if section is None:
             log("web.edits.layout_miss", kind=kind, target=section_id)
             return
-        style = _style_map(section.get("style") or "")
+        style = parse_inline_style(section.get("style") or "")
         style["height"] = f"{height_px}px"
         style["min-height"] = f"{height_px}px"
         section["style"] = _style_text(style)
@@ -17285,7 +17297,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
         if section is None:
             log("web.edits.layout_miss", kind=kind, target=section_id)
             return
-        style = _style_map(section.get("style") or "")
+        style = parse_inline_style(section.get("style") or "")
         style["box-sizing"] = "border-box"
         if width_px is not None:
             style["width"] = f"{width_px}px"
@@ -17341,7 +17353,7 @@ def _patch_flow_layout(doc: Any, patch: dict[str, Any]) -> None:
         if columns is None:
             log("web.edits.layout_miss", kind=kind, target=columns_id or "poster-columns")
             return
-        style = _style_map(columns.get("style") or "")
+        style = parse_inline_style(columns.get("style") or "")
         style["display"] = "grid"
         style["grid-template-columns"] = " ".join(f"{_css_num(v)}%" for v in clamped)
         columns["style"] = _style_text(style)
@@ -17488,13 +17500,13 @@ def _is_protected_poster_delete_target(node: Any) -> bool:
         or _has_class(node, "poster-columns")
         or _has_class(node, "poster-column")
         or _has_class(node, "deck-slide")
-        or node.get("data-autodesign-artifact-root")
+        or node.has_attr("data-autodesign-artifact-root")
     ):
         return True
     cur = node
     inside_editable_root = False
     while cur is not None and getattr(cur, "name", None):
-        if _has_class(cur, "paper-poster") or cur.get("data-autodesign-artifact-root"):
+        if _has_class(cur, "paper-poster") or cur.has_attr("data-autodesign-artifact-root"):
             inside_editable_root = True
             break
         cur = cur.parent
@@ -17509,7 +17521,7 @@ def _clean_hex_color(raw: Any) -> str | None:
 
 
 def _apply_section_style_patch(section: Any, styles: dict[str, str]) -> None:
-    section_style = _style_map(section.get("style") or "")
+    section_style = parse_inline_style(section.get("style") or "")
     if background := styles.get("background"):
         section_style["background"] = background
     if ink := styles.get("ink"):
@@ -17521,7 +17533,7 @@ def _apply_section_style_patch(section: Any, styles: dict[str, str]) -> None:
 
     title = section.select_one(".section-title, .section-heading, h2, h3")
     if title is not None:
-        title_style = _style_map(title.get("style") or "")
+        title_style = parse_inline_style(title.get("style") or "")
         if accent := styles.get("accent"):
             title_style["background"] = accent
             title_style["border-color"] = accent
@@ -17535,7 +17547,7 @@ def _apply_global_poster_style_patch(doc: Any, styles: dict[str, str]) -> None:
     root = doc.select_one(".paper-poster")
     if root is None:
         return
-    root_style = _style_map(root.get("style") or "")
+    root_style = parse_inline_style(root.get("style") or "")
     if accent := styles.get("accent"):
         root_style["--da-accent"] = accent
     if accent2 := styles.get("accent2"):
@@ -17656,7 +17668,7 @@ def _patch_text_layer(div: Any, patch: dict[str, Any]) -> None:
             font_size = int(float(patch["font_size_px"]))
             div["data-font-size-px"] = str(font_size)
             _patch_style_decl(div, "font-size", f"{font_size}px")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     if isinstance(patch.get("font_family"), str):
         div["data-font-family"] = patch["font_family"]
@@ -17667,25 +17679,21 @@ def _patch_text_layer(div: Any, patch: dict[str, Any]) -> None:
             weight = max(100, min(900, weight))
             div["data-font-weight"] = str(weight)
             _patch_style_decl(div, "font-weight", str(weight))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     if patch.get("font_style") in {"normal", "italic"}:
         div["data-font-style"] = patch["font_style"]
         _patch_style_decl(div, "font-style", patch["font_style"])
-    if "line_height" in patch and patch["line_height"] is not None:
+    for field, prop, unit in (("line_height", "line-height", ""), ("letter_spacing", "letter-spacing", "px")):
+        if patch.get(field) is None:
+            continue
         try:
-            line_height = float(patch["line_height"])
-            div["data-line-height"] = _css_num(line_height)
-            _patch_style_decl(div, "line-height", _css_num(line_height))
-        except (TypeError, ValueError):
-            pass
-    if "letter_spacing" in patch and patch["letter_spacing"] is not None:
-        try:
-            letter_spacing = float(patch["letter_spacing"])
-            div["data-letter-spacing"] = _css_num(letter_spacing)
-            _patch_style_decl(div, "letter-spacing", f"{_css_num(letter_spacing)}px")
-        except (TypeError, ValueError):
-            pass
+            number = float(patch[field])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(number):
+            div[f"data-{prop}"] = _css_num(number)
+            _patch_style_decl(div, prop, _css_num(number) + unit)
     if patch.get("text_transform") in {"none", "uppercase"}:
         div["data-text-transform"] = patch["text_transform"]
         _patch_style_decl(div, "text-transform", patch["text_transform"])
@@ -17695,7 +17703,7 @@ def _patch_text_layer(div: Any, patch: dict[str, Any]) -> None:
     if "z_index" in patch and patch["z_index"] is not None:
         try:
             div["data-z-index"] = str(int(float(patch["z_index"])))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
     effects = patch.get("effects")
@@ -17715,19 +17723,12 @@ def _patch_text_layer(div: Any, patch: dict[str, Any]) -> None:
                 continue
             try:
                 div[attr] = str(int(float(v)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 pass
 
 
 def _patch_style_decl(div: Any, key: str, value: str) -> None:
-    style: dict[str, str] = {}
-    for chunk in str(div.get("style") or "").split(";"):
-        if ":" not in chunk:
-            continue
-        k, v = chunk.split(":", 1)
-        k = k.strip()
-        if k:
-            style[k.lower()] = v.strip()
+    style = parse_inline_style(str(div.get("style") or ""))
     style[key] = value
     div["style"] = ";".join(f"{k}:{v}" for k, v in style.items())
 
@@ -17741,7 +17742,7 @@ def _patch_image_layer(
     if "z_index" in patch and patch["z_index"] is not None:
         try:
             div["data-z-index"] = str(int(float(patch["z_index"])))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
     bbox = patch.get("bbox")
@@ -17776,7 +17777,7 @@ def _patch_image_layer(
                 "object-position",
                 f"{_css_num(x * 100)}% {_css_num(y * 100)}%",
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
 
@@ -17788,7 +17789,7 @@ def _patch_flow_layer_bbox(node: Any, bbox: dict[str, Any], flow_offset: dict[st
             continue
         try:
             values[key] = max(1, int(float(raw)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     offsets: dict[str, int] = {}
     for key in ("dx", "dy"):
@@ -17797,10 +17798,10 @@ def _patch_flow_layer_bbox(node: Any, bbox: dict[str, Any], flow_offset: dict[st
             continue
         try:
             offsets[key] = int(float(raw))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
 
-    style = _style_map(node.get("style") or "")
+    style = parse_inline_style(node.get("style") or "")
     style["position"] = "relative"
     if "dx" in offsets:
         style["left"] = f"{offsets['dx']}px"
@@ -17823,7 +17824,7 @@ def _patch_layer_bbox(div: Any, bbox: dict[str, Any]) -> None:
             continue
         try:
             values[key] = int(float(raw))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     if not values:
         return
@@ -17842,7 +17843,7 @@ def _patch_layer_bbox(div: Any, bbox: dict[str, Any]) -> None:
     if "y" in values:
         div["data-bbox-ty"] = str(values["y"])
 
-    style = _style_map(div.get("style") or "")
+    style = parse_inline_style(div.get("style") or "")
     if "x" in values:
         style["left"] = f"{values['x']}px"
     if "y" in values:
@@ -17900,16 +17901,6 @@ def _mime_for_image_path(path: Path) -> str:
         ".gif": "image/gif",
         ".png": "image/png",
     }.get(suffix, "image/png")
-
-
-def _style_map(raw_style: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for part in str(raw_style).split(";"):
-        key, sep, value = part.partition(":")
-        if not sep:
-            continue
-        out[key.strip().lower()] = value.strip()
-    return out
 
 
 def _style_text(style: dict[str, str]) -> str:

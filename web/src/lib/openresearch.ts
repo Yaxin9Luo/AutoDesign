@@ -23,7 +23,7 @@ export function openResearchResultHref(
 export function openResearchStatusLabel(
   state?: OpenResearchArtifactState | null,
 ): string {
-  if (state?.status === "running") return "Submitting";
+  if (state?.status === "running") return state.polling_paused ? "Check status" : "Submitting";
   if (state?.status === "submitted") {
     if (state.latest_report_url) return "Report ready";
     if (state.gui_submitter_status === "submitted") return "Submitted";

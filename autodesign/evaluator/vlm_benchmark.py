@@ -27,7 +27,8 @@ from .adapter import snapshot_artifact
 from .tools import DEFAULT_BENCHMARK_JUDGE_MODEL
 
 
-POSTER_BENCHMARK_VERSION = "0.1.0"
+POSTER_BENCHMARK_VERSION = "0.1.1"
+STANDALONE_DIAGNOSTIC = "poster-vlm-diagnostic-v1"
 POSTER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
 _MAX_PAPER_CHARS = 90_000
 _MAX_IMAGE_EDGE = 1800
@@ -111,6 +112,8 @@ def run_poster_benchmark(
 
     report = {
         "version": POSTER_BENCHMARK_VERSION,
+        "eval_protocol": STANDALONE_DIAGNOSTIC,
+        "officially_eligible": False,
         "mode": "dry_run" if dry_run else "vlm",
         "model": judge_model,
         "profile": profile,
@@ -297,6 +300,7 @@ def _run_single_poster_judge(
             "raw_response_path": str(out_dir / "judge_raw_response.txt"),
         })
     report.setdefault("candidate", candidate["name"])
+    report.update(eval_protocol=STANDALONE_DIAGNOSTIC, officially_eligible=False)
     report.setdefault("artifact", candidate["artifact"])
     report.setdefault("judge_image", candidate["judge_image"])
     atomic_write_json(out_dir / "judge_report.json", report)
@@ -369,6 +373,7 @@ def _run_pairwise_judge(
             "candidate_mapping_path": str(pair_dir / "candidate_mapping.json"),
         })
     report.setdefault("pair_id", safe_pair)
+    report.update(eval_protocol=STANDALONE_DIAGNOSTIC, officially_eligible=False)
     report.setdefault("candidate_a", left["name"])
     report.setdefault("candidate_b", right["name"])
     atomic_write_json(pair_dir / "pairwise_report.json", report)
@@ -412,6 +417,8 @@ def _write_summary_outputs(report: dict[str, Any], out_dir: Path) -> None:
     rows: list[dict[str, Any]] = []
     for item in report.get("candidates") or []:
         rows.append({
+            "eval_protocol": STANDALONE_DIAGNOSTIC,
+            "officially_eligible": False,
             "candidate": item.get("candidate"),
             "overall_score_0_100": item.get("overall_score_0_100"),
             "status": item.get("status"),
@@ -426,6 +433,8 @@ def _write_summary_outputs(report: dict[str, Any], out_dir: Path) -> None:
     pair_rows: list[dict[str, Any]] = []
     for item in report.get("pairwise") or []:
         pair_rows.append({
+            "eval_protocol": STANDALONE_DIAGNOSTIC,
+            "officially_eligible": False,
             "pair_id": item.get("pair_id"),
             "candidate_a": item.get("candidate_a"),
             "candidate_b": item.get("candidate_b"),
@@ -483,7 +492,9 @@ def _paper_brief_markdown(report: dict[str, Any]) -> str:
 
 def _single_report_markdown(report: dict[str, Any]) -> str:
     lines = [
-        "# Poster VLM Judge Report",
+        "# Standalone poster VLM diagnostic",
+        "",
+        "This whole-poster judgment uses its own weighting and is excluded from official PosterBench results.",
         "",
         f"- Candidate: `{report.get('candidate')}`",
         f"- Status: `{report.get('status')}`",
@@ -520,7 +531,9 @@ def _single_report_markdown(report: dict[str, Any]) -> str:
 
 def _pairwise_markdown(report: dict[str, Any], mapping: dict[str, Any]) -> str:
     lines = [
-        "# Pairwise Poster Judge Report",
+        "# Standalone pairwise poster VLM diagnostic",
+        "",
+        "This preference is excluded from official PosterBench results.",
         "",
         f"- Candidate A: `{mapping['A']['name']}`",
         f"- Candidate B: `{mapping['B']['name']}`",
@@ -542,7 +555,9 @@ def _pairwise_markdown(report: dict[str, Any], mapping: dict[str, Any]) -> str:
 
 def _benchmark_markdown(report: dict[str, Any]) -> str:
     lines = [
-        "# Poster Benchmark Report",
+        "# Standalone poster VLM diagnostic",
+        "",
+        "The whole-poster judge emphasizes density. Its scores are excluded from official PosterBench results.",
         "",
         f"- Version: `{report.get('version')}`",
         f"- Mode: `{report.get('mode')}`",

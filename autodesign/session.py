@@ -120,6 +120,8 @@ def load_session(sessions_dir: Path, session_id: str) -> ChatSession:
         raise FileNotFoundError(f"session not found: {path}")
     with open(path, encoding="utf-8") as f:
         payload = json.load(f)
+    if not isinstance(payload, dict):
+        raise ValueError("expected a session JSON object")
     payload.pop("_schema_version", None)
     _upgrade_legacy_payload(payload)
     try:
@@ -136,23 +138,26 @@ def list_sessions(sessions_dir: Path, limit: int = 20) -> list[tuple[str, dateti
     if not sessions_dir.exists():
         return []
     items: list[tuple[str, datetime, int]] = []
-    for p in sessions_dir.glob("session_*.json"):
+    # :save <id> also accepts names without the generated session_ prefix.
+    for p in sessions_dir.glob("*.json"):
         try:
             with open(p, encoding="utf-8") as f:
                 raw = json.load(f)
+            if not isinstance(raw, dict) or raw.get("session_id") != p.stem:
+                continue
             items.append((
                 raw["session_id"],
                 datetime.fromisoformat(raw["updated_at"]),
                 len(raw.get("artifacts", raw.get("trajectories", []))),
             ))
-        except (json.JSONDecodeError, KeyError, ValueError):
+        except (OSError, KeyError, ValueError, TypeError):
             continue
-    items.sort(key=lambda x: x[1], reverse=True)
+    items.sort(key=lambda x: x[1].timestamp(), reverse=True)
     return items[:limit]
 
 
 def _upgrade_legacy_payload(payload: dict[str, Any]) -> None:
-    if "artifacts" not in payload and "trajectories" in payload:
+    if "artifacts" not in payload and isinstance(payload.get("trajectories"), list):
         artifacts: list[dict[str, Any]] = []
         for item in payload.get("trajectories") or []:
             if not isinstance(item, dict):
@@ -168,6 +173,8 @@ def _upgrade_legacy_payload(payload: dict[str, Any]) -> None:
             })
         payload["artifacts"] = artifacts
         payload.pop("trajectories", None)
-    for msg in payload.get("message_history") or []:
+    if not isinstance(payload.get("message_history"), list):
+        return
+    for msg in payload["message_history"]:
         if isinstance(msg, dict) and "artifact_id" not in msg and msg.get("trajectory_id"):
             msg["artifact_id"] = msg.pop("trajectory_id")

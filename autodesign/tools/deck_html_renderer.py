@@ -16,8 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from ._contract import ToolContext
+from ._deck_callouts import Callout, layout_callouts
 from ._font_embed import build_font_face_css
-from ..util.html_artifact import deck_data_from_spec
+from .frame_renderer import _callout_layer_html
+from ..schema import LayerNode
+from ..util.html_artifact import _block_from_layer, _layers_from_html_block, deck_data_from_spec
 
 
 _BASE_SLIDE_W = 1920
@@ -99,6 +102,8 @@ class DeckHtmlPlacement:
     covers: list[str] = field(default_factory=list)
     missing_source_visual: bool = False
     content_placeholder: bool = False
+    callout: Callout | None = None
+    table_data: dict[str, Any] | None = None
 
 
 @dataclass
@@ -109,6 +114,7 @@ class DeckHtmlRenderResult:
     layout_counts: dict[str, int] = field(default_factory=dict)
     layout_sequence: list[str] = field(default_factory=list)
     stats: dict[str, Any] = field(default_factory=dict)
+    orphan_callout_warnings: list[dict[str, Any]] = field(default_factory=list)
 
 
 def write_html_first_deck(spec: Any, out_path: Path, ctx: ToolContext) -> DeckHtmlRenderResult:
@@ -125,6 +131,7 @@ def write_html_first_deck(spec: Any, out_path: Path, ctx: ToolContext) -> DeckHt
     layout_sequence: list[str] = []
     slide_html: list[str] = []
     slide_ids: list[str] = []
+    orphan_callout_warnings: list[dict[str, Any]] = []
     for idx, slide in enumerate(deck.get("slides") or []):
         layout = str(slide.get("layout") or "editorial_split")
         if layout not in _LAYOUTS:
@@ -136,6 +143,7 @@ def write_html_first_deck(spec: Any, out_path: Path, ctx: ToolContext) -> DeckHt
         slide_placements = _layout_slide(
             slide, slide_id=slide_id, layout=layout,
             slide_w=slide_w, slide_h=slide_h, theme=theme,
+            orphan_callout_warnings=orphan_callout_warnings,
         )
         placements.extend(slide_placements)
         slide_html.append(_slide_html(slide, slide_placements, idx, slide_w, slide_h, theme))
@@ -177,6 +185,7 @@ def write_html_first_deck(spec: Any, out_path: Path, ctx: ToolContext) -> DeckHt
         placements=placements,
         layout_counts=dict(layout_counts),
         layout_sequence=layout_sequence,
+        orphan_callout_warnings=orphan_callout_warnings,
     )
     result.stats = _layout_stats(result, slide_w=slide_w, slide_h=slide_h)
     return result
@@ -279,6 +288,9 @@ def _legacy_layer_graph_to_deck(spec: Any, ctx: ToolContext) -> dict[str, Any]:
         blocks: list[dict[str, Any]] = []
         for child in getattr(slide, "children", None) or []:
             kind = getattr(child, "kind", None)
+            if kind == "callout":
+                blocks.append(_block_from_layer(child).model_dump(mode="json"))
+                continue
             if kind not in {"text", "image", "background", "table"}:
                 continue
             block_kind = "image" if kind == "background" else kind
@@ -356,8 +368,28 @@ def _layout_slide(
     slide_w: int,
     slide_h: int,
     theme: dict[str, str],
+    orphan_callout_warnings: list[dict[str, Any]] | None = None,
 ) -> list[DeckHtmlPlacement]:
-    raw_blocks = list(slide.get("blocks") or [])
+    # An annotation follows the final slot of its anchor and must never consume
+    # a layout slot itself, even if it precedes the anchor in the source.
+    raw_blocks = []
+    callouts = []
+    for block in slide.get("blocks") or []:
+        legacy = (block.get("style") or {}).get("legacy_layer")
+        if block.get("kind") == "shape" and isinstance(legacy, dict) and legacy.get("kind") == "callout":
+            try:
+                layer = _layers_from_html_block(block, artifact_type="deck")[0]
+                callouts.append(LayerNode.model_validate(layer))
+            except (ValueError, TypeError):
+                # Legacy metadata lives in the free-form block style. Treat a
+                # malformed annotation like any other unplaceable callout.
+                if orphan_callout_warnings is not None:
+                    orphan_callout_warnings.append({
+                        "slide_id": slide_id, "callout_layer_id": block.get("layer_id") or block["block_id"],
+                        "anchor_layer_id": legacy.get("anchor_layer_id"), "reason": "invalid_callout",
+                    })
+        else:
+            raw_blocks.append(block)
     blocks = _with_title_blocks(slide, raw_blocks)
     for block in blocks:
         if isinstance(block, dict):
@@ -389,7 +421,26 @@ def _layout_slide(
     implicit_placements = _layout_implicit_blocks(
         slide_id, layout, remaining, slide_w=slide_w, slide_h=slide_h, theme=theme,
     )
-    return [*explicit, *planned_placements, *implicit_placements]
+    placements = [*explicit, *planned_placements, *implicit_placements]
+    if callouts:
+        anchors = {
+            p.block_id: (p.bbox["x"], p.bbox["y"], p.bbox["w"], p.bbox["h"])
+            if p.kind in {"image", "table"} else None
+            for p in placements
+        }
+        for block in blocks:
+            if block.get("layer_id") and block.get("block_id") in anchors:
+                anchors[block["layer_id"]] = anchors[block["block_id"]]
+        resolved, warnings = layout_callouts(callouts, anchors, slide_id, slide_w, slide_h)
+        if orphan_callout_warnings is not None:
+            orphan_callout_warnings.extend(warnings)
+        for callout in resolved:
+            placements.append(DeckHtmlPlacement(
+                slide_id=slide_id, block_id=callout.node.layer_id, kind="callout",
+                role="callout", bbox=dict(zip(("x", "y", "w", "h"), callout.box)),
+                callout=callout, text=callout.node.callout_text or "",
+            ))
+    return placements
 
 
 def _with_title_blocks(slide: dict[str, Any], blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -598,6 +649,11 @@ def _layout_implicit_blocks(
         if not items:
             return
         heights = [_block_height(b, h, len(items)) for b in items]
+        gap = min(gap, h // (4 * len(items)))
+        available = h - gap * (len(items) - 1)
+        total = sum(heights)
+        if total > available:
+            heights = [max(1, height * available // total) for height in heights]
         cur = y
         for b, bh in zip(items, heights):
             place(b, {"x": x, "y": cur, "w": w, "h": bh})
@@ -611,11 +667,17 @@ def _layout_implicit_blocks(
         for b in visual_blocks[:1]:
             place(b, {"x": 0, "y": 0, "w": _BASE_SLIDE_W, "h": _BASE_SLIDE_H})
         add_grid(visual_blocks[1:], 1180, 80, 640, 460, max_cols=3)
-        add_stack(text_blocks + metric_blocks, 120, 620, 1420, 330, gap=22)
+        content = text_blocks + metric_blocks
+        if len(content) <= 2:
+            add_stack(content, 120, 620, 1420, 330, gap=22)
+        else:
+            add_stack(content[:2], 120, 570, 1420, 230, gap=18)
+            add_grid(content[2:], 120, 830, 1680, 180, max_cols=5)
     elif layout == "visual_grid":
-        add_stack(text_blocks[:2], 110, 70, 1700, 150, gap=14)
-        add_grid(visual_blocks, 110, 300, 1700, 650)
-        add_stack(metric_blocks + text_blocks[2:], 110, 970, 1700, 70, gap=12)
+        footer = metric_blocks + text_blocks[2:]
+        add_stack(text_blocks[:2], 110, 70, 1700, 210, gap=14)
+        add_grid(visual_blocks, 110, 300, 1700, 550 if footer else 650)
+        add_grid(footer, 110, 880, 1700, 150, max_cols=5)
     elif layout == "metric_cards":
         add_stack(text_blocks[:2], 110, 80, 1700, 170, gap=16)
         add_grid(metric_blocks + text_blocks[2:], 110, 330, 1700, 420, max_cols=4)
@@ -628,7 +690,7 @@ def _layout_implicit_blocks(
         if not right:
             right, extra_visuals = visual_blocks[:1], visual_blocks[1:]
         add_stack(left, 110, 290, 790, 650, gap=24)
-        add_stack(right, 1020, 290, 790, 650, gap=24)
+        add_stack(right, 1020, 290, 790, 440 if extra_visuals else 650, gap=24)
         add_grid(extra_visuals, 1020, 760, 790, 220)
     elif layout in {"timeline", "process_flow"}:
         add_stack(text_blocks[:2], 110, 70, 1700, 160, gap=14)
@@ -637,13 +699,15 @@ def _layout_implicit_blocks(
         if steps is not visual_blocks:
             add_grid(visual_blocks, 110, 860, 1700, 150, max_cols=4)
     elif layout == "closing_action":
-        add_stack(text_blocks[:2], 210, 260, 1500, 250, gap=18)
-        add_stack(metric_blocks + text_blocks[2:], 360, 570, 1200, 300, gap=18)
+        add_stack(text_blocks[:2], 210, 260, 1100 if visual_blocks else 1500, 250, gap=18)
+        add_grid(metric_blocks + text_blocks[2:], 360, 570, 1200, 360, max_cols=3)
         add_grid(visual_blocks, 1350, 120, 390, 260)
     else:
         # Editorial split defaults to a strong visual panel and varied text stack.
         if visual_blocks:
-            place(visual_blocks[0], {"x": 1010, "y": 110, "w": 780, "h": 820})
+            place(visual_blocks[0], {
+                "x": 1010, "y": 110, "w": 780, "h": 620 if len(visual_blocks) > 1 else 820,
+            })
             add_stack(text_blocks + metric_blocks, 110, 110, 790, 820, gap=28)
             add_grid(visual_blocks[1:], 1010, 760, 780, 170, max_cols=3)
         else:
@@ -706,6 +770,8 @@ def _placement(slide_id: str, block: dict[str, Any], bbox: dict[str, int], theme
         covers=[str(item) for item in block.get("covers") or [] if str(item)],
         missing_source_visual=missing_source_visual,
         content_placeholder=content_placeholder,
+        table_data={k: block.get(k) for k in ("headers", "rows", "col_highlight_rule")}
+        if kind == "table" and not content_placeholder else None,
     )
 
 
@@ -741,6 +807,8 @@ def _slide_html(
 
 
 def _placement_html(p: DeckHtmlPlacement, block: dict[str, Any], theme: dict[str, str]) -> str:
+    if p.callout is not None:
+        return _callout_layer_html(p.callout)
     bbox = p.bbox
     z = _z_for_kind(p.kind, p.role)
     style = block.get("style") if isinstance(block.get("style"), dict) else {}
@@ -1051,7 +1119,7 @@ def _css(slide_w: int, slide_h: int, theme: dict[str, str]) -> str:
       .od-text[data-layer-name*="title"], .od-quote {{ line-height: 0.96; }}
       .od-caption {{ color: var(--od-muted); line-height: 1.2; }}
       .od-metric {{
-        padding: 28px 30px; border: 1px solid var(--od-border); background: color-mix(in srgb, var(--od-surface) 86%, transparent);
+        padding: min(28px, .5em) min(30px, .54em); border: 1px solid var(--od-border); background: color-mix(in srgb, var(--od-surface) 86%, transparent);
       }}
       .od-quote {{ padding-left: 28px; border-left: 6px solid var(--od-accent); }}
       .od-image {{ margin: 0; background: color-mix(in srgb, var(--od-surface) 75%, transparent); }}
@@ -1093,9 +1161,9 @@ def _grid_boxes(x: int, y: int, w: int, h: int, n: int, *, max_cols: int = 2) ->
         return []
     cols = min(max_cols, max(1, n))
     rows = (n + cols - 1) // cols
-    gap = 26
-    cell_w = (w - gap * (cols - 1)) // cols
-    cell_h = (h - gap * (rows - 1)) // rows
+    gap = min(26, w // (4 * cols), h // (4 * rows))
+    cell_w = max(1, (w - gap * (cols - 1)) // cols)
+    cell_h = max(1, (h - gap * (rows - 1)) // rows)
     boxes: list[dict[str, int]] = []
     for i in range(n):
         col = i % cols
@@ -1190,6 +1258,9 @@ def _first_text(blocks: list[dict[str, Any]], *, role_hint: str) -> str | None:
 
 
 def _block_text(block: dict[str, Any]) -> str:
+    if block.get("kind") == "table":
+        rows = [block.get("headers") or [], *(block.get("rows") or [])]
+        return "\n".join(" | ".join(str(cell) for cell in row) for row in rows if row)
     if block.get("kind") == "metric":
         title = str(block.get("title") or "").strip()
         text = str(block.get("text") or "").strip()
@@ -1197,6 +1268,8 @@ def _block_text(block: dict[str, Any]) -> str:
         return "\n".join([v for v in [title, text, *items] if v])
     if block.get("kind") == "quote":
         text = str(block.get("text") or "").strip()
+        if not text:
+            return ""
         title = str(block.get("title") or "").strip()
         return f'"{text}"\n{title}' if title else f'"{text}"'
     items = [str(i).strip() for i in block.get("items") or [] if str(i).strip()]

@@ -1,10 +1,12 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import {
   createJSONStorage,
   persist,
   type PersistOptions,
   type StateStorage,
+  type StorageValue,
 } from "zustand/middleware";
 import type {
   AppMode,
@@ -43,6 +45,7 @@ import {
   restoredPosterCanvasPresetId,
   validatePosterCanvasCatalog,
 } from "./poster_canvas_state";
+import { effectiveArtifactType } from "./artifact_intent";
 import { detectSlideFrames } from "./slide_frames";
 import {
   ApiError,
@@ -68,6 +71,7 @@ import {
   fetchServerHistory,
   fetchServerHistoryConversation,
   getPaperBundle,
+  historyRunIdFromMessage,
   publishCandidateDraft,
   publishRunAttempt,
   preparePaperBundleInput,
@@ -125,10 +129,6 @@ import {
   resolvedCompletedTaskError,
 } from "./paper_bundle";
 
-// Reference RunProgress here so the type doesn't get tree-shaken when
-// only used through the store interface — keeps tsc happy.
-export type { RunProgress };
-
 /** Live EventSource handles, keyed by conversation_id. Not part of the
  *  store state because EventSource is a non-serializable browser
  *  resource and lives outside React's reactivity. */
@@ -182,6 +182,8 @@ const _PAPER_BUNDLE_PUBLICATION_HYDRATIONS = new Map<string, Promise<void>>();
 const _CANCELLED_PAPER_BUNDLE_PARENTS = new Set<string>();
 const _CANCELLED_PAPER_BUNDLE_TASKS = new Set<string>();
 const _ACTIVE_PPTX_EXPORT_CONVERSATIONS = new Set<string>();
+const _OPEN_RESEARCH_SUBMISSIONS = new Set<string>();
+const _OPEN_RESEARCH_POLLS = new Set<string>();
 type CandidatePublicationCancellation = {
   attempted: boolean;
   confirmed: boolean;
@@ -869,11 +871,13 @@ function resolveRecoverableTask(
 }
 
 // ---- Manual save plumbing (in-place editor) ------------------------
-// These live outside Zustand because they are transient request guards.
-// Edits accumulate in `pending_edits`; only the toolbar Save button or
-// Cmd+S sends them through /api/edits/apply.
-let _autosave_in_flight: Promise<void> | null = null;
-let _autosave_dirty_after_save = false;
+// Save, Cmd+S, PowerPoint export and poster revisions share this guard.
+type SaveOutcome = { artifactId: string; error?: string };
+let _autosave_in_flight: {
+  conversationId: string;
+  artifactId: string;
+  done: Promise<SaveOutcome>;
+} | null = null;
 
 const isStructuredPendingEdits = (edits: PendingEditsPayload | undefined): edits is PendingArtifactEdits => {
   if (!edits || typeof edits !== "object") return false;
@@ -1327,7 +1331,8 @@ interface AppStore {
     artifactType: ArtifactType,
   ) => Promise<void>;
   cancelPaperBundle: (parentConversationId?: string) => Promise<void>;
-  exportArtifactPptx: (artifact_id?: string) => Promise<void>;
+  prepareArtifactExport: (artifactId: string) => Promise<Artifact>;
+  exportArtifactPptx: (artifact_id?: string, onStart?: () => void) => Promise<void>;
   /** Request cancellation for the current conversation's in-flight run.
    *  Local state remains live until the backend confirms the complete
    *  worker/process tree has stopped. */
@@ -1392,8 +1397,9 @@ interface AppStore {
   alignSelection: (mode: AlignMode, reference?: Bbox) => void;
   distributeSelection: (mode: DistributeMode) => void;
   nudgeSelection: (dx: number, dy: number) => void;
-  recordArtifactDownloaded: (artifact_id?: string) => void;
+  recordArtifactDownloaded: (artifact_id?: string, conversationId?: string) => void;
   submitOpenResearchProject: (artifact_id?: string, options?: OpenResearchSubmitOptions) => Promise<void>;
+  checkOpenResearchStatus: (artifactId?: string) => Promise<void>;
   updateVideoSceneDuration: (scene_id: string, duration_s: number) => void;
   renderActiveVideo: () => Promise<void>;
 
@@ -1406,8 +1412,8 @@ interface AppStore {
   autosave_error: string | null;
   /** Mark the active native-HTML artifact as having unsaved edits. */
   scheduleAutoSave: () => void;
-  /** Save now. Triggered by the toolbar button or Cmd+S. */
-  flushAutoSave: () => Promise<void>;
+  /** Save now and return the exact version for a dependent export or revision. */
+  flushAutoSave: (artifactId?: string, conversationId?: string) => Promise<SaveOutcome | void>;
 }
 
 const DEFAULT_BRIEF: Record<ArtifactType, string> = {
@@ -1442,37 +1448,7 @@ type PosterPaletteStatus = "idle" | "loading" | "ready" | "error";
 type PosterCanvasPresetStatus = "idle" | "loading" | "ready" | "error";
 
 const ARTIFACT_TYPES = new Set<ArtifactType>(["poster", "deck", "landing", "video"]);
-const VIDEO_ARTIFACT_MARKERS = [
-  "video", "mp4", "movie", "动画", "视频", "讲解视频", "演示视频",
-];
-const DECK_ARTIFACT_MARKERS = [
-  "slides", "slide deck", "deck", "ppt", "pptx", "keynote",
-  "presentation", "talk deck", "幻灯片", "演示文稿", "汇报", "路演",
-];
-const LANDING_ARTIFACT_MARKERS = [
-  "landing page", "project page", "paper page", "web page",
-  "homepage", "website", "site", "网页", "页面", "网站", "官网",
-  "主页", "项目页", "介绍页",
-];
-
-/** Keep request classification aligned with scripts.web_server._coerce_artifact_type. */
-export const effectiveArtifactType = (
-  intent: unknown,
-  brief: string,
-): ArtifactType => {
-  if (typeof intent === "string" && ARTIFACT_TYPES.has(intent as ArtifactType)) {
-    return intent as ArtifactType;
-  }
-  const compact = brief.trim().toLowerCase().replace(/\s+/g, " ");
-  if (VIDEO_ARTIFACT_MARKERS.some((marker) => compact.includes(marker))) return "video";
-  if (DECK_ARTIFACT_MARKERS.some((marker) => compact.includes(marker))) return "deck";
-  if (LANDING_ARTIFACT_MARKERS.some((marker) => compact.includes(marker))) return "landing";
-  if (compact.includes("page") && !["poster", "海报"].some((marker) => compact.includes(marker))) {
-    return "landing";
-  }
-  if (["poster", "海报"].some((marker) => compact.includes(marker))) return "poster";
-  return "poster";
-};
+export { effectiveArtifactType };
 
 const ARTIFACT_TYPE_LABELS: Record<ArtifactType, string> = {
   poster: "Poster",
@@ -2077,6 +2053,9 @@ const normalizeConversations = (
   const out: Record<string, Conversation> = {};
   for (const [key, value] of Object.entries(raw)) {
     const conv = normalizeConversation(value);
+    // Earlier versions persisted idle chats as pending with no run to
+    // recover. Bundle parents derive pending from their child tasks.
+    if (conv?.pending && !conv.run_id && !conv.paper_bundle) conv.pending = undefined;
     if (conv) out[conv.id || key] = conv;
   }
   return out;
@@ -2221,8 +2200,8 @@ const compactLayerForStorage = (layer: Layer): Layer => {
   return next;
 };
 
-const compactArtifactForStorage = (artifact: Artifact): Artifact => {
-  const art = normalizeArtifact(artifact) ?? artifact;
+const compactArtifactForStorage = (art: Artifact): Artifact => {
+  // compactConversationForStorage already normalized every artifact and layer.
   const next: Artifact = {
     ...art,
     layers: (Array.isArray(art.layers) ? art.layers : []).map(compactLayerForStorage),
@@ -2270,7 +2249,7 @@ const compactConversationForStorage = (conversation: Conversation): Conversation
   const candidatePublish = c.pending && c.run_id
     ? activeCandidatePublishMessage({ ...c, messages })
     : undefined;
-  const preserveCandidatePublish = candidatePublish?.run_id === c.run_id;
+  const preserveCandidatePublish = !!candidatePublish && candidatePublish.run_id === c.run_id;
   const preserveSourceRun = Boolean(
     c.pending
     && c.run_id
@@ -2302,6 +2281,16 @@ const compactConversationsForStorage = (
   }
   return out;
 };
+
+// History lists the latest completed result on disk. An acknowledged job can
+// still be running when that list is refreshed, including after a page reload.
+function mergeOpenResearch(
+  local: Artifact["openresearch"],
+  remote: Artifact["openresearch"],
+): Artifact["openresearch"] {
+  if (local?.status === "running" && local.job_id && local.job_id !== remote?.job_id) return local;
+  return remote ?? local;
+}
 
 const mergeServerConversation = (
   local: Conversation | undefined,
@@ -2358,6 +2347,13 @@ const mergeServerConversation = (
     : localIsSummary && !remoteIsSummary
       ? { ...safeLocal.artifacts, ...safeRemote.artifacts }
       : { ...safeLocal.artifacts, ...safeRemote.artifacts };
+  for (const [id, localArtifact] of Object.entries(safeLocal.artifacts)) {
+    const serverJob = artifacts[id]?.openresearch;
+    const job = mergeOpenResearch(localArtifact.openresearch, serverJob);
+    if (job !== serverJob) {
+      artifacts[id] = { ...artifacts[id], openresearch: job };
+    }
+  }
   const active =
     primary.active_artifact_id && artifacts[primary.active_artifact_id]
       ? primary.active_artifact_id
@@ -2485,6 +2481,17 @@ const historySummaryTerminalMessage = (conversation: Conversation): Message | un
   };
 };
 
+function historyRunIds(conversation: Conversation): Set<string> {
+  const runIds = new Set<string>();
+  if (conversation.run_id) runIds.add(conversation.run_id);
+  if (conversation.history_last_run?.run_id) runIds.add(conversation.history_last_run.run_id);
+  for (const message of conversation.messages) {
+    const runId = historyRunIdFromMessage(message);
+    if (runId) runIds.add(runId);
+  }
+  return runIds;
+}
+
 const mergeServerHistoryConversations = (
   local: Record<string, Conversation>,
   incoming: Conversation[],
@@ -2520,15 +2527,7 @@ const mergeServerHistoryConversations = (
       - Number(b.id.startsWith("server_run_"))
     ));
   for (const conversation of ordinaryConversations) {
-    const runIds = new Set<string>();
-    if (conversation.run_id) runIds.add(conversation.run_id);
-    if (conversation.history_last_run?.run_id) {
-      runIds.add(conversation.history_last_run.run_id);
-    }
-    for (const message of conversation.messages) {
-      const runId = runIdFromMessage(message);
-      if (runId) runIds.add(runId);
-    }
+    const runIds = historyRunIds(conversation);
     for (const artifact of Object.values(conversation.artifacts)) {
       const sourceRunId = artifact.attempt_lineage?.source_run_id;
       if (sourceRunId) runIds.add(sourceRunId);
@@ -2542,27 +2541,15 @@ const mergeServerHistoryConversations = (
   const incomingOrdinaryLinks = new Map<string, string>();
   for (const remote of incoming) {
     let linked = linkedChildren.get(remote.id);
-    if (!linked && remote.run_id) linked = linkedRuns.get(remote.run_id);
-    if (!linked && remote.history_last_run?.run_id) {
-      linked = linkedRuns.get(remote.history_last_run.run_id);
-    }
+    const runIds = historyRunIds(remote);
     if (!linked) {
-      for (const message of remote.messages) {
-        linked = linkedRuns.get(runIdFromMessage(message));
+      for (const runId of runIds) {
+        linked = linkedRuns.get(runId);
         if (linked) break;
       }
     }
     if (linked) incomingLinks.set(remote.id, linked);
     if (linked) continue;
-    const runIds = new Set<string>();
-    if (remote.run_id) runIds.add(remote.run_id);
-    if (remote.history_last_run?.run_id) {
-      runIds.add(remote.history_last_run.run_id);
-    }
-    for (const message of remote.messages) {
-      const runId = runIdFromMessage(message);
-      if (runId) runIds.add(runId);
-    }
     for (const runId of runIds) {
       const conversationId = ordinaryRuns.get(runId);
       if (conversationId) {
@@ -2635,7 +2622,8 @@ const mergeServerHistoryConversations = (
     if (parent?.paper_bundle?.kind !== "parent") continue;
     const task = parent.paper_bundle.tasks[linked.artifactType];
     const terminalMessage = [...remote.messages].reverse().find((message) => (
-      (message.status === "done" || message.status === "error")
+      message.role === "assistant"
+      && (message.status === "done" || message.status === "error")
       && (!task.run_id || runIdFromMessage(message) === task.run_id)
     )) ?? historySummaryTerminalMessage(remote);
     if (!terminalMessage) continue;
@@ -2784,7 +2772,7 @@ const hydrateLocalArtifactsFromServer = (
         ...server,
         artifact_id: artifact.artifact_id,
         parent_artifact_id: artifact.parent_artifact_id ?? server.parent_artifact_id,
-        openresearch: server.openresearch ?? artifact.openresearch,
+        openresearch: mergeOpenResearch(artifact.openresearch, server.openresearch),
       };
       changed = true;
     }
@@ -2850,14 +2838,12 @@ const safeStorage: StateStorage = {
     } catch (error) {
       if (!isStorageQuotaError(error)) throw error;
       const fallback = fallbackPersistedValue(value);
+      if (!fallback) return;
       try {
-        if (fallback) {
-          window.localStorage.setItem(name, fallback);
-        } else {
-          window.localStorage.removeItem(name);
-        }
-      } catch {
-        window.localStorage.removeItem(name);
+        window.localStorage.setItem(name, fallback);
+      } catch (fallbackError) {
+        // A failed setItem leaves the last successful snapshot intact.
+        if (!isStorageQuotaError(fallbackError)) throw fallbackError;
       }
     }
   },
@@ -2897,12 +2883,72 @@ type PersistedShape = Pick<AppStore,
   | "ui_language"
 >;
 
+// Zustand calls storage on every set, including progress and selection updates.
+// Compare the raw persisted fields first, before copying layers or serializing.
+const jsonStorage = createJSONStorage<PersistedShape>(() => safeStorage)!;
+let lastSnapshot: PersistedShape | undefined;
+let deferredWrite: ReturnType<typeof setTimeout> | undefined;
+let interactionDepth = 0;
+
+function persistAfterInteraction<Args extends unknown[]>(action: (...args: Args) => void) {
+  return (...args: Args) => {
+    interactionDepth++;
+    try {
+      action(...args);
+    } finally {
+      interactionDepth--;
+    }
+  };
+}
+
+function writeSnapshot(name: string, value: StorageValue<PersistedShape>) {
+  clearTimeout(deferredWrite);
+  deferredWrite = undefined;
+  return jsonStorage.setItem(name, {
+    ...value,
+    state: {
+      ...value.state,
+      conversations: compactConversationsForStorage(value.state.conversations),
+    },
+  });
+}
+
+function flushDeferredWrite() {
+  if (deferredWrite !== undefined && lastSnapshot && typeof window !== "undefined") {
+    writeSnapshot(PERSIST_KEY, { state: lastSnapshot, version: persistOptions.version });
+  }
+}
+
+if (typeof window !== "undefined") window.addEventListener?.("pagehide", flushDeferredWrite);
+if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushDeferredWrite();
+});
+
 const persistOptions: PersistOptions<AppStore, PersistedShape> = {
   name: PERSIST_KEY,
   version: 1,
-  storage: createJSONStorage(() => safeStorage),
+  storage: {
+    getItem: (name) => {
+      flushDeferredWrite();
+      lastSnapshot = undefined;
+      return jsonStorage.getItem(name);
+    },
+    setItem: (name, value) => {
+      if (lastSnapshot && shallow(lastSnapshot, value.state)) return;
+      lastSnapshot = value.state;
+      if (!interactionDepth) return writeSnapshot(name, value);
+      clearTimeout(deferredWrite);
+      deferredWrite = setTimeout(flushDeferredWrite, 150);
+    },
+    removeItem: (name) => {
+      clearTimeout(deferredWrite);
+      deferredWrite = undefined;
+      lastSnapshot = undefined;
+      return jsonStorage.removeItem(name);
+    },
+  },
   partialize: (s): PersistedShape => ({
-    conversations: compactConversationsForStorage(s.conversations),
+    conversations: s.conversations,
     current_conversation_id: s.current_conversation_id,
     history_user_scope: s.history_user_scope,
     deleted_conversation_ids: s.deleted_conversation_ids,
@@ -2931,7 +2977,10 @@ const persistOptions: PersistOptions<AppStore, PersistedShape> = {
   }),
   onRehydrateStorage: () => (state, error) => {
     if (!error && state) {
-      queueMicrotask(() => { void state.recoverPaperBundles(); });
+      queueMicrotask(() => {
+        void state.recoverPaperBundles();
+        void state.checkOpenResearchStatus();
+      });
     }
   },
   // On rehydrate, conversations carry references to artifacts whose
@@ -2990,25 +3039,70 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     error: result.error,
   });
 
-  const waitForOpenResearchResult = async (
+  const setOpenResearch = (
+    convId: string,
+    artId: string,
+    openresearch: NonNullable<Artifact["openresearch"]>,
+  ) => {
+    patchConversation(convId, (c) => {
+      const current = c.artifacts[artId];
+      if (!current) return c;
+      return {
+        ...c,
+        artifacts: { ...c.artifacts, [artId]: { ...current, openresearch } },
+      };
+    });
+  };
+
+  const pollOpenResearch = async (
+    convId: string,
+    artId: string,
     jobId: string,
-    onUpdate: (state: NonNullable<Artifact["openresearch"]>) => void,
-  ): Promise<NonNullable<Artifact["openresearch"]>> => {
-    const started = Date.now();
-    let delayMs = 1000;
-    let latest: NonNullable<Artifact["openresearch"]> = {
-      status: "running",
-      job_id: jobId,
+  ): Promise<void> => {
+    const scope = currentDemoUserScope();
+    const key = JSON.stringify([scope, convId, artId, jobId]);
+    if (_OPEN_RESEARCH_POLLS.has(key)) return;
+    const currentJob = () => {
+      const job = get().conversations[convId]?.artifacts[artId]?.openresearch;
+      return job?.job_id === jobId && job.status === "running" && currentDemoUserScope() === scope
+        ? job : undefined;
     };
-    while (Date.now() - started < 60 * 60 * 1000) {
-      const result = await fetchOpenResearchProject(jobId);
-      latest = openResearchStateFromResult(result);
-      onUpdate(latest);
-      if (latest.status !== "running") return latest;
-      await new Promise((resolve) => window.setTimeout(resolve, delayMs));
-      delayMs = Math.min(5000, Math.round(delayMs * 1.5));
+    const job = currentJob();
+    if (!job) return;
+    _OPEN_RESEARCH_POLLS.add(key);
+    const timeoutMs = 60 * 60 * 1000;
+    const deadline = Date.now() + timeoutMs;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    let pollError: string | undefined;
+    try {
+      if (job.polling_paused) {
+        setOpenResearch(convId, artId, { ...job, polling_paused: false, error: null });
+      }
+      let delay = 1000;
+      while (currentJob() && Date.now() < deadline && !controller.signal.aborted) {
+        const result = await fetchOpenResearchProject(jobId, controller.signal);
+        if (!currentJob()) return;
+        if (result.job_id !== jobId || result.artifact_id !== artId) {
+          throw new Error("The returned OpenResearch job does not match this artifact.");
+        }
+        if (result.status !== "running") {
+          setOpenResearch(convId, artId, openResearchStateFromResult(result));
+          return;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((resolve) => window.setTimeout(resolve, Math.min(delay, remaining)));
+        delay = Math.min(5000, Math.round(delay * 1.5));
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) pollError = error instanceof Error ? error.message : String(error);
+    } finally {
+      window.clearTimeout(timer);
+      _OPEN_RESEARCH_POLLS.delete(key);
     }
-    return latest;
+    const active = currentJob();
+    if (active) setOpenResearch(convId, artId, { ...active, polling_paused: true, error: pollError });
   };
 
   const withoutGroupId = (layer: Layer): Layer => {
@@ -4392,6 +4486,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     if (
       _ACTIVE_DERIVED_RUN_CONVERSATIONS.has(conversationId)
       || progressBlocksStart
+      || (kind === "video_render" && get().conversations[conversationId]?.pending)
       || (kind === "candidate_publish" && candidatePublicationIsActive(get(), conversationId))
     ) {
       throw new Error("The current run is still active for this conversation.");
@@ -6157,6 +6252,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           if (recoverAfterRequest) {
             await get().recoverPaperBundles();
             get().recoverActiveRuns();
+            void get().checkOpenResearchStatus();
           }
         }
       })();
@@ -6195,6 +6291,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
               ),
             };
           });
+          if (get().current_conversation_id === id) void get().checkOpenResearchStatus();
         } catch {
           // Keep a summary row usable while a local backend is restarting.
         }
@@ -7127,7 +7224,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     toggleDesignFocusMode: () =>
       set((s) => ({ design_focus_mode: !s.design_focus_mode })),
 
-    setSidebarWidth: (which, px) => {
+    setSidebarWidth: persistAfterInteraction((which, px) => {
       // Per-panel min/max — keeps the user from accidentally collapsing a
       // sidebar to nothing or stretching it past the canvas.
       const RANGES = {
@@ -7142,7 +7239,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         | "chat_rail_width"
         | "properties_sidebar_width";
       set({ [key]: clamped } as any);
-    },
+    }),
 
     setActiveSlideIdx: (idx) => {
       const nextIdx = Math.max(0, Math.floor(idx));
@@ -7415,10 +7512,10 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         },
       })),
 
-    setDeckNavBarHeight: (px) => {
+    setDeckNavBarHeight: persistAfterInteraction((px) => {
       const clamped = Math.max(80, Math.min(320, Math.round(px)));
       set({ deck_navbar_height: clamped });
-    },
+    }),
 
     // ---- conversation management ----
 
@@ -7456,6 +7553,8 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       });
       if (shouldHydrate) {
         void get().hydrateServerHistoryConversation(id);
+      } else if (id === get().current_conversation_id) {
+        void get().checkOpenResearchStatus();
       }
     },
 
@@ -7526,19 +7625,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       // `server_run_<run id>`, so those ids are deleted along with the
       // conversation ids, here and on the server for other browsers.
       const deletedIds = new Set([id, ...childIds]);
+      const previousActive = get().current_conversation_id;
       for (const conversationId of [id, ...childIds]) {
         const conversation = get().conversations[conversationId];
         if (!conversation) continue;
-        const runIds = new Set<string>();
-        if (conversation.run_id) runIds.add(conversation.run_id);
-        if (conversation.history_last_run?.run_id) {
-          runIds.add(conversation.history_last_run.run_id);
-        }
-        for (const message of conversation.messages) {
-          const runId = runIdFromMessage(message);
-          if (runId) runIds.add(runId);
-        }
-        for (const runId of runIds) deletedIds.add(`server_run_${runId}`);
+        for (const runId of historyRunIds(conversation)) deletedIds.add(`server_run_${runId}`);
       }
       set((s) => {
         const next = { ...s.conversations };
@@ -7573,6 +7664,14 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	          area_revision_focus_id: null,
 	        };
       });
+      const nextActive = get().current_conversation_id;
+      if (nextActive !== previousActive) {
+        if (get().conversations[nextActive]?.history_summary) {
+          void get().hydrateServerHistoryConversation(nextActive);
+        } else {
+          void get().checkOpenResearchStatus();
+        }
+      }
       for (const deletedId of deletedIds) {
         // Best effort: the local delete already happened and the browser
         // still remembers the id if the server cannot be reached.
@@ -9288,6 +9387,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       const intent = get().intent_type;
       const trimmed = text.trim();
       const convId = get().current_conversation_id;
+      if (get().conversations[convId]?.pending) return;
       get().clearCanvasValidationError(convId);
       const baselineBeforeSend = get().conversations[convId];
 	      const baseline = baselineBeforeSend?.active_artifact_id
@@ -9521,14 +9621,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	        let requestBaseline = baseline;
 	        let requestMemory = memory;
 	        if (shouldUsePosterCodeEditor) {
-	          await get().flushAutoSave();
-	          const afterSave = get();
-	          if (afterSave.autosave_state === "error") {
-	            throw new Error(afterSave.autosave_error || "Save failed before revision");
-	          }
-	          const refreshedConv = afterSave.conversations[convId];
-	          requestBaseline = refreshedConv?.active_artifact_id
-	            ? refreshedConv.artifacts[refreshedConv.active_artifact_id]
+	          const saved = await get().flushAutoSave(baseline?.artifact_id);
+	          if (saved?.error) throw new Error(saved.error);
+	          const refreshedConv = get().conversations[convId];
+	          requestBaseline = saved?.artifactId
+	            ? refreshedConv?.artifacts[saved.artifactId]
 	            : undefined;
 		          if (!requestBaseline) {
 		            throw new Error("Active poster artifact disappeared before revision");
@@ -9780,7 +9877,29 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       }
     },
 
-    exportArtifactPptx: async (artifact_id) => {
+    prepareArtifactExport: async (artifactId) => {
+      const convId = get().current_conversation_id;
+      const scope = currentDemoUserScope();
+      // A completed save may carry newer edits onto its replacement artifact.
+      // Follow that chain, even if the user opens a different canvas.
+      let target = artifactId;
+      for (;;) {
+        const saved = await get().flushAutoSave(target, convId);
+        if (saved?.error) throw new Error(saved.error);
+        const conv = get().conversations[convId];
+        const source = saved && conv?.artifacts[saved.artifactId];
+        if (!source || currentDemoUserScope() !== scope) {
+          throw new Error("Source artifact disappeared before export");
+        }
+        target = source.artifact_id;
+        if (!hasPendingEditsPayload(conv.pending_edits?.[target])) return cloneArtifact(source);
+        if (source.native_format && source.native_format !== "html") {
+          throw new Error("Save pending edits before exporting this file.");
+        }
+      }
+    },
+
+    exportArtifactPptx: async (artifact_id, onStart) => {
       const convId = get().current_conversation_id;
       const conv = get().conversations[convId];
       const artId = artifact_id || conv?.active_artifact_id;
@@ -9802,20 +9921,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       const releasePptxOperation = acquirePptxOperation(convId, conv);
 
       try {
-        let savedArtifactId = artId;
-        if (artId === conv.active_artifact_id) {
-          await get().flushAutoSave();
-          const afterSave = get();
-          if (afterSave.autosave_state === "error") {
-            throw new Error(afterSave.autosave_error || "Save failed before export");
-          }
-          // Saving pending edits creates a new artifact and makes it active:
-          // export that one, not the version from before the edit.
-          savedArtifactId = afterSave.conversations[convId]?.active_artifact_id ?? artId;
-        }
-	      const refreshedConv = get().conversations[convId];
-	      const sourceId = refreshedConv?.artifacts[savedArtifactId] ? savedArtifactId : artId;
-	      const source = cloneArtifact(refreshedConv?.artifacts[sourceId] ?? art);
+        const source = await get().prepareArtifactExport(artId);
+        const sourceId = source.artifact_id;
+        const refreshedConv = get().conversations[convId];
+        if (!refreshedConv) return;
+        if (refreshedConv.pending) throw new Error(RUN_SLOT_BUSY_ERROR);
 	      const userText = `Export this design as an editable PPTX: ${source.name}`;
 	      const taskPayload: MessageTaskPayload = {
 	        source_artifact_id: sourceId,
@@ -9854,6 +9964,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       let activeRunId: string | undefined;
       const controller = new AbortController();
       try {
+        onStart?.();
         const exposeReservedExport = (runId: string) => {
           activeRunId = runId;
           _RESERVED_RUN_UPLOAD_ABORTS.set(convId, { runId, controller });
@@ -10315,10 +10426,6 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	          throw new Error("Wait for Paper All-in-One to finish before exporting PowerPoint.");
 	        }
 	      }
-	      const releasePptxOperation = recoverable.task_type === PPTX_EXPORT_TASK
-	        ? acquirePptxOperation(convId, conv)
-	        : undefined;
-
 	      const artifactType = recoverable.task_payload?.artifact_type || failedMsg.failure?.artifact_type;
 	      const artifactDeliveryRunId = failedMsg.failure?.status === "artifact_delivery_failed"
 	        ? failedMsg.failure.run_id || runIdFromMessage(failedMsg)
@@ -10336,6 +10443,9 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	          await get().loadPosterCanvasPresets();
 	        }
 	        const canvasState = get();
+	        const current = canvasState.conversations[convId];
+	        if (!current || !current.messages.some((message) => message.id === message_id)) return;
+	        if (current.pending) throw new Error(RUN_SLOT_BUSY_ERROR);
 	        if (
 	          canvasState.poster_canvas_presets_status !== "ready"
 	          || !canvasState.poster_canvas_presets.some(
@@ -10355,6 +10465,9 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 	          return;
 	        }
 	      }
+	      const releasePptxOperation = recoverable.task_type === PPTX_EXPORT_TASK
+	        ? acquirePptxOperation(convId, conv)
+	        : undefined;
 	      const placeholderId = nextId("msg");
 	      patchConversation(convId, (c) => ({
 	        ...c,
@@ -10969,16 +11082,16 @@ export const useApp = create<AppStore>()(persist((set, get) => {
 
     clearSelection: () => setSelectionState([]),
 
-    syncLayerInspection: (layer_id, patch) => {
+    syncLayerInspection: persistAfterInteraction((layer_id, patch) => {
       patchActiveArtifact((art) => ({
         ...art,
         layers: art.layers.map((layer) =>
           layer.layer_id === layer_id ? { ...layer, ...patch } : layer
         ),
       }));
-    },
+    }),
 
-    updateLayer: (layer_id, patch, opts = {}) => {
+    updateLayer: persistAfterInteraction((layer_id, patch, opts = {}) => {
       // Two-track update: optimistically mutate the artifact in place
       // (so the Sidebar atoms reflect the new value), AND record the
       // patch into the conversation's pending_edits buffer so /api/edits/apply
@@ -11036,17 +11149,17 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       if (art?.native_file_url && art.native_format === "html") {
         get().scheduleAutoSave();
       }
-    },
+    }),
 
-    recordHtmlLayoutPatch: (patch) => {
+    recordHtmlLayoutPatch: persistAfterInteraction((patch) => {
       const convId = get().current_conversation_id;
       const conv = get().conversations[convId];
       const artId = conv?.active_artifact_id;
       if (!conv || !artId) return;
       const art = conv.artifacts[artId];
-      if (!art?.native_file_url || art.native_format !== "html" || artifactTypeForArtifact(art) !== "poster") {
-        return;
-      }
+      if (!art?.native_file_url || art.native_format !== "html") return;
+      const type = artifactTypeForArtifact(art);
+      if (type !== "poster" && !(patch.kind === "dom_delete" && (type === "deck" || type === "landing"))) return;
       patchConversation(convId, (c) => {
         const allEdits = c.pending_edits ?? {};
         return {
@@ -11058,7 +11171,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         };
       });
       get().scheduleAutoSave();
-    },
+    }),
 
     replaceActiveArtifactPendingEdits: (edits) => {
       const convId = get().current_conversation_id;
@@ -11687,12 +11800,25 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       }));
     },
 
-    recordArtifactDownloaded: (artifact_id) => {
+    recordArtifactDownloaded: (artifact_id, conversationId = get().current_conversation_id) => {
       emitArtifactEvent(
-        get().current_conversation_id,
+        conversationId,
         "artifact.downloaded",
         artifact_id,
       );
+    },
+
+    checkOpenResearchStatus: async (artifactId) => {
+      const convId = get().current_conversation_id;
+      const conv = get().conversations[convId];
+      if (!conv || conv.history_summary) return;
+      await Promise.all(Object.values(conv.artifacts).map((art) => {
+        if (artifactId && art.artifact_id !== artifactId) return;
+        const job = art.openresearch;
+        if (job?.status === "running" && job.job_id) {
+          return pollOpenResearch(convId, art.artifact_id, job.job_id);
+        }
+      }));
     },
 
     submitOpenResearchProject: async (artifact_id, options = {}) => {
@@ -11701,26 +11827,15 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       const artId = artifact_id || conv?.active_artifact_id;
       const art = artId ? conv?.artifacts[artId] : undefined;
       if (!conv || !artId || !art || artifactTypeForArtifact(art) !== "poster") return;
-      const source = cloneArtifact(art);
-      let openResearchRunId = "";
-      const setOpenResearch = (openresearch: NonNullable<Artifact["openresearch"]>) => {
-        patchConversation(convId, (c) => {
-          const current = c.artifacts[artId];
-          if (!current) return c;
-          return {
-            ...c,
-            artifacts: {
-              ...c.artifacts,
-              [artId]: {
-                ...current,
-                openresearch,
-              },
-            },
-          };
-        });
-      };
+      if (art.openresearch?.status === "running" && art.openresearch.job_id) {
+        return get().checkOpenResearchStatus(artId);
+      }
+      // OpenResearch owns its job id independently of conversation generation.
+      const scope = currentDemoUserScope();
+      const submission = JSON.stringify([scope, convId, artId]);
+      if (_OPEN_RESEARCH_SUBMISSIONS.has(submission)) return;
       if (conv.pending) {
-        setOpenResearch({
+        setOpenResearch(convId, artId, {
           status: "error",
           job_id: art.openresearch?.job_id || "",
           error: RUN_SLOT_BUSY_ERROR,
@@ -11728,44 +11843,26 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         return;
       }
 
+      const stillCurrent = () => currentDemoUserScope() === scope
+        && get().conversations[convId]?.artifacts[artId]?.openresearch?.job_id === art.openresearch?.job_id;
+      _OPEN_RESEARCH_SUBMISSIONS.add(submission);
       try {
         const ack = await startOpenResearchProject({
-          artifact: source,
+          artifact: cloneArtifact(art),
           conversation_id: convId,
           ...options,
         });
-        openResearchRunId = ack.job_id;
-        setOpenResearch({ status: "running", job_id: ack.job_id });
-        patchConversation(convId, (c) => ({ ...c, run_id: ack.job_id }));
-        set((s) => ({
-          runs_progress: {
-            ...s.runs_progress,
-            [convId]: initialProgress(ack.job_id),
-          },
-        }));
-
-        await waitForOpenResearchResult(ack.job_id, setOpenResearch);
+        if (!stillCurrent()) return;
+        setOpenResearch(convId, artId, { status: "running", job_id: ack.job_id });
+        await pollOpenResearch(convId, artId, ack.job_id);
       } catch (e) {
-        setOpenResearch({
+        if (stillCurrent()) setOpenResearch(convId, artId, {
           status: "error",
-          job_id: openResearchRunId || art.openresearch?.job_id || "",
+          job_id: art.openresearch?.job_id || "",
           error: e instanceof Error ? e.message : String(e),
         });
       } finally {
-        patchConversation(convId, (c) =>
-          c.run_id === openResearchRunId
-            ? { ...c, run_id: undefined }
-            : c
-        );
-        if (openResearchRunId) {
-          set((s) => {
-            const current = s.runs_progress[convId];
-            if (!current || current.run_id !== openResearchRunId) return s;
-            const next = { ...s.runs_progress };
-            delete next[convId];
-            return { runs_progress: next };
-          });
-        }
+        _OPEN_RESEARCH_SUBMISSIONS.delete(submission);
       }
     },
 
@@ -11800,6 +11897,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
       if (!convId || !artId || !art || artifactTypeForArtifact(art) !== "video" || !art.video_project) return;
       const releaseDerivedRun = acquireDerivedRunOperation(convId, "video_render");
       const source = cloneArtifact(art);
+      patchConversation(convId, (c) => ({ ...c, pending: true }));
       let renderRunId = "";
       const controller = new AbortController();
       let preserveCancellationPending = false;
@@ -11907,16 +12005,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
         cleanupReservedRunOwner(convId, renderRunId || undefined);
         releaseDerivedRun();
         if (!preserveCancellationPending) {
-          patchConversation(convId, (c) => renderRunId && c.run_id !== renderRunId
+          patchConversation(convId, (c) => c.run_id !== (renderRunId || undefined)
             ? c
-            : { ...c, run_id: undefined }
+            : { ...c, pending: false, run_id: undefined }
           );
-          set((s) => {
-            if (renderRunId && s.runs_progress[convId]?.run_id !== renderRunId) return s;
-            const next = { ...s.runs_progress };
-            delete next[convId];
-            return { runs_progress: next };
-          });
+          if (renderRunId) clearRunProgress(convId, renderRunId);
         }
       }
     },
@@ -11928,46 +12021,55 @@ export const useApp = create<AppStore>()(persist((set, get) => {
     autosave_error: null,
 
     scheduleAutoSave: () => {
-      if (_autosave_in_flight) {
-        _autosave_dirty_after_save = true;
-        return;
-      }
+      const current = get().current_conversation_id;
+      if (
+        _autosave_in_flight?.conversationId === current
+        && _autosave_in_flight.artifactId === get().conversations[current]?.active_artifact_id
+      ) return;
       set({ autosave_state: "editing" });
     },
 
-    flushAutoSave: async () => {
-      // Callers (Save, Cmd+S, export) rely on the save being finished when
-      // this resolves, so wait for an in-flight save and then save whatever
-      // the user changed while it ran.
-      while (_autosave_in_flight) await _autosave_in_flight;
-      const convId = get().current_conversation_id;
+    flushAutoSave: async (requestedId, convId = get().current_conversation_id) => {
+      flushDeferredWrite();
+      // Snapshot the target before waiting. A save produces a new artifact
+      // id, and the user can switch canvases while the request is running.
+      let targetId = requestedId ?? get().conversations[convId]?.active_artifact_id;
+      if (!targetId) return;
+      while (_autosave_in_flight) {
+        const prior = _autosave_in_flight;
+        const result = await prior.done;
+        if (prior.conversationId === convId && prior.artifactId === targetId) {
+          if (result.error) return result;
+          targetId = result.artifactId;
+        }
+      }
+      const artId = targetId;
       const conv = get().conversations[convId];
-      const artId = conv?.active_artifact_id;
-      if (!conv || !artId) return;
-      const art = conv.artifacts[artId];
+      const art = conv?.artifacts[artId];
+      if (!art) return;
+      const isActive = (id: string) => get().current_conversation_id === convId
+        && get().conversations[convId]?.active_artifact_id === id;
       const edits = conv.pending_edits?.[artId];
-      if (!art || !edits || !hasPendingEditsPayload(edits)) {
-        // Nothing to save — flip back to idle so the pill clears.
-        set({ autosave_state: "idle" });
-        return;
+      if (!edits || !hasPendingEditsPayload(edits) || (art.native_format && art.native_format !== "html")) {
+        if (isActive(artId)) set({ autosave_state: "idle" });
+        return { artifactId: artId };
       }
       const editsPayload = edits;
-      if (art.native_format && art.native_format !== "html") {
-        set({ autosave_state: "idle" });
-        return;
-      }
       const artifactType = artifactTypeForArtifact(art);
       const paletteId = artifactType === "poster"
         ? conv.poster_palette_id?.trim() || undefined
         : undefined;
 
-      let finishSave!: () => void;
-      _autosave_in_flight = new Promise<void>((resolve) => { finishSave = resolve; });
-      _autosave_dirty_after_save = false;
+      let finishSave!: (result: SaveOutcome) => void;
+      _autosave_in_flight = {
+        conversationId: convId,
+        artifactId: artId,
+        done: new Promise<SaveOutcome>((resolve) => { finishSave = resolve; }),
+      };
+      const outcome: SaveOutcome = { artifactId: artId };
       let carriedEdits = false;
-      set({ autosave_state: "saving", autosave_error: null });
-
       try {
+        if (isActive(artId)) set({ autosave_state: "saving", autosave_error: null });
         if (artifactType === "poster" && !paletteId && !art.candidate_draft) {
           throw new Error("Select a palette before creating or revising a poster.");
         }
@@ -11978,23 +12080,26 @@ export const useApp = create<AppStore>()(persist((set, get) => {
           ...(paletteId ? { palette_id: paletteId } : {}),
           edits: editsPayload,
         });
+        const artifact = res.artifact;
+        if (!artifact) {
+          throw new Error(res.message?.text || "Save produced no artifact");
+        }
+        const savedArtifactId = artifact.artifact_id;
         // Success: replace the active artifact with the new run, clear
         // pending_edits for the OLD artifact id (the new artifact has
         // its own clean buffer keyed by its own id), and point the chat
         // card at the saved artifact so Back to Chat -> Open Canvas
         // reopens the edited version.
         patchConversation(convId, (c) => {
-          if (!res.artifact) return c;
           const cleared_edits = { ...(c.pending_edits ?? {}) };
           delete cleared_edits[artId];
-          const savedArtifactId = res.artifact.artifact_id;
           // Edits made while this save was in flight are not in the saved
           // run. Move them onto the saved artifact instead of dropping them.
           const latest = c.pending_edits?.[artId];
           const residual = latest && latest !== editsPayload
             ? pendingEditsAddedSince(editsPayload, latest)
             : undefined;
-          let savedArtifact = res.artifact;
+          let savedArtifact = artifact;
           if (residual && hasPendingEditsPayload(residual)) {
             carriedEdits = true;
             cleared_edits[savedArtifactId] = residual;
@@ -12024,12 +12129,11 @@ export const useApp = create<AppStore>()(persist((set, get) => {
               ...c.artifacts,
               [savedArtifactId]: savedArtifact,
             },
-            active_artifact_id: savedArtifactId,
+            active_artifact_id: c.active_artifact_id === artId ? savedArtifactId : c.active_artifact_id,
             pending_edits: cleared_edits,
           };
         });
-        if (res.artifact && conv.paper_bundle?.kind === "parent") {
-          const savedArtifactId = res.artifact.artifact_id;
+        if (conv.paper_bundle?.kind === "parent") {
           const bundleArtifactType = PAPER_BUNDLE_ARTIFACT_ORDER.find(
             (candidateType) => (
               conv.paper_bundle?.kind === "parent"
@@ -12060,10 +12164,9 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             });
           }
         }
-        if (res.artifact && conv.paper_bundle?.kind === "child") {
+        if (conv.paper_bundle?.kind === "child") {
           const parentId = conv.paper_bundle.parent_conversation_id;
           const bundleArtifactType = conv.paper_bundle.artifact_type;
-          const savedArtifactId = res.artifact.artifact_id;
           patchConversation(parentId, (parent) => {
             if (parent.paper_bundle?.kind !== "parent") return parent;
             return {
@@ -12071,7 +12174,7 @@ export const useApp = create<AppStore>()(persist((set, get) => {
               updated_at: Date.now(),
               artifacts: {
                 ...parent.artifacts,
-                [savedArtifactId]: res.artifact!,
+                [savedArtifactId]: artifact,
               },
               paper_bundle: {
                 ...parent.paper_bundle,
@@ -12087,22 +12190,22 @@ export const useApp = create<AppStore>()(persist((set, get) => {
             };
           });
         }
-        set({
+        outcome.artifactId = savedArtifactId;
+        if (isActive(savedArtifactId)) set({
           autosave_state: carriedEdits ? "editing" : "saved",
           autosave_last_saved_at: Date.now(),
           autosave_error: null,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "save failed";
-        set({ autosave_state: "error", autosave_error: msg });
+        outcome.error = msg;
+        if (isActive(artId)) set({ autosave_state: "error", autosave_error: msg });
       } finally {
         _autosave_in_flight = null;
-        finishSave();
-        if (_autosave_dirty_after_save) {
-          _autosave_dirty_after_save = false;
-          set({ autosave_state: "editing" });
-        }
+        finishSave(outcome);
+        if (get().autosave_state === "saving") set({ autosave_state: "idle" });
       }
+      return outcome;
     },
   };
 }, persistOptions));

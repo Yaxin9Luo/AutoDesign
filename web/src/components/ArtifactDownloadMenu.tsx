@@ -65,6 +65,7 @@ export function ArtifactDownloadMenu({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const recordDownload = useApp((s) => s.recordArtifactDownloaded);
+  const prepareArtifactExport = useApp((s) => s.prepareArtifactExport);
   const exportArtifactPptx = useApp((s) => s.exportArtifactPptx);
   const language = useApp((s) => s.ui_language);
   const t = (text: string) => translate(language, text);
@@ -77,7 +78,7 @@ export function ArtifactDownloadMenu({
       artifact.download_url?.endsWith(".html"),
     );
   }, [artifact]);
-  const originalUrl = artifact.download_url ?? artifact.native_file_url ?? artifact.view_file_url ?? "";
+  const originalUrl = originalFileUrl(artifact);
   const hasOriginal = Boolean(originalUrl);
   const originalFormat = originalFileFormat(artifact, originalUrl);
   const originalSuffix = originalFormat ? `.${originalFormat}` : "";
@@ -91,13 +92,12 @@ export function ArtifactDownloadMenu({
     if (!open) return;
     if (!supportsHtmlExport && hasOriginal) setSelected("original_html");
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !busy) setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hasOriginal, open, supportsHtmlExport]);
+  }, [busy, hasOriginal, open, supportsHtmlExport]);
 
-  const selectedOption = OPTIONS.find((option) => option.format === selected) ?? OPTIONS[0];
   const canUseFormat = (format: ArtifactExportFormat) => (
     format === "original_html" ? hasOriginal : supportsHtmlExport
   );
@@ -208,11 +208,8 @@ export function ArtifactDownloadMenu({
         </div>
         <div className="flex items-center justify-between gap-3 border-t border-ink-300/70 bg-surface-raised px-5 py-4">
           <div className="text-[12px] text-ink-500">
-            {selected === "pptx"
-              ? t("PowerPoint export uses the configured code editor agent.")
-              : translate(language, "Selected export is generated from the current saved artifact.", {
-                  format: selected === "original_html" ? originalTitle : t(selectedOption.title),
-                })}
+            {supportsHtmlExport && t("Pending edits are saved before export.")}
+            {selected === "pptx" && ` ${t("PowerPoint export uses the configured code editor agent.")}`}
           </div>
           <button
             type="button"
@@ -231,31 +228,35 @@ export function ArtifactDownloadMenu({
 
   async function onDownload() {
     if (unavailable || busy) return;
-    if (selected === "pptx") {
-      setError(null);
-      setOpen(false);
-      void exportArtifactPptx(artifact.artifact_id).catch((err) => {
-        console.error("PowerPoint export failed", err);
-      });
-      return;
-    }
     setBusy(true);
     setError(null);
+    let startedInChat = false;
     try {
-      if (selected === "original_html" && originalUrl) {
-        triggerBrowserDownload(originalUrl, filenameFromUrl(originalUrl, originalSuffix));
-        recordDownload(artifact.artifact_id);
-        setOpen(false);
+      if (selected === "pptx") {
+        await exportArtifactPptx(artifact.artifact_id, () => {
+          startedInChat = true;
+          setBusy(false);
+          setOpen(false);
+        });
         return;
       }
-      const result = await exportArtifactRequest({ artifact, format: selected });
-      triggerBrowserDownload(result.url, result.filename);
-      recordDownload(artifact.artifact_id);
+      const conversationId = useApp.getState().current_conversation_id;
+      const source = await prepareArtifactExport(artifact.artifact_id);
+      if (selected === "original_html") {
+        const url = originalFileUrl(source);
+        if (!url) throw new Error(t("Export failed"));
+        const format = originalFileFormat(source, url);
+        triggerBrowserDownload(url, filenameFromUrl(url, format ? `.${format}` : ""));
+      } else {
+        const result = await exportArtifactRequest({ artifact: source, format: selected });
+        triggerBrowserDownload(result.url, result.filename);
+      }
+      recordDownload(source.artifact_id, conversationId);
       setOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Export failed"));
     } finally {
-      setBusy(false);
+      if (!startedInChat) setBusy(false);
     }
   }
 
@@ -315,6 +316,10 @@ function filenameFromUrl(url: string, fallbackSuffix = "") {
   } catch {
     return `artifact${fallbackSuffix}`;
   }
+}
+
+function originalFileUrl(artifact: Artifact): string {
+  return artifact.download_url ?? artifact.native_file_url ?? artifact.view_file_url ?? "";
 }
 
 function originalFileFormat(artifact: Artifact, url: string): string | null {

@@ -2146,21 +2146,20 @@ def _landing_dependency_closure_files(
     queue: list[Path] = [
         _anchored_landing_dependency_path(source_html, root)
     ]
-    visited: set[Path] = set()
+    # Include all staged assets, but still trace references from any linked
+    # stylesheet inside those directories (e.g. assets/site.css -> ../fonts).
+    bundled: set[Path] = set()
     for dirname in ("layers", "assets"):
         source = root / dirname
         if source.is_dir():
             for path in source.rglob("*"):
                 anchored = _anchored_landing_dependency_path(path, root)
                 if anchored.is_file():
-                    visited.add(anchored)
+                    bundled.add(anchored)
+    visited: set[Path] = set()
     while queue:
-        source = _anchored_landing_dependency_path(queue.pop(0), root)
+        source = _anchored_landing_dependency_path(queue.pop(), root)
         if source in visited or not source.is_file():
-            continue
-        try:
-            relative = source.relative_to(root)
-        except ValueError:
             continue
         visited.add(source)
         if source.suffix.lower() not in {".html", ".htm", ".css"}:
@@ -2170,19 +2169,19 @@ def _landing_dependency_closure_files(
         except (OSError, UnicodeError):
             continue
         for raw in _document_local_references(content, source.suffix.lower()):
-            parsed = urlsplit(unquote(raw.strip()))
+            parsed = urlsplit(raw.strip())
             if parsed.scheme or parsed.netloc or not parsed.path:
                 continue
             try:
                 candidate = _anchored_landing_dependency_path(
-                    source.parent / parsed.path,
+                    source.parent / unquote(parsed.path),
                     root,
                 )
             except ValueError:
                 continue
             if candidate.is_file() and candidate not in visited:
                 queue.append(candidate)
-    return sorted(visited)
+    return sorted(bundled | visited)
 
 
 def _anchored_landing_dependency_path(path: Path, root: Path) -> Path:
@@ -2261,10 +2260,10 @@ def _hidden_element_ids(soup: BeautifulSoup, attempt_dir: Path) -> set[int]:
         rel = {str(value).lower() for value in (link.get("rel") or [])}
         if "stylesheet" not in rel:
             continue
-        parsed = urlsplit(unquote(str(link.get("href") or "").strip()))
+        parsed = urlsplit(str(link.get("href") or "").strip())
         if parsed.scheme or parsed.netloc or not parsed.path:
             continue
-        path = (attempt_dir / parsed.path).resolve()
+        path = (attempt_dir / unquote(parsed.path)).resolve()
         try:
             path.relative_to(attempt_dir.resolve())
             css_blocks.append(path.read_text(encoding="utf-8"))
@@ -2335,7 +2334,7 @@ def _local_reference_issue(
     *,
     base_dir: Path | None = None,
 ) -> str | None:
-    raw = unquote(str(value or "").strip())
+    raw = str(value or "").strip()
     if not raw or raw.startswith("#"):
         return None
     parsed = urlsplit(raw)
@@ -2343,7 +2342,7 @@ def _local_reference_issue(
         return "remote"
     if not parsed.path:
         return None
-    relative = Path(parsed.path)
+    relative = Path(unquote(parsed.path))
     if relative.is_absolute():
         return "outside"
     resolved = ((base_dir or attempt_dir) / relative).resolve()
@@ -2362,17 +2361,17 @@ def _local_dependency_path(
 ) -> Path | None:
     if _local_reference_issue(attempt_dir, value, base_dir=base_dir):
         return None
-    parsed = urlsplit(unquote(str(value or "").strip()))
+    parsed = urlsplit(str(value or "").strip())
     if not parsed.path:
         return None
-    return ((base_dir or attempt_dir) / parsed.path).resolve()
+    return ((base_dir or attempt_dir) / unquote(parsed.path)).resolve()
 
 
 def _normalized_local_reference(value: str) -> str:
-    parsed = urlsplit(unquote(str(value or "").strip()))
+    parsed = urlsplit(str(value or "").strip())
     if parsed.scheme or parsed.netloc or not parsed.path:
         return ""
-    return Path(parsed.path).as_posix().lstrip("./")
+    return Path(unquote(parsed.path)).as_posix().lstrip("./")
 
 
 def _effective_source_id(tag: Tag) -> str:

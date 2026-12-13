@@ -3182,10 +3182,6 @@ def _allowed_asset_index(blocks: list[dict[str, Any]], ctx: Any) -> dict[str, An
     }
 
 
-def _is_declared_asset(value: str, allowed_assets: dict[str, Any]) -> bool:
-    return bool(_canonical_declared_asset_src(value, allowed_assets))
-
-
 def _canonical_declared_asset_src(value: str, allowed_assets: dict[str, Any]) -> str:
     if not value:
         return ""

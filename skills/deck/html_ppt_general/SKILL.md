@@ -8,15 +8,15 @@ Classify audience, scenario, talk length, tone, and primary source type before e
 
 ## Stage: plan
 
-Build a varied slide arc with slots, grouped blocks, stable ids, and source-aware imagery. Read `layout`, `scenario`, `theme`, and `image-policy` as needed. Read `academic_deck_taste_v1` before choosing the theme and visual rhythm for an academic or paper deck. Academic decks default to exactly 18 slides; an explicit user count, range, or request not to use a fixed count overrides that default. A full formal academic talk uses 20-26 slides.
+Vary the slide arc, slots, grouped blocks and source imagery. Use stable ids. Consult `layout`, `scenario`, `theme` and `image-policy` as needed. Read `academic_deck_taste_v1` before choosing theme and rhythm for academic or paper decks. Default to exactly 18 academic slides or 20-26 for a full formal talk. Honor explicit counts, ranges and requests for no fixed count.
 
-Keep authoring instructions out of visible slide blocks. Put narrative intent, delivery cues, and presenter guidance only in `frame.speaker_notes`; never render labels such as `Intent:`, `Design note:`, or `Speaker note:`. Every metric or takeaway card must contain a meaningful metric/claim and local context, not an ordinal placeholder such as `1`, `2`, or `3` alone.
+Keep authoring instructions off slides. Put intent, delivery cues and guidance in `frame.speaker_notes`, exported as hidden `data-speaker-notes` with `[Sources]` and `[Talk]`. Each metric or takeaway card needs a claim or metric with local context. Never use an ordinal alone.
 
-For academic decks, use role-aware density: 30-65 words for outline/checkpoints, 45-100 for problem/context, 55-140 for method/algorithm, 45-110 for results/analysis, and 20-60 for closing. The deterministic hard floor remains 30 words for substantive slides. Treat original source visuals, native HTML tables, source-verifiable equations, and editable mechanism diagrams as visual evidence units. Keep text, tables, formula labels, diagram labels, and callouts as native HTML or SVG text.
+Academic word targets by role are 30-65 for outlines/checkpoints, 45-100 for problem/context, 55-140 for method/algorithm, 45-110 for results/analysis and 20-60 for closing. Substantive slides require at least 30 words. Evidence units include original source visuals, native HTML tables, verifiable equations and editable mechanism diagrams. Keep all text, labels, callouts and tables native HTML or SVG.
 
-Use a formal academic visual system: white or near-white canvas, near-black ink, thin neutral rules, one restrained accent, serif main hierarchy, and sans-serif small labels. Preserve supplied palette metadata but use it as an accent source, not as a grid of colored surfaces. Prefer flat editorial compositions and large evidence areas. Reject gradients, dark defaults, visible playback controls, dashboard card grids, nested panels, decorative chrome, and oversized sparse slogans.
+Use a white or near-white canvas, near-black ink, thin neutral rules, one restrained accent, serif hierarchy, small sans-serif labels and large, flat evidence areas. Preserve palette metadata for accents. Avoid gradients, dark defaults, card grids, nested panels, decorative chrome and oversized sparse slogans.
 
-Keyboard and hash navigation are required, but controls stay visually absent. Put speaker guidance in `data-speaker-notes` with `[Sources]` and `[Talk]`; never display it on the slide. A paginated deck may show one active slide at a time as long as every slide remains a complete 1920x1080 logical frame for audit and export.
+Require keyboard and hash navigation without visible controls. Pagination may show one slide at a time. Keep every logical frame complete at 1920x1080 for audit and export.
 
 ## Stage: critique
 

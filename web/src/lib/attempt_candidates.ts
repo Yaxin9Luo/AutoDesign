@@ -7,6 +7,7 @@ export type AttemptSelectionPhase =
   | "terminating"
   | "promoting"
   | "delivering"
+  | "reconciliation_required"
   | "complete"
   | "failed";
 
@@ -33,6 +34,9 @@ export interface AttemptCandidateSummary {
 export interface AttemptSelectionStatus {
   candidate_id: string;
   source_attempt: number;
+  candidate_sha256?: string;
+  idempotency_key?: string;
+  delivery_present?: boolean;
   state: Exclude<AttemptSelectionPhase, "idle">;
   artifact_id?: string | null;
   error_code?: string | null;
@@ -67,6 +71,7 @@ const SELECTION_PHASES = new Set<AttemptSelectionPhase>([
   "terminating",
   "promoting",
   "delivering",
+  "reconciliation_required",
   "complete",
   "failed",
 ]);
@@ -145,6 +150,11 @@ export function normalizeRunAttemptState(value: unknown): RunAttemptState {
     ? {
       candidate_id: selectionRaw.candidate_id,
       source_attempt: selectionRaw.source_attempt as number,
+      ...(phase === "reconciliation_required" ? {
+        candidate_sha256: typeof selectionRaw.candidate_sha256 === "string" ? selectionRaw.candidate_sha256 : undefined,
+        idempotency_key: typeof selectionRaw.idempotency_key === "string" ? selectionRaw.idempotency_key : undefined,
+        delivery_present: typeof selectionRaw.delivery_present === "boolean" ? selectionRaw.delivery_present : undefined,
+      } : {}),
       state: phase as AttemptSelectionStatus["state"],
       artifact_id: typeof selectionRaw.artifact_id === "string" ? selectionRaw.artifact_id : null,
       error_code: typeof selectionRaw.error_code === "string" ? selectionRaw.error_code : null,

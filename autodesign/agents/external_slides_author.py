@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
@@ -1485,11 +1485,11 @@ def _slides_visual_matches_hash(
 ) -> bool:
     if not expected_hash:
         return False
-    parsed = urlparse(unquote(source_path.strip()))
+    parsed = urlsplit(source_path.strip())
     if parsed.scheme or parsed.netloc or not parsed.path:
         return False
     root = attempt_dir.resolve()
-    candidate = (root / parsed.path).resolve()
+    candidate = (root / unquote(parsed.path)).resolve()
     try:
         candidate.relative_to(root)
     except ValueError:
@@ -1924,14 +1924,14 @@ def _local_closure_issues(soup: BeautifulSoup, html: str, attempt_dir: Path) -> 
         issues.append(_issue("network_call_forbidden", "network calls are not allowed"))
     root = attempt_dir.resolve()
     for raw in references:
-        value = unquote(raw.strip().strip("'\""))
+        value = raw.strip().strip("'\"")
         if not value or value.startswith(("#", "data:")):
             continue
-        parsed = urlparse(value)
+        parsed = urlsplit(value)
         if parsed.scheme or parsed.netloc or value.startswith("//"):
             issues.append(_issue("remote_or_absolute_asset", f"non-local asset reference is forbidden: {raw}"))
             continue
-        relative = parsed.path
+        relative = unquote(parsed.path)
         if not relative:
             continue
         candidate = (attempt_dir / relative).resolve()
@@ -1955,10 +1955,10 @@ def _hidden_element_ids(soup: BeautifulSoup, attempt_dir: Path) -> set[int]:
         rel = {str(value).lower() for value in (link.get("rel") or [])}
         if "stylesheet" not in rel:
             continue
-        parsed = urlparse(unquote(str(link.get("href") or "").strip()))
+        parsed = urlsplit(str(link.get("href") or "").strip())
         if parsed.scheme or parsed.netloc or not parsed.path:
             continue
-        path = (attempt_dir / parsed.path).resolve()
+        path = (attempt_dir / unquote(parsed.path)).resolve()
         try:
             path.relative_to(attempt_dir.resolve())
             css_blocks.append(path.read_text(encoding="utf-8"))
@@ -2233,7 +2233,7 @@ def _slides_dependency_closure_files(
     queue = [_anchored_slides_dependency_path(source_html, root)]
     visited: set[Path] = set()
     while queue:
-        source = queue.pop(0)
+        source = queue.pop()
         if source in visited or not source.is_file():
             continue
         try:
@@ -2250,12 +2250,12 @@ def _slides_dependency_closure_files(
         if _document_contains_css_import(content, source.suffix.lower()):
             raise ValueError(f"CSS @import is not allowed: {relative.as_posix()}")
         for raw in _slides_document_local_references(content, source.suffix.lower()):
-            parsed = urlparse(unquote(raw.strip()))
+            parsed = urlsplit(raw.strip())
             if parsed.scheme or parsed.netloc or not parsed.path:
                 continue
             try:
                 candidate = _anchored_slides_dependency_path(
-                    source.parent / parsed.path,
+                    source.parent / unquote(parsed.path),
                     root,
                 )
             except ValueError:

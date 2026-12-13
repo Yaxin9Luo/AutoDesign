@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   candidateAction,
   type AttemptCandidateSummary,
@@ -9,7 +9,7 @@ import {
   sourceRunIsActiveForConversation,
   useApp,
 } from "@/lib/store";
-import { attemptFinalizationPrompt } from "./AttemptInspector";
+import { attemptFinalizationPrompt, AttemptReconciliation, useAttemptPolling } from "./AttemptInspector";
 
 export async function settleCompactAttemptAction(
   action: () => Promise<void>,
@@ -43,7 +43,7 @@ export function CompactAttemptDock({
   actionsDisabled?: boolean;
 }) {
   const state = useApp((store) => runId ? store.run_attempts[runId] : undefined);
-  const load = useApp((store) => store.loadRunAttempts);
+  const load = useAttemptPolling(runId, pending, state?.selection_phase);
   const select = useApp((store) => store.selectAttempt);
   const open = useApp((store) => store.openAttemptInCanvas);
   const language = useApp((store) => store.ui_language);
@@ -62,18 +62,17 @@ export function CompactAttemptDock({
   const t = (text: string, params?: Record<string, string | number>) =>
     translate(language, text, params);
 
-  useEffect(() => {
-    if (!runId) return;
-    void load(runId);
-    if (!pending) return;
-    const timer = window.setInterval(() => {
-      if (useApp.getState().run_attempts[runId]?.loading) return;
-      void useApp.getState().loadRunAttempts(runId);
-    }, 1800);
-    return () => window.clearInterval(timer);
-  }, [load, pending, runId]);
-
   if (!runId) return null;
+  if (state?.selection?.state === "reconciliation_required") {
+    return (
+      <AttemptReconciliation
+        key={state.selection.idempotency_key}
+        runId={runId}
+        selection={state.selection}
+        disabled={actionsDisabled || publicationActive || state.loading || busy !== null}
+      />
+    );
+  }
   if (!state?.candidates.length) {
     if (!state?.error) return null;
     return (

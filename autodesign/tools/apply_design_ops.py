@@ -1746,17 +1746,27 @@ def _op_set_slide_role(spec_data: dict[str, Any], op: dict[str, Any], *, index: 
 
 def _op_anchor_callout(spec_data: dict[str, Any], op: dict[str, Any], *, index: int) -> dict[str, Any]:
     layer_id = _require_layer_id(op, index=index)
-    node, _container, _idx = _require_layer(spec_data, layer_id, index=index, op=op)
+    node, container, _idx = _require_layer(spec_data, layer_id, index=index, op=op)
     if node.get("kind") != "callout":
         raise _DesignOpError("apply_design_ops.anchor_callout: target must be kind='callout'", index=index, op=op)
     anchor_id = str(op.get("anchor_layer_id") or "").strip()
     if not anchor_id:
         raise _DesignOpError("apply_design_ops.anchor_callout: anchor_layer_id is required", index=index, op=op)
-    _require_layer(spec_data, anchor_id, index=index, op=op)
+    anchor, siblings, _ = _require_layer(spec_data, anchor_id, index=index, op=op)
+    if spec_data.get("artifact_type") == "deck" and (
+        siblings is not container or anchor.get("kind") not in {"image", "table"}
+    ):
+        raise _DesignOpError(
+            "apply_design_ops.anchor_callout: anchor must be an image or table on the same slide",
+            index=index, op=op,
+        )
     node["anchor_layer_id"] = anchor_id
     if "callout_region" in op:
         region = op.get("callout_region")
-        node["callout_region"] = None if region is None else _normalized_bbox(region, index=index, op=op)
+        node["callout_region"] = None if region is None else {
+            **_normalized_bbox(region, index=index, op=op),
+            "space": region.get("space", "anchor"),
+        }
     return _applied(op, layer_id=layer_id)
 
 

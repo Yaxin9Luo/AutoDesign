@@ -16,6 +16,7 @@ Paper2Any's approach.
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,8 @@ from pptx.util import Emu, Pt
 
 from ..schema import SafeZone
 from ._contract import ToolContext
+from ._deck_callouts import Box, Callout, layout_callouts
+from ._deck_tables import MAX_TABLE_COLUMNS, paginate_wide_tables, table_data
 
 
 # 1 pixel at 96 DPI ≈ 9525 EMU. python-pptx accepts Emu(int).
@@ -116,6 +119,31 @@ def _with_legacy_bbox(node: Any, role: str | None) -> Any:
         return node
 
 
+def _slide_callouts(
+    slide: Any, slide_w: int, slide_h: int,
+) -> tuple[list[Callout], list[dict[str, Any]]]:
+    children = getattr(slide, "children", None) or []
+    nodes = [child for child in children if getattr(child, "kind", None) == "callout"]
+    if not nodes:
+        return [], []
+    role = getattr(slide, "role", None) or "content"
+    anchors: dict[str, Box | None] = {}
+    for child in children:
+        layer_id = getattr(child, "layer_id", None)
+        if not layer_id:
+            continue
+        anchors[layer_id] = None
+        if getattr(child, "kind", None) in ("image", "table"):
+            bbox = getattr(_with_legacy_bbox(child, role), "bbox", None)
+            if bbox is not None:
+                anchors[layer_id] = (bbox.x, bbox.y, bbox.w, bbox.h)
+            elif child.kind == "table":
+                anchors[layer_id] = (0, 0, slide_w, slide_h)
+    return layout_callouts(
+        nodes, anchors, getattr(slide, "layer_id", None), slide_w, slide_h,
+    )
+
+
 def _is_title_child(child: Any) -> bool:
     name = (getattr(child, "name", None) or "").lower()
     return getattr(child, "role", None) == "title" or any(
@@ -148,7 +176,7 @@ def _with_section_prefix(child: Any, section_number: str | None) -> Any:
         return child
 
 
-def write_pptx(spec: Any, pptx_path: Path, ctx: ToolContext) -> int:
+def write_pptx(spec: Any, pptx_path: Path, ctx: ToolContext, *, prepared: bool = False) -> int:
     """Walk the slide tree and emit a bbox-positioned .pptx file.
 
     Deck generation is HTML-first. This renderer remains only for explicit
@@ -165,6 +193,8 @@ def write_pptx(spec: Any, pptx_path: Path, ctx: ToolContext) -> int:
 
     blank_layout = prs.slide_layouts[6]  # "Blank" layout — we position everything.
 
+    if not prepared:
+        spec, _ = paginate_wide_tables(spec, ctx)
     slide_count = 0
     for node in (spec.layer_graph or []):
         if getattr(node, "kind", None) != "slide":
@@ -184,6 +214,7 @@ def write_pptx_hybrid(
     *,
     slide_pngs: list[Path],
     export_mode: str = "hybrid",
+    prepared: bool = False,
 ) -> int:
     """Write a frame-first PPTX.
 
@@ -194,6 +225,10 @@ def write_pptx_hybrid(
     canvas = spec.canvas or {}
     slide_w = int(canvas.get("w_px") or DEFAULT_SLIDE_W)
     slide_h = int(canvas.get("h_px") or DEFAULT_SLIDE_H)
+    mode = (export_mode or "hybrid").lower()
+    original = spec
+    if not prepared and mode == "hybrid":
+        spec, _ = paginate_wide_tables(spec, ctx)
     slides = [
         n for n in (getattr(spec, "layer_graph", None) or [])
         if getattr(n, "kind", None) == "slide"
@@ -204,11 +239,18 @@ def write_pptx_hybrid(
     prs.slide_height = Emu(slide_h * PX_TO_EMU)
     blank_layout = prs.slide_layouts[6]
 
-    mode = (export_mode or "hybrid").lower()
+    # Standalone callers supplied backgrounds for the original slides only.
+    # Continuations consist entirely of editable text and table shapes.
+    source_index = {}
+    if original is not spec:
+        sources = [n for n in original.layer_graph if n.kind == "slide"]
+        source_index = {n.layer_id: i for i, n in enumerate(sources)}
 
     for idx, slide_node in enumerate(slides):
         slide = prs.slides.add_slide(blank_layout)
-        if idx < len(slide_pngs) and Path(slide_pngs[idx]).exists():
+        if source_index:
+            idx = source_index.get(slide_node.layer_id, -1)
+        if 0 <= idx < len(slide_pngs) and Path(slide_pngs[idx]).exists():
             slide.shapes.add_picture(
                 str(slide_pngs[idx]),
                 Emu(0), Emu(0),
@@ -251,8 +293,10 @@ def _render_hybrid_overlays(
             if getattr(effective, "bbox", None) is not None:
                 _add_text_frame(slide, effective, slide_w, slide_h)
         elif kind == "table":
-            if getattr(effective, "bbox", None) is not None:
-                _add_table(slide, effective, slide_w, slide_h)
+            _add_table(slide, effective, slide_w, slide_h)
+
+    for callout in _slide_callouts(slide_node, slide_w, slide_h)[0]:
+        _add_callout(slide, callout)
 
     notes = getattr(slide_node, "speaker_notes", None)
     if notes:
@@ -311,6 +355,14 @@ def _default_render_slide(slide: Any, slide_node: Any, slide_w: int,
 
 
 def _render_slide(slide: Any, slide_node: Any, slide_w: int, slide_h: int,
+                  ctx: ToolContext) -> None:
+    _render_slide_content(slide, slide_node, slide_w, slide_h, ctx)
+    # Callouts must remain visible even if their anchor was declared later.
+    for callout in _slide_callouts(slide_node, slide_w, slide_h)[0]:
+        _add_callout(slide, callout)
+
+
+def _render_slide_content(slide: Any, slide_node: Any, slide_w: int, slide_h: int,
                   ctx: ToolContext) -> None:
     """v2.8.1 dispatcher.
 
@@ -445,52 +497,16 @@ def _add_background(slide: Any, node: Any, slide_w: int, slide_h: int) -> None:
     slide.shapes.add_picture(src, left, top, width=width, height=height)
 
 
-def _add_callout(
-    slide: Any, node: Any,
-    placed_anchors: dict[str, tuple[int, int, int, int]],
-    slide_w: int, slide_h: int,
-) -> None:
-    """v2.6 — overlay an annotation shape on top of a sibling picture/table.
-
-    Resolves `node.callout_region` (in slide-pixel coordinates, top-left
-    origin) against optional `node.anchor_layer_id` (looked up in
-    `placed_anchors`). Renders one of three shape styles:
-
-    - "highlight" → MSO_SHAPE.RECTANGLE with no fill, oxblood outline 2px
-    - "circle"    → MSO_SHAPE.OVAL,      no fill, oxblood outline 2px
-    - "label"     → text box w/ thin border + cream fill + Inter 12pt text;
-                    optional thin connector from label center to region
-                    center if `arrow=True`
-
-    All three target the same EMU bbox computed from callout_region. If
-    region is None and anchor exists, uses the whole anchor bbox. If
-    nothing resolves, silent no-op (defensive — callout shouldn't crash
-    a slide that's otherwise fine).
-    """
-    from pptx.dml.color import RGBColor as _RGBColor
+def _add_callout(slide: Any, callout: Callout) -> None:
+    """Overlay the same shape and connector as the HTML frame."""
     from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR_TYPE
 
-    style = (getattr(node, "callout_style", None) or "highlight").lower()
-    region = getattr(node, "callout_region", None)
-    anchor_id = getattr(node, "anchor_layer_id", None)
-    anchor_bbox = placed_anchors.get(anchor_id) if anchor_id else None
-
-    # Compute target EMU bbox.
-    if region is not None:
-        # callout_region is in slide-pixel coords (top-left origin, same
-        # as every other LayerNode bbox in the codebase).
-        cx_emu = Emu(int(region.x) * PX_TO_EMU)
-        cy_emu = Emu(int(region.y) * PX_TO_EMU)
-        cw_emu = Emu(int(region.w) * PX_TO_EMU)
-        ch_emu = Emu(int(region.h) * PX_TO_EMU)
-    elif anchor_bbox is not None:
-        cx_emu, cy_emu, cw_emu, ch_emu = anchor_bbox
-    else:
-        return  # nothing to render
-
-    accent = _RGBColor(0x7F, 0x1D, 0x1D)
-    cream = _RGBColor(0xFA, 0xF7, 0xF0)
-    ink = _RGBColor(0x0F, 0x17, 0x2A)
+    node = callout.node
+    style = getattr(node, "callout_style", None) or "highlight"
+    cx_emu, cy_emu, cw_emu, ch_emu = (Emu(v * PX_TO_EMU) for v in callout.box)
+    accent = RGBColor(0x7F, 0x1D, 0x1D)
+    cream = RGBColor(0xFA, 0xF7, 0xF0)
+    ink = RGBColor(0x0F, 0x17, 0x2A)
 
     if style == "highlight":
         rect = slide.shapes.add_shape(
@@ -512,20 +528,14 @@ def _add_callout(
 
     elif style == "label":
         text = (getattr(node, "callout_text", None) or "").strip()
-        # Label dims — heuristic, ~12pt Inter at ~9px per char + padding.
-        label_w_px = max(80, len(text) * 11 + 24)
-        label_h_px = 36
-        # Try to place to the right of the region; fall back below.
-        slide_right_emu = Emu(slide_w * PX_TO_EMU)
-        right_emu = cx_emu + cw_emu + Emu(8 * PX_TO_EMU)
-        label_w_emu = Emu(label_w_px * PX_TO_EMU)
-        label_h_emu = Emu(label_h_px * PX_TO_EMU)
-        if right_emu + label_w_emu <= slide_right_emu:
-            lx, ly = right_emu, cy_emu
-        else:
-            lx = cx_emu
-            ly = cy_emu + ch_emu + Emu(8 * PX_TO_EMU)
-        tb = slide.shapes.add_textbox(lx, ly, label_w_emu, label_h_emu)
+        if callout.connector:
+            conn = slide.shapes.add_connector(
+                MSO_CONNECTOR_TYPE.STRAIGHT,
+                *(Emu(v * PX_TO_EMU) for v in callout.connector),
+            )
+            conn.line.color.rgb = accent
+            conn.line.width = Emu(PX_TO_EMU)
+        tb = slide.shapes.add_textbox(cx_emu, cy_emu, cw_emu, ch_emu)
         tb.fill.solid()
         tb.fill.fore_color.rgb = cream
         tb.line.color.rgb = accent
@@ -542,23 +552,6 @@ def _add_callout(
         run.font.name = "Inter"
         run.font.size = Pt(12)
         run.font.color.rgb = ink
-
-        # Optional arrow: thin connector from region center to label center.
-        if getattr(node, "arrow", False):
-            region_cx = cx_emu + cw_emu // 2
-            region_cy = cy_emu + ch_emu // 2
-            label_cx = lx + label_w_emu // 2
-            label_cy = ly + label_h_emu // 2
-            try:
-                conn = slide.shapes.add_connector(
-                    MSO_CONNECTOR_TYPE.STRAIGHT,
-                    region_cx, region_cy, label_cx, label_cy,
-                )
-                conn.line.color.rgb = accent
-                conn.line.width = Emu(1 * PX_TO_EMU)
-            except Exception:
-                # Connector not supported on this python-pptx version — skip.
-                pass
 
 
 def _add_picture(slide: Any, node: Any, slide_w: int, slide_h: int) -> None:
@@ -637,58 +630,10 @@ def _add_table(slide: Any, node: Any, slide_w: int, slide_h: int) -> None:
     Optional: `node.col_highlight_rule: list[str]` — per-column "max"
     / "min" / "". When set, the winning row per column is bolded.
     """
-    rows = getattr(node, "rows", None) or []
-    headers = list(getattr(node, "headers", None) or [])
-    col_rule = list(getattr(node, "col_highlight_rule", None) or [])
-    if not rows and not headers:
+    headers, rows, col_rule = table_data(node)
+    n_cols = len(headers)
+    if not n_cols:
         return
-
-    # Promote first row if headers empty.
-    if not headers and rows:
-        headers = [str(c) for c in rows[0]]
-        rows = rows[1:]
-
-    # Normalize all rows to header width (pad / truncate).
-    n_cols = max(len(headers), max((len(r) for r in rows), default=0))
-    if n_cols == 0:
-        return
-    headers = [str(h) for h in headers] + [""] * (n_cols - len(headers))
-    headers = headers[:n_cols]
-    rows = [
-        [str(c) for c in r] + [""] * (n_cols - len(r))
-        for r in rows
-    ]
-    rows = [r[:n_cols] for r in rows]
-
-    # v2.7 — wide-table safety net. Planner.md rule #7 asks the planner
-    # to subset wide tables down to 4-6 cols (deck cells go illegible
-    # past ~8). Two consecutive 2026-04-25 dogfoods produced 12-15 col
-    # tables anyway. Cap rendering at 8 cols, keep first 6, append a
-    # marker so the audience knows columns were dropped. Loud log so
-    # reviews can flag the designer.
-    _WIDE_CAP = 8
-    _WIDE_KEEP = 6
-    if n_cols > _WIDE_CAP:
-        from ..util.logging import log as _wlog
-        original_cols = n_cols
-        _wlog("pptx.table.truncate",
-              layer_id=getattr(node, "layer_id", "?"),
-              original_cols=original_cols, kept_cols=_WIDE_KEEP)
-        headers = headers[:_WIDE_KEEP]
-        rows = [r[:_WIDE_KEEP] for r in rows]
-        n_cols = _WIDE_KEEP
-        # Stuff a marker into the caption so the slide carries evidence.
-        marker = (f" [Truncated: showing {_WIDE_KEEP}/{original_cols} "
-                  f"cols — see paper for full table]")
-        try:
-            cur_cap = (getattr(node, "caption", None) or "").strip()
-            node.caption = (cur_cap + marker).strip() if cur_cap else marker.strip()
-        except (AttributeError, TypeError):
-            pass  # frozen / proxy — best-effort
-
-    # Normalize rule list length.
-    if col_rule:
-        col_rule = col_rule[:n_cols] + [""] * max(0, n_cols - len(col_rule))
 
     # Winner map for bold highlighting. Import here to avoid cycles.
     from ..util.table_png import _compute_winner_rows
@@ -715,6 +660,9 @@ def _add_table(slide: Any, node: Any, slide_w: int, slide_h: int) -> None:
 
     # Font-size autoscale: smaller when the table has many rows.
     body_pt = 18 if n_rows <= 6 else 14 if n_rows <= 12 else 11
+    # Fixed-count decks and annotated tables keep every column in place.
+    if n_cols > MAX_TABLE_COLUMNS:
+        body_pt = min(body_pt, max(10, round(width / PX_TO_EMU / n_cols / 8)))
     header_pt = body_pt + 1
 
     _fill_table_row(table, 0, headers, font_pt=header_pt,
@@ -807,7 +755,8 @@ def _hex_to_rgb(hx: str) -> tuple[int, int, int] | None:
 
 def render_slide_preview_png(slide_node: Any, slide_w: int, slide_h: int,
                              out_path: Path, ctx: ToolContext,
-                             *, hide_editable: bool = False) -> None:
+                             *, hide_editable: bool = False,
+                             callouts: list[Callout] | None = None) -> None:
     """Pillow-render a simplified preview of one slide.
 
     Not pixel-accurate with PowerPoint's renderer — it's an at-a-glance thumb
@@ -833,14 +782,35 @@ def render_slide_preview_png(slide_node: Any, slide_w: int, slide_h: int,
         effective = _with_legacy_bbox(child, role)
         kind = getattr(effective, "kind", None)
         if kind in ("background", "image") or (kind == "table" and not hide_editable):
-            # Tables use their pre-rendered src_path (PIL-drawn PNG) —
-            # ingest_document baked it. PPTX itself holds a live table
-            # shape; this preview just needs a raster for the thumbnail.
             _paste_image(img, effective, slide_w, slide_h, scale)
         elif kind == "text" and not hide_editable:
             _draw_text(img, effective, slide_w, slide_h, scale, ctx)
 
+    if not hide_editable:
+        if callouts is None:
+            callouts = _slide_callouts(slide_node, slide_w, slide_h)[0]
+        for callout in callouts:
+            _draw_callout(img, callout, scale)
     img.save(out_path, format="PNG", optimize=True)
+
+
+def _draw_callout(canvas: Image.Image, callout: Callout, scale: float) -> None:
+    draw = ImageDraw.Draw(canvas)
+    x, y, w, h = (round(v * scale) for v in callout.box)
+    box = (x, y, x + max(1, w) - 1, y + max(1, h) - 1)
+    style = getattr(callout.node, "callout_style", None)
+    accent = "#7f1d1d"
+    if style == "label":
+        if callout.connector:
+            draw.line(tuple(round(v * scale) for v in callout.connector), fill=accent)
+        draw.rectangle(box, fill="#faf7f0", outline=accent)
+        draw.text(
+            (x + 4, y + h // 2), callout.node.callout_text or "", fill="#0f172a",
+            font=ImageFont.load_default(size=max(8, round(16 * scale))), anchor="lm",
+        )
+    else:
+        outline = draw.ellipse if style == "circle" else draw.rectangle
+        outline(box, outline=accent, width=max(1, round(2 * scale)))
 
 
 def _scaled_bbox(bbox: Any, slide_w: int, slide_h: int,
@@ -866,15 +836,24 @@ def _scaled_bbox(bbox: Any, slide_w: int, slide_h: int,
 
 def _paste_image(canvas: Image.Image, node: Any, slide_w: int, slide_h: int,
                  scale: float) -> None:
+    kind = getattr(node, "kind", None)
     src = getattr(node, "src_path", None)
-    if not src or not Path(src).exists():
+    if kind == "table" and (getattr(node, "headers", None) or getattr(node, "rows", None)):
+        # A pre-rendered source image may still contain the original columns.
+        from ..util.table_png import render_table_png
+        headers, rows, rules = table_data(node)
+        src = BytesIO()
+        render_table_png(
+            headers=headers, rows=rows, col_highlight_rule=rules,
+            width_px=max(slide_w, len(headers) * 80), out_path=src,
+        )
+    elif not src or not Path(src).exists():
         return
     try:
         tile = Image.open(src).convert("RGBA")
     except Exception:
         return
-    kind = getattr(node, "kind", None)
-    default_full = kind == "background"
+    default_full = kind in ("background", "table")
     sx, sy, sw, sh = _scaled_bbox(
         getattr(node, "bbox", None), slide_w, slide_h, scale,
         default_full=default_full,

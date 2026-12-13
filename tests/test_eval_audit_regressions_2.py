@@ -21,7 +21,7 @@ from autodesign.evaluator.poster_rubric import DIMENSIONS
 from autodesign.evaluator.quality_rubric import aggregate_final
 from autodesign.evaluator.schema import ArtifactSnapshot
 from autodesign.evaluator.tools import DEFAULT_BENCHMARK_JUDGE_MODEL
-from scripts import poster_quality_eval, poster_quality_loop
+from scripts import ab_judge_prompt, poster_autopilot, poster_quality_eval, poster_quality_loop, score_quality_distribution
 from scripts import run_professional_aesthetics_eval as aesthetics_eval
 from scripts import run_visual_evidence_ab, run_visual_evidence_report
 
@@ -65,6 +65,16 @@ class MissingJudgeNeverRaisesScoreTests(unittest.TestCase):
         report = _aggregate(_judge(2.0, skip={"professional_aesthetics"}))
         self.assertIsNone(report.overall_score_0_100)
         self.assertEqual("incomplete", report.verdict)
+
+    def test_invalid_judge_outputs_are_not_clamped_to_passing_scores(self) -> None:
+        for value in (True, 11, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                judge = _judge(8.0)
+                judge["dimension_scores"]["paper_coverage"]["score_0_10"] = value
+                self.assertIsNone(_aggregate(judge).overall_score_0_100)
+        judge = _judge(8.0)
+        judge["dimension_scores"]["paper_coverage"]["status"] = "error"
+        self.assertIsNone(_aggregate(judge).overall_score_0_100)
 
     def test_mixed_dimension_without_judge_is_marked_needs_judge(self) -> None:
         report = _aggregate(_judge(8.0, skip={"layout_readability"}))
@@ -176,6 +186,27 @@ class SourceBackedRatioTests(unittest.TestCase):
 
 
 class LoopBeforeAfterSymmetryTests(unittest.TestCase):
+    def test_eval_failure_stops_repeat_and_is_not_used_as_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ["--data-dir", tmp, "--set", "s", "--out-dir", tmp, "--no-generate",
+                    "--limit", "1", "--repeat-without-patch", "--max-system-iterations", "2"]
+            with patch.object(poster_quality_loop, "_run_eval", return_value=2) as run, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(2, poster_quality_loop.main(args))
+            run.assert_called_once()
+            progress = json.loads((Path(tmp) / "progress.json").read_text())
+            self.assertIsNone(poster_quality_loop._previous_progress_metrics(progress))
+            brief = (Path(tmp) / "iteration_01" / "system_patch_brief.md").read_text()
+            self.assertIn("--limit 1", brief)
+            self.assertIn("--no-generate", brief)
+
+    def test_autopilot_does_not_publish_decision_after_failed_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(poster_autopilot, "_run_quality_loop", return_value=(Path(tmp), 2)), \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(2, poster_autopilot.main(["--out-dir", tmp]))
+            self.assertFalse((Path(tmp) / "autopilot_decision.json").exists())
+
     def test_identical_metrics_do_not_look_like_a_regression(self) -> None:
         metrics_payload = {
             "eval_set": {"id": "s"},
@@ -243,6 +274,59 @@ class ProfessionalAestheticsCacheTests(unittest.TestCase):
             self.assertEqual([], list(out_dir.glob("candidates/*/poster_quality_report.json")))
             batch = json.loads((out_dir / "professional_aesthetics_batch.json").read_text(encoding="utf-8"))
         self.assertEqual(1, len(batch["failures"]))
+
+    def test_replacing_image_at_same_path_requires_new_judgment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._poster_root(Path(tmp))
+            out_dir = Path(tmp) / "out"
+            self._run(root, out_dir)
+            Image.new("RGB", (20, 20), "blue").save(root / "case1" / "poster.png")
+            self.assertEqual((0, [DEFAULT_BENCHMARK_JUDGE_MODEL]), self._run(root, out_dir))
+            self.assertEqual((0, []), self._run(root, out_dir))
+
+    def test_limit_bounds_calls_when_judgments_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._poster_root(Path(tmp))
+            (root / "case2").mkdir()
+            Image.new("RGB", (20, 20), "blue").save(root / "case2" / "poster.png")
+            result = {"status": "ok", "score_0_10": float("nan")}
+            rc, calls = self._run(root, Path(tmp) / "out", "--limit", "1", result=result)
+            self.assertEqual((1, [DEFAULT_BENCHMARK_JUDGE_MODEL]), (rc, calls))
+
+
+class JudgeScriptTests(unittest.TestCase):
+    def test_ab_prompt_help_exits_before_discovery_or_scoring(self) -> None:
+        with patch.object(ab_judge_prompt, "_discover_poster_dirs") as discover, \
+                redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as exit_info:
+            ab_judge_prompt.main(["--help"])
+        self.assertEqual(0, exit_info.exception.code)
+        discover.assert_not_called()
+
+    def test_ab_prompt_restores_prompts_and_handles_incomplete_pairs(self) -> None:
+        prompts = ab_judge_prompt.T._VLM_JUDGE_SYSTEM, ab_judge_prompt.T._VLM_JUDGE_USER
+        sample = [("ai_ml_existing_20/vit", Path("poster.png"), "paper")]
+        with patch.object(ab_judge_prompt, "_discover_poster_dirs", return_value=sample), \
+                patch.object(ab_judge_prompt, "score_one", side_effect=[{"overall": 85}, {"overall": None}]), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(1, ab_judge_prompt.main([]))
+        self.assertIn("Complete pairs: 0/1", output.getvalue())
+        self.assertEqual(prompts, (ab_judge_prompt.T._VLM_JUDGE_SYSTEM, ab_judge_prompt.T._VLM_JUDGE_USER))
+
+    def test_quality_distribution_identifies_judge_and_excludes_failed_scores(self) -> None:
+        script = score_quality_distribution
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "report.html"
+            result = {"overall": None, "verdict": "incomplete", "dims": {}}
+            with patch.object(sys, "argv", ["prog"]), \
+                    patch.object(script, "OUT", out), \
+                    patch.object(script.tempfile, "mkdtemp", return_value=tmp), \
+                    patch.object(script, "_discover_poster_dirs", return_value=[]), \
+                    patch.object(script, "score_one", return_value=result), redirect_stdout(io.StringIO()):
+                self.assertEqual(1, script.main())
+            self.assertIn(DEFAULT_BENCHMARK_JUDGE_MODEL, out.read_text(encoding="utf-8"))
+            records = json.loads((Path(tmp) / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual(DEFAULT_BENCHMARK_JUDGE_MODEL, records[0]["judge_model"])
+            self.assertEqual(script.VLM_PROMPT_FINGERPRINT, records[0]["vlm_prompt_fingerprint"])
 
 
 class VisualEvidenceHelpMakesNoCallsTests(unittest.TestCase):

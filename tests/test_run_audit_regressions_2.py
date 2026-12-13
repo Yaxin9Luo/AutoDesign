@@ -17,6 +17,7 @@ from autodesign.attempt_candidates import (
 )
 from autodesign.attempt_selection import (
     promote_pending_selection,
+    reconcile_attempt_selection,
     request_attempt_selection,
     transition_selection,
 )
@@ -161,8 +162,45 @@ class InterruptedPromotionTests(unittest.TestCase):
                 promoter=lambda _ctx, chosen: calls.append(chosen.candidate_id),
             )
 
-            self.assertEqual(outcome, "in_progress")
+            self.assertEqual(outcome, "reconciliation_required")
+            self.assertEqual(load_selection_journal(run_dir).state, outcome)
             self.assertEqual(calls, [])
+
+    def test_late_commit_supersedes_manual_absence_without_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            run_dir, candidate, ctx = self._selected_run(Path(raw))
+            journal = load_selection_journal(run_dir)
+            transition_selection(run_dir, "promoting")
+            (run_dir / "final").mkdir(exist_ok=True)
+            (run_dir / "final/index.html").write_text("already published")
+            outcome = promote_pending_selection(ctx, promoter=lambda *_: self.fail("replayed"))
+            self.assertEqual(outcome, "reconciliation_required")
+            identity = {
+                "run_id": journal.run_id,
+                "candidate_id": candidate.candidate_id,
+                "candidate_sha256": candidate.source_sha256,
+                "idempotency_key": journal.idempotency_key,
+                "artifact_id": "art_existing",
+                "phase": "committed",
+            }
+
+            def confirm_absence():
+                return reconcile_attempt_selection(
+                    run_dir=run_dir, attempt=candidate.attempt,
+                    expected_candidate_sha256=candidate.source_sha256,
+                    idempotency_key=journal.idempotency_key,
+                    decision="not_delivered", delivery_present=lambda _: False,
+                    writable_guard=lambda: None,
+                )
+
+            write_selection_adapter_transaction(run_dir, {**identity, "idempotency_key": "other"})
+            with self.assertRaisesRegex(ValueError, "different selection"):
+                confirm_absence()
+            write_selection_adapter_transaction(run_dir, identity)
+            resolved = confirm_absence()
+            self.assertEqual(resolved.state, "complete")
+            self.assertEqual(resolved.artifact_id, "art_existing")
+            self.assertEqual(promote_pending_selection(ctx, promoter=lambda *_: self.fail("replayed")), "complete")
 
 
 class RunControlUnknownRunTests(unittest.TestCase):

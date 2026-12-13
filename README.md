@@ -140,8 +140,8 @@ the repository and runs are written to its `out/`, so a non-editable
 ```bash
 uv sync
 uv run python scripts/install_playwright_browsers.py
-cd runtime/video && npm ci --omit=dev
-cd ../../web && npm install
+npm --prefix runtime/video ci --omit=dev
+npm --prefix web ci
 ```
 
 Configure provider keys in `.env` or enter them in the Web UI Settings drawer.
@@ -532,6 +532,16 @@ harnesses, refinement workflows, evaluators, and artifact capabilities.
 The Web UI provides Paper All-in-One generation, model and provider settings,
 progress streaming, cancel and retry, server-backed history, and direct editing
 for supported HTML-first artifacts.
+
+Downloads save pending edits first. If delivery stops before confirmation,
+check the selected attempt and confirm whether it arrived. Only a confirmed
+absence enables a retry. Use **Check status** to reconnect to an existing
+OpenResearch job without resubmitting it.
+
+The server keeps settled jobs in memory for at least 24 hours by default.
+Set `AUTODESIGN_JOB_RETENTION_HOURS` to a positive whole number of hours to
+change this window. In-memory retry details can expire or disappear on restart.
+This cleanup preserves saved artifacts, results and history on disk.
 
 Start the interactive CLI with:
 

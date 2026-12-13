@@ -16,7 +16,7 @@ if str(_REPO) not in sys.path:
 
 from autodesign.evaluator.protocol import VLM_PROMPT_FINGERPRINT  # noqa: E402
 from autodesign.evaluator.tools import DEFAULT_BENCHMARK_JUDGE_MODEL, tool_vlm_judge  # noqa: E402
-from autodesign.util.io import atomic_write_json  # noqa: E402
+from autodesign.util.io import atomic_write_json, sha256_file  # noqa: E402
 
 
 def _safe_name(value: str) -> str:
@@ -59,21 +59,32 @@ def _judge_failure(result: dict[str, Any]) -> str | None:
     status = str(result.get("status") or "ok")
     if status != "ok":
         return f"judge status {status}: {result.get('error') or 'no score'}"
-    if not isinstance(result.get("score_0_10"), (int, float)):
-        return "judge returned no numeric score_0_10"
+    score = result.get("score_0_10")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 10:
+        return "judge returned an invalid score_0_10"
+    if result.get("dimension", "professional_aesthetics") != "professional_aesthetics":
+        return "judge returned a different dimension"
     return None
 
 
-def _reusable_report(report_path: Path, *, judge_model: str) -> bool:
-    """A cached report is reused only when the same judge and prompt produced it."""
+def _reusable_report(report_path: Path, *, judge_model: str, artifact_sha256: str) -> bool:
+    """Only reuse a successful judgment of the same image, model and prompt."""
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    if not isinstance(report, dict):
+        return False
+    dims = report.get("dimensions")
     return (
-        isinstance(report, dict)
+        report.get("artifact_sha256") == artifact_sha256
         and report.get("judge_model") == judge_model
         and report.get("vlm_prompt_fingerprint") == VLM_PROMPT_FINGERPRINT
+        and isinstance(dims, list)
+        and len(dims) == 1
+        and isinstance(dims[0], dict)
+        and dims[0].get("id") == "professional_aesthetics"
+        and _judge_failure(dims[0]) is None
     )
 
 
@@ -83,6 +94,7 @@ def _write_candidate_report(
     root_name: str,
     case: str,
     image: Path,
+    artifact_sha256: str,
     paper: Path | None,
     result: dict[str, Any],
     judge_model: str,
@@ -126,6 +138,7 @@ def _write_candidate_report(
         "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
         "candidate_name": candidate_name,
         "artifact": str(image.resolve()),
+        "artifact_sha256": artifact_sha256,
         "paper": str(paper.resolve()) if paper else None,
         "overall_score_0_100": None,
         "gate_triggered": False,
@@ -160,14 +173,17 @@ def main() -> int:
                 continue
             candidate_name = f"{root_name}_{case}" if root_name else case
             report_path = args.out_dir / "candidates" / _safe_name(candidate_name) / "poster_quality_report.json"
-            if report_path.exists() and not args.force and _reusable_report(report_path, judge_model=judge_model):
-                completed += 1
-                continue
-            if args.limit is not None and completed >= args.limit:
+            if args.limit is not None and completed + len(failures) >= args.limit:
                 break
-            paper = _paper_for(case, args.paper_root.expanduser().resolve() if args.paper_root else None)
-            print(f"[{completed + 1}] judging {candidate_name} -> {image}", flush=True)
             try:
+                artifact_sha256 = sha256_file(image)
+                if not args.force and _reusable_report(
+                    report_path, judge_model=judge_model, artifact_sha256=artifact_sha256,
+                ):
+                    completed += 1
+                    continue
+                paper = _paper_for(case, args.paper_root.expanduser().resolve() if args.paper_root else None)
+                print(f"[{completed + len(failures) + 1}] judging {candidate_name} -> {image}", flush=True)
                 result = tool_vlm_judge(
                     dimension="professional_aesthetics",
                     image=image,
@@ -186,6 +202,7 @@ def main() -> int:
                     root_name=root_name,
                     case=case,
                     image=image,
+                    artifact_sha256=artifact_sha256,
                     paper=paper,
                     result=result,
                     judge_model=judge_model,

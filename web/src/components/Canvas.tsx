@@ -924,6 +924,7 @@ function CanvasToolbar({
   const designFocus = useApp((s) => s.design_focus_mode);
   const toggleDesignFocus = useApp((s) => s.toggleDesignFocusMode);
   const submitOpenResearchProject = useApp((s) => s.submitOpenResearchProject);
+  const checkOpenResearchStatus = useApp((s) => s.checkOpenResearchStatus);
   const currentConversation = useApp((s) => s.conversations[s.current_conversation_id]);
   const language = useApp((s) => s.ui_language);
   const t = (text: string) => translate(language, text);
@@ -951,6 +952,7 @@ function CanvasToolbar({
   const hasUnsaved = hasPendingEditsPayload(activeEdits);
   const research = art?.openresearch;
   const researchHref = openResearchResultHref(research);
+  const submitting = research?.status === "running" && !research.polling_paused;
   const researchLabel = t(openResearchStatusLabel(research));
   const researchMessage = openResearchStatusMessage(research);
   const needsPaperId = openResearchNeedsPaperId(research);
@@ -1108,14 +1110,16 @@ function CanvasToolbar({
           </a>
         ) : (
           <button
-            onClick={() => void submitOpenResearchProject(art.artifact_id)}
-            disabled={research?.status === "running" || needsPaperId}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border border-ink-300/75 bg-paper/80 px-2.5 text-[10px] font-medium uppercase text-ink-700 transition hover:border-ink-500 hover:bg-white hover:text-ink-900 disabled:opacity-60 ${research?.status === "running" ? "disabled:cursor-wait" : ""} ${needsPaperId ? "disabled:cursor-not-allowed" : ""} ${research?.status === "error" ? "text-amber-700" : ""}`}
+            onClick={() => void (research?.polling_paused
+              ? checkOpenResearchStatus(art.artifact_id)
+              : submitOpenResearchProject(art.artifact_id))}
+            disabled={submitting || needsPaperId}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border border-ink-300/75 bg-paper/80 px-2.5 text-[10px] font-medium uppercase text-ink-700 transition hover:border-ink-500 hover:bg-white hover:text-ink-900 disabled:opacity-60 ${submitting ? "disabled:cursor-wait" : ""} ${needsPaperId ? "disabled:cursor-not-allowed" : ""} ${research?.status === "error" ? "text-amber-700" : ""}`}
             style={{ letterSpacing: "0.14em" }}
             title={
-              research?.status === "running"
+              submitting
                 ? t("OpenResearch project is submitting")
-                : researchMessage || t("Submit to OpenResearch")
+                : researchMessage || (research?.polling_paused ? researchLabel : t("Submit to OpenResearch"))
             }
           >
             <I.Report width={12} height={12} />

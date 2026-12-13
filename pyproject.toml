@@ -58,4 +58,5 @@ testpaths = ["tests"]
 include = ["autodesign*"]
 
 [tool.setuptools.package-data]
+"autodesign.util" = ["artifact_intent.json"]
 "autodesign.evaluator" = ["assets/*.json"]

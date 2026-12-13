@@ -23,6 +23,7 @@ from .util.browser_render import (
     screenshot_deck_slides,
     screenshot_html,
 )
+from .util.css_declaration_transform import parse_inline_style
 from .util.editable_html import ensure_editable_html_contract
 from .util.io import atomic_write_json, sha256_file
 from .util.math_typesetting import ensure_poster_katex_document
@@ -356,8 +357,12 @@ def _apply_authored_paper_poster_edits(
         max_edge=settings.poster_preview_max_edge,
         timeout_ms=30_000,
     )
-    if browser_result.warnings and (source_path.parent / "preview.png").is_file():
-        shutil.copy2(source_path.parent / "preview.png", preview_path)
+    if not preview_path.is_file() or not preview_path.stat().st_size:
+        raise ArtifactEditJobError({
+            "code": "artifact_edit_render_failed",
+            "message": "Edited poster preview was not produced.",
+            "warnings": browser_result.warnings,
+        })
     restored = _html_edit_manifest_ids(edits)
     atomic_write_json(work_dir / "authored_poster_edit_manifest.pending.json", {
         "artifact_type": "poster",
@@ -587,7 +592,7 @@ def _authored_paper_poster_size(path: Path) -> tuple[int, int]:
     height = _positive_int(root.get("data-h"))
     if width and height:
         return width, height
-    style = _style_map(str(root.get("style") or ""))
+    style = parse_inline_style(str(root.get("style") or ""))
     width = _positive_int(str(style.get("width") or "").removesuffix("px"))
     height = _positive_int(str(style.get("height") or "").removesuffix("px"))
     if width and height:
@@ -600,18 +605,9 @@ def _authored_paper_poster_size(path: Path) -> tuple[int, int]:
 def _positive_int(value: Any) -> int | None:
     try:
         parsed = int(float(str(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return parsed if parsed > 0 else None
-
-
-def _style_map(raw: str) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for declaration in raw.split(";"):
-        key, separator, value = declaration.partition(":")
-        if separator:
-            result[key.strip().lower()] = value.strip()
-    return result
 
 
 def _css_px_for_selector(text: str, selector: str, property_name: str) -> int | None:

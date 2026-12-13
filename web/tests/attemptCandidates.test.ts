@@ -91,3 +91,21 @@ test("an attempt draft is editing only while its Canvas is open", () => {
     false,
   );
 });
+
+test("uncertain delivery keeps its original identity and prevents another publication", () => {
+  const selection = {
+    candidate_id: candidate.candidate_id,
+    source_attempt: 1,
+    candidate_sha256: candidate.source_sha256,
+    idempotency_key: "original",
+    state: "reconciliation_required",
+    delivery_present: false,
+  };
+  const state = normalizeRunAttemptState({ run_id: "run-1", candidates: [candidate], selection });
+  assert.equal(state.selection_phase, "reconciliation_required");
+  assert.equal(state.selection?.candidate_sha256, candidate.source_sha256);
+  assert.equal(state.selection?.idempotency_key, "original");
+  assert.equal(state.selection?.delivery_present, false);
+  assert.equal(candidateAction(candidate, state.selection_phase, false), "disabled");
+  assert.equal(candidateAction(candidate, state.selection_phase, true), "disabled");
+});

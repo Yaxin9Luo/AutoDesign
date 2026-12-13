@@ -22,6 +22,7 @@ import os
 import sys
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
 from contextvars import ContextVar
@@ -48,7 +49,10 @@ _redaction_values_var: ContextVar[tuple[str, ...]] = ContextVar(
 _events_lock = threading.Lock()
 # Per event file: (stat signature after our last write, last seq, events by id).
 # Lets an append skip re-reading the whole file when nobody else wrote to it.
-_event_file_cache: dict[str, tuple[tuple[int, int, int, int], int, dict[str, dict[str, Any]]]] = {}
+# A long-lived web process sees many completed runs. Older indexes can be
+# reconstructed from disk without losing sequence or deduplication state.
+_EVENT_FILE_CACHE_LIMIT = 32
+_event_file_cache: OrderedDict[str, tuple[tuple[int, int, int, int], int, dict[str, dict[str, Any]]]] = OrderedDict()
 
 
 def log(event: str, **kw: Any) -> None:
@@ -194,6 +198,9 @@ def append_jsonl_event(
                 signature = _stat_signature(destination)
                 if signature[1] == valid_bytes + len(line):
                     _event_file_cache[key] = (signature, sequence, events_by_id)
+                    _event_file_cache.move_to_end(key)
+                    if len(_event_file_cache) > _EVENT_FILE_CACHE_LIMIT:
+                        _event_file_cache.popitem(last=False)
                 else:
                     _event_file_cache.pop(key, None)
                 return canonical

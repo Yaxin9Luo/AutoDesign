@@ -52,15 +52,9 @@ from ..run_control import CancellationToken, RunCancelled
 from ..util.io import atomic_write_json, sha256_file
 from ..util.design_spec_fingerprint import design_spec_sha256
 from ..util.logging import log
+from ..video_runtime import find_hyperframes_binary
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_HYPERFRAMES_BIN = (
-    _REPO_ROOT / "runtime" / "video" / "node_modules" / ".bin" / "hyperframes"
-)
-_DEVELOPMENT_HYPERFRAMES_BIN = (
-    _REPO_ROOT / "web" / "node_modules" / ".bin" / "hyperframes"
-)
 _KOKORO_CACHE_ASSETS = {
     "models/kokoro-v1.0.onnx": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
     "voices/voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
@@ -97,16 +91,7 @@ def _rendered_duration_contract_error(
 
 
 def resolve_hyperframes_binary() -> Path:
-    configured = str(os.getenv("AUTODESIGN_HYPERFRAMES_BIN") or "").strip()
-    candidates = [
-        Path(configured).expanduser() if configured else None,
-        _HYPERFRAMES_BIN,
-        _DEVELOPMENT_HYPERFRAMES_BIN,
-    ]
-    binary = next(
-        (candidate for candidate in candidates if candidate and candidate.is_file()),
-        None,
-    )
+    binary, _ = find_hyperframes_binary()
     if binary is None:
         raise FileNotFoundError(
             "pinned HyperFrames CLI is missing; run `autodesign setup`"

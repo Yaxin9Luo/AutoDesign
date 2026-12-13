@@ -41,13 +41,21 @@ DESIGNER_AUTHOR_TIMEOUT="${DESIGNER_AUTHOR_TIMEOUT:-3600}"
 DESIGNER_AUTHOR_MAX_ATTEMPTS="${DESIGNER_AUTHOR_MAX_ATTEMPTS:-12}"
 
 usage() {
-  sed -n '1,27p' "$0" >&2
+  sed -n '/^# Usage:/,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 MODE="run"
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  usage
+  exit 0
+fi
 if [[ "${1:-}" == "resume" || "${1:-}" == "stop" ]]; then
   MODE="$1"
   shift
+fi
+if [[ "$#" -gt 1 || "${1:-}" == -* || ( "$MODE" != "run" && -z "${1:-${BATCH_DIR:-}}" ) ]]; then
+  usage >&2
+  exit 2
 fi
 
 if [[ -n "${1:-}" ]]; then
@@ -56,15 +64,21 @@ else
   BATCH_DIR="${BATCH_DIR:-$REPO/out/eva_poster_batches/$(date +%Y%m%d-%H%M%S)-evadata-all-cvpr-4x}"
 fi
 
-case "$MODE" in
-  run|resume|stop) ;;
-  *)
-    usage
-    exit 2
-    ;;
-esac
-
 cd "$REPO"
+
+if [[ "$MODE" != "run" && ! -d "$BATCH_DIR" ]]; then
+  echo "Batch directory not found: $BATCH_DIR" >&2
+  exit 2
+fi
+if [[ "$MODE" == "stop" ]]; then
+  touch "$BATCH_DIR/STOP"
+  echo "Stop requested: $BATCH_DIR/STOP"
+  exit 0
+fi
+if [[ ! "$CONCURRENCY" =~ ^[1-9][0-9]*$ || ! "$LIMIT" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "CONCURRENCY must be a positive integer and LIMIT a non-negative integer." >&2
+  exit 2
+fi
 
 if [[ -x "$REPO/.venv/bin/python3" ]]; then
   BATCH_PYTHON="$REPO/.venv/bin/python3"
@@ -111,13 +125,6 @@ PY
 
 resolve_planner_cmd
 
-if [[ "$MODE" == "stop" ]]; then
-  mkdir -p "$BATCH_DIR"
-  touch "$BATCH_DIR/STOP"
-  echo "Stop requested: $BATCH_DIR/STOP"
-  exit 0
-fi
-
 mkdir -p "$BATCH_DIR"/{commands,logs,status,links,tmp}
 STOP_FILE="$BATCH_DIR/STOP"
 RUNNER_LOCK="$BATCH_DIR/.runner.lock"
@@ -151,15 +158,6 @@ trap cleanup EXIT
 
 # Re-running the script is the resume path, so clear an old STOP marker.
 rm -f "$STOP_FILE"
-rm -f "$BATCH_DIR/status/"*.running 2>/dev/null || true
-if [[ "$MODE" == "resume" && "$RETRY_FAILED" == "1" && "$FORCE" != "1" ]]; then
-  failed_history_dir="$BATCH_DIR/tmp/failed_history/$(date +%Y%m%d-%H%M%S)"
-  mkdir -p "$failed_history_dir"
-  for failed_status in "$BATCH_DIR"/status/*.failed; do
-    [[ -e "$failed_status" ]] || continue
-    mv "$failed_status" "$failed_history_dir/$(basename "$failed_status")"
-  done
-fi
 mkdir -p "$(dirname "$ACTIVE_FILE")"
 printf '%s\n' "$BATCH_DIR" > "$ACTIVE_FILE"
 
@@ -313,10 +311,6 @@ configure_env() {
 
 }
 
-shell_quote() {
-  printf '%q' "$1"
-}
-
 command_line_for() {
   local paper_pdf="$1"
   printf 'uv --cache-dir %q run python -m autodesign.cli run --from-file %q --template %q --designer-author external --designer-author-harness %q --designer-author-cmd %q --designer-author-timeout %q --designer-author-max-attempts %q' \
@@ -388,14 +382,29 @@ with path.open("a", encoding="utf-8") as fh:
 PY
 }
 
-is_done() {
-  local task_id="$1"
-  [[ "$FORCE" != "1" && -f "$BATCH_DIR/status/$task_id.done" ]]
-}
-
-should_skip_failed() {
-  local task_id="$1"
-  [[ "$FORCE" != "1" && "$RETRY_FAILED" != "1" && -f "$BATCH_DIR/status/$task_id.failed" ]]
+prepare_retries() {
+  # Archive once at startup. Ignoring .done in each queue scan would keep
+  # selecting the same task after a successful forced rerun.
+  local marker task_id link history=""
+  for marker in "$BATCH_DIR"/status/*.{running,failed,done}; do
+    [[ -f "$marker" ]] || continue
+    if [[ "$FORCE" != "1" ]]; then
+      [[ "$marker" != *.done ]] || continue
+      if [[ "$marker" == *.failed && ( "$MODE" != "resume" || "$RETRY_FAILED" != "1" ) ]]; then
+        continue
+      fi
+    fi
+    if [[ -z "$history" ]]; then
+      history="$(mktemp -d "$BATCH_DIR/tmp/retry_history.XXXXXXXX")"
+    fi
+    task_id="$(basename "${marker%.*}")"
+    mv "$marker" "$history/"
+    for link in "$BATCH_DIR/links/$task_id" "$BATCH_DIR/links/$task_id"-*; do
+      if [[ -L "$link" ]]; then
+        mv "$link" "$history/"
+      fi
+    done
+  done
 }
 
 link_artifacts() {
@@ -486,18 +495,16 @@ run_one() {
   local paper_pdf="$5"
   local log_path="$BATCH_DIR/logs/$task_id.log"
   local cmd_path="$BATCH_DIR/commands/$task_id.sh"
-  local started epoch_started
+  local started="$6" epoch_started
 
   if [[ -z "$idx" || -z "$task_id" || -z "$category" || -z "$paper_slug" || -z "$paper_pdf" || ! -f "$paper_pdf" ]]; then
     append_jsonl "$STATUS_JSONL" event=skip_invalid_task task_id="$task_id" category="$category" paper_slug="$paper_slug" paper_pdf="$paper_pdf"
+    rm -f "$BATCH_DIR/status/$task_id.running"
     return 0
   fi
 
-  started="$(date '+%Y-%m-%dT%H:%M:%S')"
   epoch_started="$(date +%s)"
   append_jsonl "$STATUS_JSONL" event=start task_id="$task_id" category="$category" paper_slug="$paper_slug"
-  write_status_json "$BATCH_DIR/status/$task_id.running" \
-    index="$idx" task_id="$task_id" category="$category" paper_slug="$paper_slug" paper_pdf="$paper_pdf" started_at="$started"
 
   command_line_for "$paper_pdf" > "$cmd_path"
   chmod +x "$cmd_path"
@@ -555,7 +562,7 @@ run_one() {
   if [[ -n "$run_dir" && -f "$final_dir/poster.html" && -f "$final_dir/preview.png" ]]; then
     state="succeeded"
     link_artifacts "$task_id" "$run_dir"
-    rm -f "$BATCH_DIR/status/$task_id.failed" "$BATCH_DIR/status/$task_id.running"
+    rm -f "$BATCH_DIR/status/$task_id.failed"
     write_status_json "$BATCH_DIR/status/$task_id.done" \
       index="$idx" task_id="$task_id" category="$category" paper_slug="$paper_slug" paper_pdf="$paper_pdf" \
       state="$state" exit_code="$rc" process_exit_code="$rc" terminal_status="$terminal_status" started_at="$started" finished_at="$finished" \
@@ -569,15 +576,15 @@ run_one() {
       link_artifacts "$task_id" "$run_dir"
       failed_candidate_preview="$(link_failed_candidate_artifacts "$task_id" "$run_dir")"
     fi
-    rm -f "$BATCH_DIR/status/$task_id.done" "$BATCH_DIR/status/$task_id.running"
+    rm -f "$BATCH_DIR/status/$task_id.done"
     write_status_json "$BATCH_DIR/status/$task_id.failed" \
       index="$idx" task_id="$task_id" category="$category" paper_slug="$paper_slug" paper_pdf="$paper_pdf" \
       state="$state" exit_code="$rc" process_exit_code="$rc" terminal_status="$terminal_status" started_at="$started" finished_at="$finished" \
       duration_seconds="$duration" log_path="$log_path" command_path="$cmd_path" run_dir="$run_dir" \
       failed_candidate_preview="$failed_candidate_preview"
   fi
+  rm -f "$BATCH_DIR/status/$task_id.running"
   append_jsonl "$STATUS_JSONL" event=finish task_id="$task_id" state="$state" exit_code="$rc" run_dir="$run_dir"
-  rebuild_index
 }
 
 running_count() {
@@ -597,6 +604,10 @@ reconcile_status_records() {
     [[ -e "$running" ]] || continue
     task_id="$(basename "$running" .running)"
     [[ -n "$task_id" ]] || continue
+    if [[ -f "$BATCH_DIR/status/$task_id.done" || -f "$BATCH_DIR/status/$task_id.failed" ]]; then
+      rm -f "$running"
+      continue
+    fi
     poster="$BATCH_DIR/links/$task_id-poster.html"
     preview="$BATCH_DIR/links/$task_id-preview.png"
     run_link="$BATCH_DIR/links/$task_id"
@@ -739,7 +750,6 @@ PY
 
 rebuild_index() {
   local total done failed running pending
-  reconcile_status_records
   total="$(awk -F '\t' 'NF >= 5 && $1 != "" && $2 != "" && $5 != "" { count++ } END { print count + 0 }' "$TASKS_TSV")"
   done="$(count_files '*.done')"
   failed="$(count_files '*.failed')"
@@ -800,9 +810,9 @@ with tasks.open("r", encoding="utf-8", newline="") as fh:
             continue
         if not Path(paper_pdf).is_file():
             continue
-        if (status_dir / f"{task_id}.done").exists():
-            continue
         if (status_dir / f"{task_id}.running").exists():
+            continue
+        if (status_dir / f"{task_id}.done").exists():
             continue
         if (status_dir / f"{task_id}.failed").exists():
             continue
@@ -814,6 +824,10 @@ PY
 main() {
   configure_env
   init_tasks
+  # Reconcile interrupted workers before requeuing them. Active workers own
+  # their markers and the parent alone publishes the shared index.
+  reconcile_status_records
+  prepare_retries
   rebuild_index
   echo "Batch dir: $BATCH_DIR"
   echo "Tasks: $(wc -l < "$TASKS_TSV" | tr -d ' ')"
@@ -839,7 +853,7 @@ main() {
       break
     fi
 
-    local next_task idx task_id category paper_slug paper_pdf
+    local next_task idx task_id category paper_slug paper_pdf started
     next_task="$(next_pending_task)"
     if [[ -z "$next_task" ]]; then
       if [[ "$(running_count)" -eq 0 ]]; then
@@ -851,10 +865,14 @@ main() {
     fi
 
     IFS=$'\t' read -r idx task_id category paper_slug paper_pdf <<< "$next_task"
+    # Claim the task before the next queue scan, even if the worker starts slowly.
+    started="$(date '+%Y-%m-%dT%H:%M:%S')"
+    write_status_json "$BATCH_DIR/status/$task_id.running" \
+      index="$idx" task_id="$task_id" category="$category" paper_slug="$paper_slug" paper_pdf="$paper_pdf" started_at="$started"
     # Keep planner/Codex subprocess stdin away from the task queue file.
     # Some external author commands read stdin, which can otherwise consume
     # subsequent TSV rows from this loop and skip papers.
-    run_one "$idx" "$task_id" "$category" "$paper_slug" "$paper_pdf" < /dev/null &
+    run_one "$idx" "$task_id" "$category" "$paper_slug" "$paper_pdf" "$started" < /dev/null &
     sleep 1
   done
 

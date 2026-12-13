@@ -5,6 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from PIL import Image
+
+from autodesign.evaluator.benchmark_evidence import BENCHMARK_REVISION, JUDGE_IMAGE_NAME, REQUIRED_DETECTORS
+from autodesign.util.io import sha256_file
 from scripts.build_small_subset_eval_report import (
     _compatible_vlm_provenance,
     _load_records,
@@ -25,6 +29,31 @@ DIMENSION_IDS = (
 )
 
 
+def _evidence(report_path: Path) -> tuple[dict, dict]:
+    image = report_path.parent / JUDGE_IMAGE_NAME
+    Image.new("RGB", (20, 10), "blue").save(image)
+    evidence = {
+        "benchmark_revision": BENCHMARK_REVISION,
+        "judge_input_path": image.name,
+        "judge_input_sha256": sha256_file(image),
+        "detector_status": REQUIRED_DETECTORS,
+    }
+    return evidence, {**evidence, "judge_input_path": str(image)}
+
+
+def _dimension(dimension: str, score: float) -> dict:
+    data = {"id": dimension, "score_0_10": score, "status": "ok"}
+    if dimension == "basic_layout_integrity":
+        data["metrics"] = {
+            "status": "ok", "available": True,
+            "detector_coverage": {
+                "ocr_status": "ok", "cv_status": "ok", "blind": False,
+                "reduced_confidence_reasons": [],
+            },
+        }
+    return data
+
+
 class SmallSubsetEvalReportTest(unittest.TestCase):
     def test_report_size_is_derived_from_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -40,7 +69,9 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                 artifact.write_bytes(b"poster")
                 report = suite / "systems" / system["key"] / "case" / "poster_quality_report.json"
                 report.parent.mkdir(parents=True)
+                evidence, row_evidence = _evidence(report)
                 report.write_text(json.dumps({
+                    **evidence,
                     "eval_protocol": "posterbench-final",
                     "evaluator_fingerprint": "sha256:" + "a" * 64,
                     "source_evaluator_fingerprint": "sha256:" + "c" * 64,
@@ -50,7 +81,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                     "overall_score_0_100": 60.0 + index,
                     "verdict": "revise",
                     "dimensions": [
-                        {"id": dimension, "score_0_10": 6.0 + index / 10.0}
+                        _dimension(dimension, 6.0 + index / 10.0)
                         for dimension in DIMENSION_IDS
                     ],
                     "findings": [],
@@ -59,6 +90,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                 }))
                 summary = suite / "systems" / system["key"] / "benchmark_summary.json"
                 summary.write_text(json.dumps({
+                    "benchmark_revision": BENCHMARK_REVISION,
                     "eval_protocol": "posterbench-final",
                     "evaluator_fingerprint": "sha256:" + "a" * 64,
                     "vlm_prompt_fingerprint": "sha256:" + "b" * 64,
@@ -74,6 +106,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                     }},
                     "records": [{
                     "status": "scored",
+                    **row_evidence,
                     "officially_eligible": True,
                     "system": "test-system",
                     "case": "paper",
@@ -127,6 +160,14 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "verdict disagrees"):
                 _load_records(suite, manifest)
 
+            stale_summary["records"][0]["verdict"] = "revise"
+            stale_summary["records"] *= 2
+            stale_summary_path.write_text(json.dumps(stale_summary), encoding="utf-8")
+            systems[0]["items"] = 2
+            items.append({**items[0], "case": "second-paper"})
+            with self.assertRaisesRegex(ValueError, "duplicate scored case"):
+                _load_records(suite, manifest)
+
         self.assertEqual(len(records), 2)
         self.assertIn("Small Subset 2 系统海报评测", rendered)
         self.assertIn("2 张海报", rendered)
@@ -153,7 +194,9 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
             artifact.write_bytes(b"poster")
             report_path = suite / "systems" / key / "case" / "poster_quality_report.json"
             report_path.parent.mkdir(parents=True)
+            evidence, row_evidence = _evidence(report_path)
             report_path.write_text(json.dumps({
+                **evidence,
                 "eval_protocol": "posterbench-final",
                 "evaluator_fingerprint": "sha256:" + "a" * 64,
                 "source_evaluator_fingerprint": "sha256:" + "c" * 64,
@@ -164,13 +207,14 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                 "overall_score_0_100": 60.0,
                 "verdict": "revise",
                 "dimensions": [
-                    {"id": dimension, "score_0_10": 6.0}
+                    _dimension(dimension, 6.0)
                     for dimension in DIMENSION_IDS
                 ],
                 "findings": [],
             }), encoding="utf-8")
             summary_path = suite / "systems" / key / "benchmark_summary.json"
             summary = {
+                "benchmark_revision": BENCHMARK_REVISION,
                 "eval_protocol": "posterbench-final",
                 "evaluator_fingerprint": "sha256:" + "a" * 64,
                 "vlm_prompt_fingerprint": "sha256:" + "b" * 64,
@@ -186,6 +230,7 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
                 }},
                 "records": [{
                     "status": "reaggregated",
+                    **row_evidence,
                     "officially_eligible": True,
                     "system": "test-system",
                     "case": "paper",
@@ -214,6 +259,18 @@ class SmallSubsetEvalReportTest(unittest.TestCase):
 
             records = _load_records(suite, manifest)
             self.assertEqual(len(records), 1)
+
+            saved = report_path.read_text()
+            degraded = json.loads(saved)
+            layout = next(dim for dim in degraded["dimensions"] if dim["id"] == "basic_layout_integrity")
+            layout["metrics"]["detector_coverage"]["cv_status"] = "unavailable"
+            report_path.write_text(json.dumps(degraded))
+            with self.assertRaisesRegex(ValueError, "degraded detector evidence"):
+                _load_records(suite, manifest)
+            report_path.write_text(saved)
+            Path(row_evidence["judge_input_path"]).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "canonical judge image"):
+                _load_records(suite, manifest)
 
             summary["records"][0]["status"] = "reaggregated_degraded"
             summary["records"][0]["officially_eligible"] = False

@@ -964,7 +964,9 @@ TOOL_SCHEMAS: list[dict] = [
                             "anchor_layer_id": {"type": "string"},
                             "callout_region": {
                                 "type": ["object", "null"],
+                                "description": "Slide pixels relative to the top-left of the anchor box. Null targets the whole anchor.",
                                 "properties": {
+                                    "space": {"type": "string", "enum": ["anchor", "slide"]},
                                     "x": {"type": "integer"},
                                     "y": {"type": "integer"},
                                     "w": {"type": "integer"},

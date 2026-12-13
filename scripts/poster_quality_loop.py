@@ -146,12 +146,17 @@ def main(argv: list[str] | None = None) -> int:
     baseline_metrics = _read_json(Path(args.baseline_metrics).expanduser()) if args.baseline_metrics else None
     previous_metrics = baseline_metrics or _previous_progress_metrics(progress)
     last_iter_dir: Path | None = None
+    eval_rc = 0
 
     for iteration in range(start_iteration, start_iteration + max(1, args.max_system_iterations)):
         iter_dir = out_dir / f"iteration_{iteration:02d}"
         ensure_dirs(iter_dir)
         eval_rc = _run_eval(args, iter_dir=iter_dir, harness_mode=mode)
-        metrics = _read_json(iter_dir / "metrics.json") or {}
+        metrics = _read_json(iter_dir / "metrics.json")
+        if not isinstance(metrics, dict) or not metrics:
+            eval_rc = eval_rc or 1
+            print(f"Missing or invalid evaluation metrics. See {iter_dir / 'loop_eval.log'}", file=sys.stderr)
+            metrics = {}
         ingest_curation = build_ingest_curation_report(metrics, iter_dir=iter_dir)
         generation_authored = build_generation_authored_report(metrics, iter_dir=iter_dir)
         metrics["ingest_curation_summary"] = ingest_curation.get("summary") or {}
@@ -221,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         # unless the caller explicitly provided --repeat-without-patch. In
         # Raphael mode Codex is still the outer patch agent; this script only
         # records one evaluated loop step per invocation.
-        if not args.repeat_without_patch:
+        if eval_rc or not args.repeat_without_patch:
             break
 
     summary = {
@@ -233,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         "max_system_iterations_requested": args.max_system_iterations,
         "raphael_loop": bool(args.raphael_loop),
         "report_only": True,
+        "eval_returncode": eval_rc,
         "progress_path": str(progress_path),
         "generated_posters_review_dir": str(last_iter_dir / "generated_posters") if last_iter_dir else None,
     }
@@ -244,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"before/after: {last_iter_dir / 'before_after.md'}")
         print(f"review posters: {last_iter_dir / 'generated_posters'}")
         print(f"progress:     {progress_path}")
-    return 0
+    return eval_rc
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -952,11 +958,6 @@ def _safe_int(value: Any, default: int = 0) -> int:
         return int(value)
     except Exception:
         return default
-
-
-def _latest_poster_contract_audit(run_dir: Path) -> dict[str, Any] | None:
-    path = _latest_poster_contract_audit_path(run_dir)
-    return _read_json(path) if path else None
 
 
 def _latest_poster_contract_audit_path(run_dir: Path) -> Path | None:
@@ -2224,8 +2225,9 @@ def _rerun_command(args: argparse.Namespace, harness_mode: str) -> str:
         parts.append(f"  --case {_shell_quote(case)}")
     for candidate in args.candidate:
         parts.append(f"  --candidate {_shell_quote(candidate)}")
-    if not args.generate:
-        parts.append("  --no-generate")
+    if args.limit is not None:
+        parts.append(f"  --limit {args.limit}")
+    parts.append("  --generate" if args.generate else "  --no-generate")
     if args.template:
         parts.append(f"  --template {_shell_quote(args.template)}")
     if args.brief:
@@ -2478,7 +2480,7 @@ def _previous_ingest_curation(previous_metrics: dict[str, Any], *, iter_dir: Pat
 
 def _previous_progress_metrics(progress: dict[str, Any]) -> dict[str, Any] | None:
     for entry in reversed(list(progress.get("iterations") or [])):
-        if not isinstance(entry, dict) or not entry.get("metrics_path"):
+        if not isinstance(entry, dict) or entry.get("eval_exit_code") or not entry.get("metrics_path"):
             continue
         metrics = _read_json(Path(str(entry.get("metrics_path"))).expanduser())
         if isinstance(metrics, dict):
@@ -2495,16 +2497,6 @@ def _attempted_owner(args: argparse.Namespace, diagnosis: dict[str, Any], progre
         if prior:
             return str(prior)
     return str(diagnosis.get("primary_owner") or "none")
-
-
-def _acceptance_decision(before_after: dict[str, Any], *, eval_rc: int = 0) -> tuple[bool | None, str]:
-    signal = _acceptance_signal(
-        before_after,
-        rollup={},
-        attempted_owner="none",
-        eval_rc=eval_rc,
-    )
-    return signal.get("accepted"), str(signal.get("reason") or "")
 
 
 def _acceptance_signal(

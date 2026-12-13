@@ -370,7 +370,17 @@ class WebHarnessMatrixContractTests(unittest.TestCase):
                 self.assertEqual(capability["binary_source"], "app_bundle")
 
     def test_codex_web_resolvers_replace_unlaunchable_bare_command(self) -> None:
-        binary = "/Applications/ChatGPT.app/Contents/Resources/codex"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app = root / "ChatGPT.app" / "Contents" / "Resources" / "codex"
+        app.parent.mkdir(parents=True)
+        app.write_text(
+            "#!/bin/sh\n"
+            "echo '--search --ephemeral --skip-git-repo-check --sandbox "
+            "--model --dangerously-bypass-approvals-and-sandbox'\n",
+            encoding="utf-8",
+        )
+        app.chmod(0o755)
+        binary = str(app)
         settings = SimpleNamespace(
             designer_author_harness="codex",
             designer_author_model=None,
@@ -380,17 +390,19 @@ class WebHarnessMatrixContractTests(unittest.TestCase):
             code_editor_cmd="codex --search exec --dangerously-bypass-approvals-and-sandbox -",
         )
 
-        with patch.object(web_server, "resolve_harness_binary", return_value=binary):
+        with (
+            patch.dict(os.environ, {"PATH": ""}, clear=True),
+            patch.object(config, "_CODEX_APP_BINARY_CANDIDATES", (app,)),
+        ):
             author = web_server._paper_poster_author_cmd_resolution(settings)
             editor = web_server._code_editor_cmd_resolution(settings)
             smoke = web_server._coding_agent_smoke_cmd_resolution(settings)
-            submitter = web_server._openresearch_submitter_cmd_resolution(
-                SimpleNamespace(
-                    openresearch_submitter_cmd=(
-                        "/Applications/Codex.app/Contents/Resources/codex exec -"
-                    )
+            legacy = "/Applications/Codex.app/Contents/Resources/codex"
+            exists = Path.exists
+            with patch.object(Path, "exists", lambda path: str(path) != legacy and exists(path)):
+                submitter = web_server._openresearch_submitter_cmd_resolution(
+                    SimpleNamespace(openresearch_submitter_cmd=f"{legacy} exec -")
                 )
-            )
 
         for surface, result in (
             ("author", author),

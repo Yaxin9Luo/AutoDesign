@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import threading
+import weakref
 from typing import Callable, Iterator, Literal
 
 from .agents.external_author_process import terminate_registered_author_process
@@ -23,7 +24,7 @@ from .attempt_candidates import (
     write_selection_adapter_transaction,
     write_selection_journal,
 )
-from .schema import AttemptCandidate, AttemptSelectionJournal
+from .schema import AttemptCandidate, AttemptSelectionJournal, AttemptSelectionState
 from .run_control import RunCancelled
 from .tools._contract import ToolContext
 from .util.logging import log
@@ -36,7 +37,7 @@ SelectionRequestStatus = Literal[
     "candidate_changed",
     "run_not_selectable",
 ]
-PromotionOutcome = Literal["none", "in_progress", "complete", "failed"]
+PromotionOutcome = Literal["none", "reconciliation_required", "complete", "failed"]
 ForkCompletionStatus = Literal[
     "completed",
     "already_final",
@@ -56,15 +57,16 @@ class AttemptPromotionRejected(RuntimeError):
     """Raised when normal promotion races a selected candidate."""
 
 
-_SELECTION_LOCKS: dict[str, threading.RLock] = {}
+_SELECTION_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _SELECTION_LOCKS_GUARD = threading.Lock()
 _PROMOTION_REQUESTED_RUN_DIR_STATE_KEY = "attempt_selection_requested_run_dir"
 _PENDING_STATES = {"requested", "terminating", "promoting", "delivering"}
 _TRANSITIONS = {
     "requested": {"terminating", "promoting", "failed"},
     "terminating": {"promoting", "failed"},
-    "promoting": {"delivering", "complete", "failed"},
-    "delivering": {"complete", "failed"},
+    "promoting": {"delivering", "reconciliation_required", "complete", "failed"},
+    "delivering": {"reconciliation_required", "complete", "failed"},
+    "reconciliation_required": {"complete", "failed"},
     "complete": set(),
     "failed": set(),
 }
@@ -235,14 +237,7 @@ def best_delivery_candidate(
 
 def transition_selection(
     run_dir: Path,
-    state: Literal[
-        "requested",
-        "terminating",
-        "promoting",
-        "delivering",
-        "complete",
-        "failed",
-    ],
+    state: AttemptSelectionState,
     *,
     artifact_id: str | None = None,
     error_code: str | None = None,
@@ -558,6 +553,89 @@ def materialize_candidate_for_editing(
     }[candidate.artifact_type.value]
 
 
+def _transaction_identity(journal: AttemptSelectionJournal) -> dict[str, str]:
+    return {
+        "run_id": journal.run_id,
+        "candidate_id": journal.candidate_id,
+        "candidate_sha256": journal.candidate_sha256,
+        "idempotency_key": journal.idempotency_key,
+    }
+
+
+def _matches_selection(
+    transaction: dict[str, object], journal: AttemptSelectionJournal,
+) -> bool:
+    return all(transaction.get(k) == v for k, v in _transaction_identity(journal).items())
+
+
+def _require_reconciliation(run_dir: Path) -> PromotionOutcome:
+    transition_selection(
+        run_dir,
+        "reconciliation_required",
+        error_code="attempt_delivery_uncertain",
+        error_message="Check whether the selected attempt was delivered before retrying.",
+    )
+    return "reconciliation_required"
+
+
+def reconcile_attempt_selection(
+    *,
+    run_dir: Path,
+    attempt: int,
+    expected_candidate_sha256: str,
+    idempotency_key: str,
+    decision: Literal["delivered", "not_delivered"],
+    delivery_present: Callable[[AttemptCandidate], bool],
+    writable_guard: Callable[[], object],
+) -> AttemptSelectionJournal:
+    """Record a verified outcome under the original lease. Never deliver here."""
+    with _promotion_lease(run_dir):
+        writable_guard()
+        journal = load_selection_journal(run_dir)
+        if (
+            journal is None
+            or journal.state != "reconciliation_required"
+            or journal.run_id != run_dir.name
+            or journal.source_attempt != attempt
+            or journal.candidate_sha256 != expected_candidate_sha256
+            or journal.idempotency_key != idempotency_key
+        ):
+            raise ValueError("The pending delivery has changed. Refresh the attempt history.")
+        candidate = selected_candidate_for_run(run_dir)
+        if candidate is None or candidate.run_id != journal.run_id:
+            raise ValueError("The selected attempt is unavailable.")
+        transaction = load_selection_adapter_transaction(run_dir)
+        if transaction is not None and not _matches_selection(transaction, journal):
+            raise ValueError("The delivery record belongs to a different selection.")
+        if transaction and transaction.get("phase") == "committed":
+            # Durable confirmation supersedes a stale manual decision.
+            writable_guard()
+            return transition_selection(
+                run_dir, "complete",
+                artifact_id=str(transaction.get("artifact_id") or f"art_{journal.run_id}"),
+            )
+        present = delivery_present(candidate)
+        if decision == "not_delivered" and not present:
+            writable_guard()
+            return transition_selection(
+                run_dir, "failed", error_code="attempt_delivery_confirmed_absent",
+                error_message="Delivery confirmed absent. Retry finalization to try again.",
+            )
+        if decision != "delivered" or not present:
+            raise ValueError("The decision conflicts with the final output. Refresh the attempt history.")
+        artifact_id = f"art_{journal.run_id}"
+        writable_guard()
+        write_selection_adapter_transaction(run_dir, {
+            **_transaction_identity(journal),
+            "artifact_id": artifact_id,
+            "phase": "committed",
+            "resolution": "manual",
+            "updated_at": _now_iso(),
+        })
+        writable_guard()
+        return transition_selection(run_dir, "complete", artifact_id=artifact_id)
+
+
 def promote_pending_selection(
     ctx: ToolContext,
     *,
@@ -573,15 +651,12 @@ def promote_pending_selection(
         if journal.state == "failed":
             return "failed"
         transaction = load_selection_adapter_transaction(ctx.run_dir)
-        transaction_matches = bool(
-            transaction
-            and transaction.get("run_id") == journal.run_id
-            and transaction.get("candidate_id") == journal.candidate_id
-            and transaction.get("candidate_sha256") == journal.candidate_sha256
-            and transaction.get("idempotency_key") == journal.idempotency_key
-        )
-        if journal.state in {"promoting", "delivering"}:
-            if transaction_matches and transaction.get("phase") == "committed":
+        if journal.state in {"promoting", "delivering", "reconciliation_required"}:
+            if (
+                transaction is not None
+                and _matches_selection(transaction, journal)
+                and transaction.get("phase") == "committed"
+            ):
                 artifact_id = str(
                     transaction.get("artifact_id") or f"art_{ctx.run_id}"
                 )
@@ -591,11 +666,12 @@ def promote_pending_selection(
                     artifact_id=artifact_id,
                 )
                 return "complete"
-            # Under the lease no other owner is live. Without a matching
-            # started transaction the promoter never ran, so resume it;
-            # a started one may already have delivered and is not replayed.
-            if journal.state == "delivering" or transaction_matches:
-                return "in_progress"
+            if journal.state == "reconciliation_required":
+                return "reconciliation_required"
+            # The lease excludes a live promoter. Only a crash before the
+            # transaction was started is safe to resume without confirmation.
+            if journal.state == "delivering" or transaction is not None or _has_published_final(ctx.run_dir):
+                return _require_reconciliation(ctx.run_dir)
         promoter_returned = False
         try:
             ctx.raise_if_cancelled("attempt_selection.before_promotion_ownership")
@@ -605,10 +681,7 @@ def promote_pending_selection(
             ctx.raise_if_cancelled("attempt_selection.before_promoting_journal")
             transition_selection(ctx.run_dir, "promoting")
             transaction_payload = {
-                "run_id": journal.run_id,
-                "candidate_id": journal.candidate_id,
-                "candidate_sha256": journal.candidate_sha256,
-                "idempotency_key": journal.idempotency_key,
+                **_transaction_identity(journal),
                 "artifact_id": f"art_{ctx.run_id}",
                 "phase": "started",
                 "updated_at": _now_iso(),
@@ -649,15 +722,19 @@ def promote_pending_selection(
         except RunCancelled:
             raise
         except Exception as exc:
-            if promoter_returned:
+            current = load_selection_journal(ctx.run_dir)
+            if current is not None and current.state == "complete":
+                return "complete"
+            if current is not None and current.state in {"promoting", "delivering"} and (
+                promoter_returned or _has_published_final(ctx.run_dir)
+            ):
                 log(
                     "attempt_selection_reconciliation_required",
                     run_id=ctx.run_id,
                     error_code="attempt_promotion_commit_evidence_unavailable",
                     error_type=type(exc).__name__,
                 )
-                return "in_progress"
-            current = load_selection_journal(ctx.run_dir)
+                return _require_reconciliation(ctx.run_dir)
             if current is not None and current.state not in {"complete", "failed"}:
                 transition_selection(
                     ctx.run_dir,

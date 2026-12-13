@@ -1022,15 +1022,15 @@ def _score_faithfulness_numeric(metrics: dict[str, Any]) -> tuple[float | None, 
 # --- findings + verdict ------------------------------------------------------
 
 def _judge_dim(entry: Any) -> tuple[float | None, str, list[str]]:
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or entry.get("status", "ok") != "ok":
         return None, "", []
     raw = entry.get("score_0_10", entry.get("score"))
     try:
         score = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         score = None
-    if score is not None and not (0.0 <= score <= 10.0):
-        score = max(0.0, min(10.0, score))
+    if isinstance(raw, bool) or (score is not None and not 0.0 <= score <= 10.0):
+        score = None
     evidence = entry.get("visible_evidence")
     return score, str(entry.get("rationale") or ""), evidence if isinstance(evidence, list) else []
 

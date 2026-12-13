@@ -10,8 +10,9 @@ Kept dependency-light (Pillow only) so it works everywhere.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -36,7 +37,7 @@ def render_table_png(
     *,
     rows: list[list[str]],
     headers: list[str] | None = None,
-    out_path: Path,
+    out_path: Path | BinaryIO,
     width_px: int = DEFAULT_W,
     max_height_px: int | None = None,
     font_path: Path | None = None,
@@ -64,7 +65,7 @@ def render_table_png(
     n_cols = max(len(headers), max((len(r) for r in rows), default=0))
     if n_cols == 0:
         # No data — emit a 1×1 transparent PNG so callers don't choke.
-        Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(out_path)
+        Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(out_path, format="PNG")
         return 1, 1
     headers = headers + [""] * (n_cols - len(headers))
     rows = [r + [""] * (n_cols - len(r)) for r in rows]
@@ -264,7 +265,8 @@ def _parse_numeric(cell: str) -> float | None:
     if s.endswith("%"):
         s = s[:-1].strip()
     try:
-        return float(s)
+        value = float(s)
+        return value if math.isfinite(value) else None
     except ValueError:
         return None
 

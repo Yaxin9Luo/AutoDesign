@@ -2662,21 +2662,6 @@ def _authored_dom_block_elements(body_html: str) -> dict[str, dict[str, Any]]:
     return elements
 
 
-def _authored_attr_value(attrs: str, name: str) -> str:
-    match = re.search(
-        rf"(?is)\b{re.escape(name)}\s*=\s*(['\"])(.*?)\1",
-        attrs,
-    )
-    return str(match.group(2) or "") if match else ""
-
-
-def _authored_attr_tokens(attrs: str, name: str) -> list[str]:
-    return [
-        token for token in re.split(r"\s+", _authored_attr_value(attrs, name).strip())
-        if token
-    ]
-
-
 def _authored_element_has_layout(element: dict[str, Any], selectors: list[str]) -> bool:
     style = str(element.get("style") or "")
     if re.search(r"\b(?:left|right|top|bottom|inset|grid-area|grid-column|grid-row)\s*:", style, flags=re.IGNORECASE):
@@ -3325,33 +3310,6 @@ def _recovery_asset_has_source_caption(asset: dict[str, Any]) -> bool:
     return False
 
 
-def _recovery_identity_assets(state: dict[str, Any], contract: dict[str, Any]) -> list[dict[str, Any]]:
-    rendered = state.get("rendered_layers") if isinstance(state.get("rendered_layers"), dict) else {}
-    system = state.get("academic_identity_assets") if isinstance(state.get("academic_identity_assets"), dict) else {}
-    contract_system = contract.get("identity_system") if isinstance(contract.get("identity_system"), dict) else {}
-    assets = list(system.get("assets") or []) + list(contract_system.get("assets") or [])
-    selected: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for asset in assets:
-        if not isinstance(asset, dict):
-            continue
-        asset_id = str(asset.get("asset_id") or "").strip()
-        layer_id = str(asset.get("rendered_layer_id") or asset_id).strip()
-        if not asset_id or asset_id in seen:
-            continue
-        if asset.get("safe_to_place") is False or asset.get("allowed_to_place") is False:
-            continue
-        rec = rendered.get(layer_id) if isinstance(rendered.get(layer_id), dict) else {}
-        src_path = str(rec.get("src_path") or asset.get("local_asset_path") or "").strip()
-        if not src_path:
-            continue
-        selected.append({**asset, "asset_id": asset_id, "rendered_layer_id": layer_id, "src_path": src_path})
-        seen.add(asset_id)
-        if len(selected) >= 2:
-            break
-    return selected
-
-
 def _recovery_affiliations(state: dict[str, Any]) -> str:
     identity = state.get("academic_identity_assets")
     if not isinstance(identity, dict):
@@ -3523,32 +3481,6 @@ def _claim_graph_implications(claim_graph: Any) -> list[dict[str, str]]:
         if description:
             out.append({"id": str(claim_id or ""), "description": str(description)})
     return out
-
-
-def _recovery_thesis(brief: dict[str, Any], contract: dict[str, Any], *, compact_wide: bool = False) -> str:
-    storyboard = contract.get("visual_storyboard") if isinstance(contract.get("visual_storyboard"), dict) else {}
-    thesis = storyboard.get("central_thesis") if isinstance(storyboard, dict) else None
-    if not thesis:
-        for section in _recovery_sections(brief):
-            if str(section.get("section_id") or "") == "key_contribution":
-                for bullet in section.get("bullets") or []:
-                    if isinstance(bullet, dict) and bullet.get("text"):
-                        thesis = bullet.get("text")
-                        break
-            if thesis:
-                break
-    if compact_wide:
-        compact = _compact_recovery_claim_text(thesis, purpose="thesis")
-        if compact:
-            return _ensure_recovery_terminal(compact)
-    compact = _compact_recovery_claim_text(thesis, purpose="thesis")
-    if compact and len(str(thesis or "")) > 150:
-        return _ensure_recovery_terminal(compact)
-    return _ensure_recovery_terminal(_clean_recovery_sentence(
-        thesis or "Source-backed academic poster generated from the paper's claim graph and visual storyboard.",
-        limit=178 if compact_wide else 210,
-        trim_dangling_phrase=compact_wide,
-    ))
 
 
 def _recovery_layout_geometry(
@@ -5096,32 +5028,6 @@ def _recovery_authored_html(
     return "\n".join(body), "\n".join(css_parts), blocks
 
 
-def _recovery_layout_slots(
-    cw: int,
-    ch: int,
-    visual_ids: list[str],
-    *,
-    archetype: str | None = None,
-) -> list[dict[str, Any]]:
-    chosen = archetype or (
-        _RECOVERY_ARCHETYPE_THEORY
-        if len(visual_ids) <= 3 else
-        _RECOVERY_ARCHETYPE_DEFAULT
-    )
-    geom = _recovery_layout_geometry(
-        cw,
-        ch,
-        source_visual_count=len(visual_ids),
-    )
-    return _recovery_layout_parts_for_archetype(
-        chosen,
-        cw=cw,
-        ch=ch,
-        geom=geom,
-        visual_ids=visual_ids,
-    )["slots"]
-
-
 def _clean_text(value: Any, *, limit: int, ellipsis: bool = True) -> str:
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     text = text.replace("\u2026", "...").replace("\u2014", "-").replace("\u2013", "-")
@@ -6569,24 +6475,6 @@ def _figure_table_prefix(text: str) -> str:
         return "Source"
     kind = "Table" if match.group(1).lower().startswith("table") else "Fig."
     return f"{kind} {match.group(2)}"
-
-
-def _recovery_venue_label(value: Any) -> str:
-    text = _clean_text(value, limit=80, ellipsis=False)
-    lower = text.lower()
-    year_match = re.search(r"\b(20\d{2})\b", text)
-    year = f" {year_match.group(1)}" if year_match else ""
-    if "neurips" in lower or "neural information processing" in lower:
-        return f"NeurIPS{year}".strip()
-    if "iclr" in lower or "learning representations" in lower:
-        return f"ICLR{year}".strip()
-    if "icml" in lower or "machine learning" in lower:
-        return f"ICML{year}".strip()
-    if "cvpr" in lower or "computer vision and pattern recognition" in lower:
-        return f"CVPR{year}".strip()
-    if "emnlp" in lower:
-        return f"EMNLP{year}".strip()
-    return _clean_text(text, limit=48, ellipsis=False)
 
 
 def _recovery_meta_text(

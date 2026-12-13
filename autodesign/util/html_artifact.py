@@ -52,7 +52,16 @@ def canonicalize_design_spec(
     `None` defaults to html_artifact when present, otherwise legacy.
     """
     if prefer_html_artifact is False:
-        spec.html_artifact = legacy_to_html_artifact(spec)
+        theme = spec.html_artifact.theme if spec.html_artifact else {}
+        from_graph = spec.deck_html is None or any(
+            theme.get(k) == "layer_graph" for k in _LEGACY_THEME_KEYS
+        )
+        if spec.artifact_type == ArtifactType.DECK and spec.layer_graph and from_graph:
+            # A layer edit supersedes the previously derived deck_html.
+            spec.html_artifact = layer_graph_to_html_artifact(spec.layer_graph, spec)
+            spec.deck_html = html_artifact_to_deck_html(spec.html_artifact)
+        else:
+            spec.html_artifact = legacy_to_html_artifact(spec)
         return spec
 
     if spec.html_artifact is None:
@@ -703,7 +712,7 @@ def _block_from_layer(node: LayerNode) -> HtmlBlock:
             legacy.update({
                 "anchor_layer_id": getattr(node, "anchor_layer_id", None),
                 "callout_style": getattr(node, "callout_style", None),
-                "callout_region": _bbox_dict(getattr(node, "callout_region", None)),
+                "callout_region": node.callout_region.model_dump(mode="json") if node.callout_region else None,
                 "arrow": bool(getattr(node, "arrow", False)),
             })
         style["legacy_layer"] = legacy
@@ -786,6 +795,8 @@ def _layers_from_html_block(block: dict[str, Any], *, artifact_type: str) -> lis
         layer["callout_text"] = layer.pop("text")
         for key in ("anchor_layer_id", "callout_style", "callout_region"):
             layer[key] = legacy.get(key)
+        if isinstance(layer["callout_region"], dict):
+            layer["callout_region"] = {"space": "slide", **layer["callout_region"]}
         layer["arrow"] = bool(legacy.get("arrow"))
     for key in ("font_family", "font_size_px", "font_weight", "font_style",
                 "line_height", "letter_spacing", "text_transform", "align"):

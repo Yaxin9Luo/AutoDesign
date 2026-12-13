@@ -27,11 +27,14 @@ added there, mirror it here.
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any
 
 from bs4 import BeautifulSoup, Tag
+
+from .css_declaration_transform import parse_inline_style
 
 # Layer kinds we expose to the frontend. Anything else (`brand_asset`,
 # `table`, ...) is collapsed into "image" since the editor's right-rail
@@ -144,7 +147,7 @@ def _paper_poster_flow_layers(doc: BeautifulSoup) -> list[dict[str, Any]]:
         nearest = _nearest_block_id(node) or f"text_{text_idx}"
         block_id = str(node.get("data-layer-id") or node.get("data-block-id") or "").strip()
         layer_id = block_id or f"flow_text_{_slug_id(nearest)}_{text_idx}"
-        style = _style_map(_combined_style(node))
+        style = parse_inline_style(_combined_style(node))
         align = style.get("text-align")
         out.append({
             "layer_id": layer_id,
@@ -363,7 +366,7 @@ def _layer_from_div(div: Tag) -> dict[str, Any] | None:
         for span in div.find_all(class_="ld-drag-handle"):
             span.decompose()
         text = div.get_text(strip=False).strip()
-        style = _style_map(_combined_style(div))
+        style = parse_inline_style(_combined_style(div))
         font_weight = (
             _int_attr(div, "data-font-weight", 0)
             or _int_from_style(style, "font-weight", 0)
@@ -408,7 +411,7 @@ def _deck_layer_from_div(
         return None
 
     kind = _FRONTEND_KIND.get(raw_kind, "image")
-    style = _style_map(_combined_style(div))
+    style = parse_inline_style(_combined_style(div))
     bbox = _bbox_from_inline_style_map(style)
     if bbox is None:
         bbox = _bbox_from(div)
@@ -538,7 +541,7 @@ def _bbox_from_inline_style(div: Tag) -> dict[str, int] | None:
     style = _combined_style(div)
     if not style:
         return None
-    return _bbox_from_inline_style_map(_style_map(style))
+    return _bbox_from_inline_style_map(parse_inline_style(style))
 
 
 def _bbox_from_inline_style_map(style: dict[str, str]) -> dict[str, int] | None:
@@ -550,7 +553,7 @@ def _bbox_from_inline_style_map(style: dict[str, str]) -> dict[str, int] | None:
         v = raw.strip().lower().rstrip("px").strip()
         try:
             parts[key] = int(float(v))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     if "width" in parts and "height" in parts and parts["width"] > 0 and parts["height"] > 0:
         return {
@@ -593,26 +596,13 @@ def _combined_style(div: Tag) -> str:
     return ";".join(b for b in bits if b)
 
 
-def _style_map(style: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for chunk in str(style).split(";"):
-        if ":" not in chunk:
-            continue
-        key, val = chunk.split(":", 1)
-        key = key.strip().lower()
-        val = val.strip()
-        if key:
-            out[key] = val
-    return out
-
-
 def _int_from_style(style: dict[str, str], key: str, default: int) -> int:
     raw = style.get(key)
     if raw is None:
         return default
     try:
         return int(float(raw.lower().rstrip("px").strip()))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -625,8 +615,9 @@ def _float_from_style(
     if raw is None:
         return default
     try:
-        return float(raw.lower().rstrip("px").strip())
-    except (TypeError, ValueError):
+        value = float(raw.lower().rstrip("px").strip())
+        return value if math.isfinite(value) else default
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -658,7 +649,7 @@ def _int_attr(div: Tag, name: str, default: int) -> int:
         return default
     try:
         return int(float(str(raw)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -667,6 +658,7 @@ def _float_attr(div: Tag, name: str, default: float | None = None) -> float | No
     if raw is None or raw == "":
         return default
     try:
-        return float(str(raw))
-    except (TypeError, ValueError):
+        value = float(str(raw))
+        return value if math.isfinite(value) else default
+    except (TypeError, ValueError, OverflowError):
         return default

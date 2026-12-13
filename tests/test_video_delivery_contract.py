@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +52,7 @@ from autodesign.util.design_spec_fingerprint import design_spec_sha256
 from autodesign.util.io import sha256_file
 from autodesign.util.html_artifact import _audit_video_frames
 from autodesign.video_delivery_validation import validate_current_video_delivery
+from autodesign.video_runtime import video_environment_profile
 from scripts.web_server import _build_video_artifact
 from tests.test_video_web_delivery import _passed_delivery
 
@@ -598,7 +600,23 @@ class VideoAuthoredHtmlContractTest(unittest.TestCase):
 
         self.assertTrue(any("requestAnimationFrame" in error for error in errors))
 
-    def test_hyperframes_0764_lints_real_audio_fixture(self) -> None:
+    def test_export_uses_the_executable_selected_by_video_diagnostics(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        configured = root / "unlaunchable"
+        configured.touch()
+        managed = root / "runtime/video/node_modules/.bin/hyperframes"
+        managed.parent.mkdir(parents=True)
+        managed.write_text("#!/bin/sh\necho 0.7.86\n")
+        managed.chmod(0o755)
+        with (
+            patch.dict(os.environ, {"AUTODESIGN_HYPERFRAMES_BIN": str(configured)}),
+            patch("autodesign.video_runtime._REPO_ROOT", root),
+        ):
+            details = video_environment_profile(path_env="")["hyperframes"]
+            self.assertEqual(details["source"], "managed_runtime")
+            self.assertEqual(_hyperframes_command("lint"), [details["binary"], "lint"])
+
+    def test_hyperframes_lints_real_audio_fixture(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             (project / "assets").mkdir()
@@ -617,7 +635,7 @@ class VideoAuthoredHtmlContractTest(unittest.TestCase):
 
         self.assertEqual(proc.returncode, 0, (proc.stdout or "") + (proc.stderr or ""))
 
-    def test_hyperframes_0764_rejects_generated_audio_before_it_exists(self) -> None:
+    def test_hyperframes_rejects_generated_audio_before_it_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             (project / "assets").mkdir()
@@ -1259,15 +1277,33 @@ class VideoArtifactContractTest(unittest.TestCase):
 
             run_mock.side_effect = _write_audio
 
-            output, ok, audio_path = _run_kokoro_tts(
-                project,
-                transcript_path=transcript,
-                voice_id=KOKORO_VOICE_BY_PRESET["male"],
-            )
+            cache = project / ".cache" / "hyperframes" / "tts"
+            cache.mkdir(parents=True)
+            model = cache / "mock.onnx"
+            model.write_bytes(b"mock model")
+            hashes = {model.name: hashlib.sha256(model.read_bytes()).hexdigest()}
+            with (
+                patch.object(Path, "home", return_value=project),
+                patch("autodesign.tools.export_video._KOKORO_CACHE_ASSETS", hashes),
+            ):
+                output, ok, audio_path = _run_kokoro_tts(
+                    project,
+                    transcript_path=transcript,
+                    voice_id=KOKORO_VOICE_BY_PRESET["male"],
+                )
+                self.assertTrue(ok, output)
+                self.assertEqual(audio_path.read_bytes(), b"mock wav")
+                self.assertIn("ok", output)
 
-        self.assertTrue(ok)
-        self.assertIsNotNone(audio_path)
-        self.assertIn("ok", output)
+                model.write_bytes(b"changed model")
+                output, ok, rejected = _run_kokoro_tts(
+                    project,
+                    transcript_path=transcript,
+                    voice_id=KOKORO_VOICE_BY_PRESET["male"],
+                )
+                self.assertFalse(ok)
+                self.assertIsNone(rejected)
+                self.assertIn("checksum mismatch", output)
         command = run_mock.call_args.args[0]
         self.assertTrue(
             command[0].endswith("runtime/video/node_modules/.bin/hyperframes")

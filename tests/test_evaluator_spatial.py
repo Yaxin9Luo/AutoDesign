@@ -1,9 +1,11 @@
+import importlib.util
 import unittest
 from typing import Any
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from autodesign.evaluator import spatial
+from autodesign.evaluator.quality_rubric import layout_coupled_cap_policy
 
 
 def _rect(x0: float, y0: float, x1: float, y1: float) -> dict[str, float]:
@@ -28,7 +30,82 @@ def _region(region_id: str, kind: str, x0: float, y0: float, x1: float, y1: floa
     }
 
 
+# Expected collisions are manually specified independently of the CV masks.
+OVERLAP_SCENES = {
+    "paragraph-over-map": (True, 350, 340, 26),
+    "paragraph-across-map-edge": (True, 565, 360, 32),
+    "threshold-height-over-map": (True, 302, 420, 21),
+    "chart-label": (False, 390, 402, 12),
+    "below-threshold-chart-label": (False, 310, 352, 20),
+    "caption-below-map": (False, 370, 660, 28),
+    "separate-side-caption": (False, 752, 436, 28),
+    "large-plot-label-in-whitespace": (False, 368, 320, 32),
+}
+
+
+def _overlap_scene(scene: str, scale: int):
+    _, x, y, height = OVERLAP_SCENES[scene]
+    image = Image.new("RGB", (1024 * scale, 768 * scale), "white")
+    draw = ImageDraw.Draw(image)
+    segments = []
+
+    def box(*coordinates):
+        return tuple(value * scale for value in coordinates)
+
+    def add_label(x, y, width, height, text):
+        left, top, right, bottom = box(x, y, x + width, y + height)
+        segments.append({"box": [[left, top], [right, top], [right, bottom], [left, bottom]], "text": text})
+        glyphs = Image.new("L", (150, 25))
+        ImageDraw.Draw(glyphs).text((0, 0), text, fill=255)
+        mask = glyphs.crop(glyphs.getbbox()).resize((right - left, bottom - top))
+        image.paste("black", (left, top, right, bottom), mask)
+
+    draw.ellipse(box(200, 154, 730, 630), fill="#86bcde")
+    draw.ellipse(box(266, 206, 654, 552), fill="#559779")
+    if scene == "large-plot-label-in-whitespace":
+        draw.ellipse(box(264, 221, 657, 557), fill="white")
+    add_label(x, y, 210, height, "Test 123 ABC")
+    for index in range(7):
+        add_label(50, 200 + index * 40, 120, 12, "Body text")
+    return image, segments
+
+
 class BasicLayoutIntegrityRecalibrationTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("cv2"), "requires the OCR/CV extra")
+    def test_labeled_overlaps_and_chart_labels_at_two_resolutions(self) -> None:
+        for scene, (expected, *_) in OVERLAP_SCENES.items():
+            for scale in (1, 2):
+                with self.subTest(scene=scene, scale=scale):
+                    image, segments = _overlap_scene(scene, scale)
+                    report = spatial.basic_layout_integrity(image, segments=segments, ocr_status="ok")
+                    self.assertEqual(report["overlap"]["text_visual_overlap_count"], int(expected))
+                    self.assertTrue(report["visual_region_rects"])
+
+    @unittest.skipUnless(importlib.util.find_spec("cv2"), "requires the OCR/CV extra")
+    def test_multiple_overlaps_do_not_alone_impose_a_severe_cap(self) -> None:
+        image, segments = _overlap_scene("paragraph-over-map", 1)
+        second_image, second = _overlap_scene("threshold-height-over-map", 1)
+        left, top = second[0]["box"][0]
+        right, bottom = second[0]["box"][2]
+        image.paste(second_image.crop((left, top, right, bottom)), (left, top))
+        report = spatial.basic_layout_integrity(image, segments=[*segments, second[0]], ocr_status="ok")
+        finding = next(item for item in report["findings"] if item["id"] == "basic-layout-text-visual-overlap")
+        self.assertEqual(finding["severity"], "P1")
+        policy = layout_coupled_cap_policy(basic_layout_score=4.0, findings=[finding])
+        self.assertFalse(policy["dimension_caps"])
+        self.assertIsNone(policy["overall_ceiling"])
+
+    def test_cv_failure_remains_degraded_even_with_other_layout_findings(self) -> None:
+        with patch.object(spatial, "_cv_layout_regions", side_effect=RuntimeError("native CV failed")):
+            result = spatial.basic_layout_integrity(
+                Image.new("RGB", (400, 200), "white"), segments=[], ocr_status="ok"
+            )
+        self.assertTrue(result["findings"])
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["detector_coverage"]["cv_status"], "unavailable")
+        self.assertIn("native CV failed", result["detector_coverage"]["cv_error"])
+
+
     def test_flat_header_bands_and_rules_are_not_visual_crop_damage(self) -> None:
         section = _region("section-1", "panel", 100, 120, 900, 560, confidence=0.95)
         visual_regions = [

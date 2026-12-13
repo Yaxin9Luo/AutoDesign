@@ -14,20 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from ..config import POSTER_TEMPLATES, resolve_template
+from .artifact_intent import current_request_text as _current_request_text, infer_artifact_type
 from .reference_poster import reference_canvas_from_metadata
 
 CanvasPlan = dict[str, Any]
 
-_POSTER_TOKENS = ("poster", "海报", "主视觉", "宣传图", "flyer")
-_DECK_TOKENS = (
-    "deck", "slide", "slides", "ppt", "pptx", "powerpoint", "keynote",
-    "幻灯片", "演示", "演讲稿",
-)
-_LANDING_TOKENS = (
-    "landing", "one-pager", "web page", "website", "网页", "网站", "着陆页",
-    "project page", "page",
-)
-_VIDEO_TOKENS = ("video", "mp4", "animation", "animated", "视频", "动画")
 _ACADEMIC_TOKENS = (
     "paper", "academic", "research", "conference", "neurips", "cvpr",
     "icml", "iclr", "论文", "学术", "会议",
@@ -326,7 +317,7 @@ def refine_canvas_plan_from_ingest(
 
     ids: list[str] = []
     for summary in summaries:
-        ids.extend(list(summary.get("registered_figure_ids") or summary.get("registered_layer_ids") or []))
+        ids.extend(summary.get("registered_figure_ids", summary.get("registered_layer_ids")) or [])
         ids.extend(list(summary.get("registered_table_ids") or []))
     stats = _ingest_shape_stats(ids, rendered_layers, summaries=summaries)
     grid_family = _choose_paper_grid_family(plan, stats, brief=brief)
@@ -576,33 +567,7 @@ def _plan(
 
 
 def _infer_artifact_type(text: str) -> str:
-    explicit_type = _explicit_artifact_type(text)
-    if explicit_type:
-        return explicit_type
-    if _has_any(text, _DECK_TOKENS):
-        return "deck"
-    if _has_any(text, _LANDING_TOKENS):
-        return "landing"
-    if _has_any(text, _POSTER_TOKENS):
-        return "poster"
-    if _has_any(text, _VIDEO_TOKENS):
-        return "video"
-    return "poster"
-
-
-def _explicit_artifact_type(text: str) -> str | None:
-    match = re.search(r"(?:^|\n)\s*type\s*:\s*(poster|landing|deck|video)\b", text)
-    return match.group(1) if match else None
-
-
-def _current_request_text(text: str) -> str:
-    marker = "[user's current request:]"
-    return text.rsplit(marker, 1)[-1] if marker in text else text
-
-
-def _explicit_canvas_pixels(text: str) -> tuple[int, int] | None:
-    values = _explicit_canvas_pixel_values(text)
-    return values[0] if values else None
+    return infer_artifact_type(text) or "poster"
 
 
 def _explicit_canvas_pixel_values(text: str) -> list[tuple[int, int]]:

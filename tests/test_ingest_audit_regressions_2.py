@@ -9,9 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import fitz
+from PIL import Image
 
 from autodesign.run_control import CancellationToken
 from autodesign.tools._contract import ToolContext
+from autodesign.util.io import sha256_file
 from autodesign.util.paper_memory import merge_paper_memories
 from autodesign.util.pdf import PdfFigureCandidate, PdfTableCandidate
 
@@ -98,6 +100,142 @@ class SecondPdfLayerIdTests(_IngestTestBase):
             rec = rendered[layer_id]
             self.assertEqual(rec["source_pdf"], f"{name}.pdf")
             self.assertEqual(Path(rec["src_path"]).read_bytes(), f"{name}-{kind}".encode())
+
+    @patch.dict("os.environ", {"AUTODESIGN_INGEST_PDF_CACHE": "1"})
+    def test_cached_pdf_cannot_overwrite_an_earlier_papers_layers(self) -> None:
+        ctx = self._context()
+        ctx.settings.out_dir = self.root
+        second = self.root / "second.pdf"
+        figures, tables = self._register_pdf(ctx, "second")
+        ingest_document._write_pdf_ingest_cache(second, ctx, {
+            "registered_layer_ids": figures + tables,
+        })
+        ctx.state["rendered_layers"].clear()
+        self._register_pdf(ctx, "first")
+
+        # A table conflict alone must prevent even the first figure being copied.
+        del ctx.state["rendered_layers"][figures[0]]
+        self.assertIsNone(ingest_document._cached_pdf_ingest_summary(second, ctx))
+        self.assertEqual(set(ctx.state["rendered_layers"]), set(tables))
+        self.assertEqual((self.layers_dir / "img_ingest_fig_01.png").read_bytes(), b"first-figure")
+        self.assertEqual((self.layers_dir / "img_ingest_table_01.png").read_bytes(), b"first-table")
+
+    def test_disabled_cache_does_not_hash_or_open_the_pdf(self) -> None:
+        ctx = self._context()
+        pdf = self.root / "paper.pdf"
+        with patch.object(ingest_document, "pipeline_cache_enabled", return_value=False), \
+             patch.object(ingest_document, "_pdf_ingest_cache_key") as make_key:
+            self.assertIsNone(ingest_document._cached_pdf_ingest_summary(pdf, ctx))
+            ingest_document._write_pdf_ingest_cache(pdf, ctx, {})
+        make_key.assert_not_called()
+
+    @patch.dict("os.environ", {"AUTODESIGN_INGEST_PDF_CACHE": "1"})
+    def test_candidate_limits_invalidate_warm_pdf_cache(self) -> None:
+        ctx = self._context()
+        ctx.settings.out_dir = self.root
+        paper = self.root / "paper.pdf"
+        with fitz.open() as document:
+            document.new_page()
+            document.save(paper)
+        for setting in ("INGEST_CAPTION_MAX_CANDIDATES", "INGEST_TABLE_PARSE_MAX_CANDIDATES"):
+            with self.subTest(setting=setting):
+                with patch.dict("os.environ", {setting: "2"}):
+                    ingest_document._write_pdf_ingest_cache(paper, ctx, {"type": "pdf"})
+                    self.assertIsNotNone(ingest_document._cached_pdf_ingest_summary(paper, ctx))
+                with patch.dict("os.environ", {setting: "20"}):
+                    self.assertIsNone(ingest_document._cached_pdf_ingest_summary(paper, ctx))
+
+    def test_table_only_pdf_does_not_count_tables_as_figures(self) -> None:
+        from autodesign.util.deck_planner import build_document_signals
+
+        ctx = self._context()
+        _, tables = self._register_pdf(ctx, "tables")
+        paper = self.root / "tables.pdf"
+        ctx.state["canvas_plan"] = {"artifact_type": "poster"}
+        ctx.state["ingested"] = [{
+            "file": str(paper),
+            "source_sha256": sha256_file(paper),
+            "type": "pdf",
+            "paper_memory": {},
+            "registered_layer_ids": tables,
+            "registered_table_ids": tables,
+            "registered_figure_ids": [],
+        }]
+        result = ingest_document.ingest_document({"file_paths": [str(paper)]}, ctx=ctx)
+        self.assertEqual(result.status, "ok", result.error_message)
+        self.assertEqual(result.payload["n_figures"], 0)
+        self.assertEqual(result.payload["n_tables"], 1)
+        self.assertEqual(ctx.state["canvas_plan"]["ingest_shape"]["n_visuals"], 1)
+        signals = build_document_signals(ctx.state["ingested"], ctx.state["rendered_layers"])
+        self.assertEqual(signals["registered_figure_ids"], [])
+        self.assertEqual(signals["registered_table_ids"], tables)
+
+
+class OfficeIngestionTests(_IngestTestBase):
+    def test_same_path_is_reused_only_while_bytes_match(self) -> None:
+        ctx = self._context()
+        path = self.root / "notes.md"
+        args = {"file_paths": [str(path)]}
+        path.write_text("First version", encoding="utf-8")
+        with patch.object(ingest_document, "_ingest_markdown", wraps=ingest_document._ingest_markdown) as read:
+            for text in ("First version", "First version", "Other version", "First version"):
+                path.write_text(text, encoding="utf-8")
+                result = ingest_document.ingest_document(args, ctx=ctx)
+                self.assertEqual(result.status, "ok", result.error_message)
+                self.assertEqual(len(ctx.state["ingested"]), 1)
+                self.assertIn(text, ctx.state["ingested"][0]["raw_text"])
+            self.assertEqual(read.call_count, 3)
+
+    def test_invalid_files_return_parse_errors_and_leave_no_layers(self) -> None:
+        ctx = self._context()
+        for suffix in (".docx", ".pptx", ".txt", ".png"):
+            with self.subTest(suffix=suffix):
+                path = self.root / f"bad{suffix}"
+                path.write_bytes(b"invalid\xff")
+                result = ingest_document.ingest_document({"file_paths": [str(path)]}, ctx=ctx)
+                self.assertEqual(result.error_category, "parse_error")
+                self.assertEqual(list(self.layers_dir.iterdir()), [])
+
+    def test_pptx_free_text_and_picture_placeholder_preserve_existing_layers(self) -> None:
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        ctx = self._context()
+        existing = self.layers_dir / "img_ingest_fig_02.png"
+        existing.write_bytes(b"prior figure")
+        ctx.state["rendered_layers"]["ingest_fig_02"] = {"src_path": str(existing)}
+        image = self.root / "photo.png"
+        Image.new("RGB", (64, 32), "green").save(image)
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[8])
+        slide.shapes.title.text = "Findings"
+        slide.placeholders[1].insert_picture(str(image))
+        slide.shapes.add_textbox(0, 0, Inches(2), Inches(1)).text = "Accuracy was 92%."
+        path = self.root / "findings.pptx"
+        deck.save(str(path))
+
+        summary = ingest_document._ingest_pptx(path, ctx)
+
+        self.assertEqual(summary["manifest"]["title"], "Findings")
+        self.assertEqual(summary["manifest"]["sections"][0]["summary"], "Accuracy was 92%.")
+        self.assertIn("Accuracy was 92%.", summary["raw_text"])
+        self.assertEqual(summary["registered_figure_ids"], ["ingest_fig_03"])
+        self.assertEqual(existing.read_bytes(), b"prior figure")
+
+    def test_docx_linked_image_does_not_prevent_text_ingestion(self) -> None:
+        from docx import Document
+        from docx.opc.constants import RELATIONSHIP_TYPE
+
+        doc = Document()
+        doc.add_paragraph("Results")
+        doc.part.relate_to("https://example.invalid/chart.png", RELATIONSHIP_TYPE.IMAGE, is_external=True)
+        path = self.root / "findings.docx"
+        doc.save(path)
+
+        summary = ingest_document._ingest_docx(path, self._context())
+
+        self.assertEqual(summary["raw_text"], "Results")
+        self.assertEqual(summary["registered_figure_ids"], [])
 
 
 class MergedPaperMemoryChunkIdTests(unittest.TestCase):

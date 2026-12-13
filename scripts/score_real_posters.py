@@ -107,9 +107,9 @@ def main() -> int:
  table{{border-collapse:collapse;width:100%;margin:8px 0;font-size:12px}} td,th{{border:1px solid #e4e7ee;padding:4px 7px;text-align:left}} th{{background:#f6f7f9}} .num{{text-align:right;font-variant-numeric:tabular-nums}}
  .kpi{{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}} .kpi .b{{border:1px solid #e4e7ee;border-radius:10px;padding:9px 14px}} .kpi .v{{font-size:19px;font-weight:700}} .kpi .l{{font-size:12px;color:#69707d}}
 </style>
-<h1>真实生成海报打分分布:AutoDesign(100 张,5 学科)</h1>
-<p class="lede"><b>优化后的 evaluation metrics</b>(锐化判官 + 图片拼贴检测器)重打这 100 张真实海报,对照<b>优化前(宽松判官)</b>的旧分布。
-重点看:旧版"扎堆 83 / 85% ≥80"是否被治成<b>拉开、整体下移、有缺陷的掉到低分</b>。判官=真实 {DEFAULT_BENCHMARK_JUDGE_MODEL},7 维加权。<b>{incomplete}</b> 张判分不完整(评委调用失败或缺维度),不计入下列统计。</p>
+<h1>AutoDesign 真实海报打分分布（{len(found)} 张，{len({name.split('/')[0] for name, _, _ in found})} 个学科）</h1>
+<p class="lede">本次使用 {DEFAULT_BENCHMARK_JUDGE_MODEL} 进行 7 维加权评分。<b>{incomplete}</b> 张判分不完整，不计入统计。
+旧分布来自历史上对 100 张海报的评分，样本可能与本次不同。</p>
 <h2>优化前 vs 优化后</h2>
 <table><tr><th></th><th>均分</th><th>中位</th><th>标准差</th><th>区间</th><th>≥80 张</th></tr>
 <tr><td><b>优化前(宽松)</b></td><td class=num>{OLD_BASELINE['mean']}</td><td class=num>{OLD_BASELINE['median']}</td><td class=num>{OLD_BASELINE['std']}</td><td class=num>{OLD_BASELINE['min']}–{OLD_BASELINE['max']}</td><td class=num>{OLD_BASELINE['ge80']}</td></tr>
@@ -130,9 +130,10 @@ def main() -> int:
 """
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(doc, encoding="utf-8")
-    json.dump([{"name": n, "discipline": d, "judge_model": DEFAULT_BENCHMARK_JUDGE_MODEL,
-                "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT, **r} for n, d, r in results],
-              open(work / "real_results.json", "w"), ensure_ascii=False, indent=1)
+    with (work / "real_results.json").open("w", encoding="utf-8") as stream:
+        json.dump([{"name": n, "discipline": d, "judge_model": DEFAULT_BENCHMARK_JUDGE_MODEL,
+                    "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT, **r} for n, d, r in results],
+                  stream, ensure_ascii=False, indent=1)
     print(f"\nwrote {OUT} | {len(scores)} scored | {incomplete} incomplete | wall {round(wall)}s ({round(wall/max(1,len(found)),1)}s/poster)", flush=True)
     return 0
 

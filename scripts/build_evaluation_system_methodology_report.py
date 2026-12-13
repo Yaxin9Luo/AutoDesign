@@ -833,10 +833,6 @@ def _save_fit(image: Image.Image, out: Path, *, max_w: int = 1500) -> None:
     image.save(out, quality=94)
 
 
-def _render_examples(examples: list[dict[str, Any]]) -> str:
-    return "\n".join(_render_card(example) for example in examples)
-
-
 def _render_hard_gate_section(reports: list[CandidateReport]) -> str:
     examples = _build_hard_gate_examples()
     gate_count = sum(1 for report in reports if report.final.get("gate_triggered"))
@@ -1010,16 +1006,6 @@ def _safe_name(value: str) -> str:
 
 def _rel_asset(path: Path) -> str:
     return str(path.relative_to(REPORT_DIR))
-
-
-def _list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            out.append(item.strip())
-    return out
 
 
 def _pct(value: Any) -> str:

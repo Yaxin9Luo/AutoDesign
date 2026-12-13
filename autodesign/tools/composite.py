@@ -24,6 +24,7 @@ from psd_tools.constants import BlendMode, Compression
 from ..util.io import atomic_write_json, sha256_file
 from ._contract import ToolContext, obs_error, obs_ok
 from ._deck_preview import build_deck_preview_grid
+from ._deck_tables import paginate_wide_tables
 from ._font_embed import build_font_face_css
 from .deck_html_renderer import (
     audit_deck_html_layout,
@@ -41,6 +42,7 @@ from .paper_poster_renderer import (
 from .propose_design_spec import _persist_design_spec_snapshot
 from .pptx_renderer import (
     _legacy_slot_bbox,
+    _slide_callouts,
     render_slide_preview_png,
     write_pptx,
     write_pptx_hybrid,
@@ -60,7 +62,7 @@ from ..util.browser_render import (
     screenshot_html,
 )
 from ..util.layout_grounder import LayoutGroundingResult, ground_html_layout
-from ..schema import ArtifactType, CompositionArtifacts, ToolResultRecord
+from ..schema import ArtifactType, CompositionArtifacts, LayerNode, ToolResultRecord
 from ..util.design_feedback import build_design_feedback
 from ..util.html_artifact import (
     audit_html_artifact_contract,
@@ -2044,11 +2046,11 @@ def _detect_deck_text_overlaps(
                         log("composite.deck_text_overlap_warning", **entry)
                     continue
                 text_children.append((child, ext))
-            elif kind in ("image", "table", "callout", "background"):
-                if kind == "background":
-                    continue  # backgrounds are full-bleed by design
+            elif kind in ("image", "table"):
                 bbox = _node_bbox(child, role, slide_w, slide_h)
                 nontext_children.append((child, bbox))
+        for callout in _slide_callouts(slide, slide_w, slide_h)[0]:
+            nontext_children.append((callout.node, callout.box))
 
         # Text vs text — same-slide stacking collisions.
         for i in range(len(text_children)):
@@ -2101,80 +2103,14 @@ def _detect_orphan_callouts(
     slide_w: int,
     slide_h: int,
 ) -> tuple[set[str], list[dict[str, Any]]]:
-    """Identify callout layer_ids that should be dropped at composite time.
-
-    A callout is an orphan when:
-      - ``anchor_layer_id`` is None or empty, OR
-      - ``anchor_layer_id`` references a sibling that doesn't exist on the
-        same slide, OR
-      - the referenced sibling is not a placeable shape (only
-        ``image`` / ``table`` qualify), OR
-      - both ``anchor_layer_id`` AND ``callout_region`` are set but the
-        region's bbox does not intersect the anchor's bbox (the v2.7.5
-        "circle floating in empty space" defect — slide16 of the
-        2026-04-26 dogfood).
-
-    Pure inspection over the spec tree — does NOT call into the renderer.
-    Returns ``(orphan_layer_ids, warnings)``; the renderer's pass-2
-    callout walker honours the set by skipping placement entirely.
-    """
-    orphans: set[str] = set()
-    warnings: list[dict[str, Any]] = []
-
-    for slide in slides:
-        slide_id = getattr(slide, "layer_id", None)
-        role = getattr(slide, "role", None) or "content"
-        children = list(getattr(slide, "children", None) or [])
-        sibling_by_id: dict[str, Any] = {}
-        for child in children:
-            cid = getattr(child, "layer_id", None)
-            if cid:
-                sibling_by_id[cid] = child
-
-        for child in children:
-            if getattr(child, "kind", None) != "callout":
-                continue
-            cid = getattr(child, "layer_id", None) or "?"
-            anchor_id = getattr(child, "anchor_layer_id", None)
-            reason: str | None = None
-
-            if not anchor_id:
-                reason = "no_anchor_layer_id"
-            else:
-                anchor = sibling_by_id.get(anchor_id)
-                if anchor is None:
-                    reason = "anchor_not_on_slide"
-                elif getattr(anchor, "kind", None) not in ("image", "table"):
-                    reason = "anchor_kind_not_placeable"
-                else:
-                    region = getattr(child, "callout_region", None)
-                    if region is not None:
-                        anchor_bbox = _node_bbox(anchor, role, slide_w, slide_h)
-                        if anchor_bbox is not None:
-                            try:
-                                rx = int(getattr(region, "x", 0) or 0)
-                                ry = int(getattr(region, "y", 0) or 0)
-                                rw = int(getattr(region, "w", 0) or 0)
-                                rh = int(getattr(region, "h", 0) or 0)
-                            except (TypeError, ValueError):
-                                rx = ry = rw = rh = 0
-                            if rw > 0 and rh > 0 and _rects_overlap(
-                                (rx, ry, rw, rh), anchor_bbox
-                            ) is None:
-                                reason = "region_outside_anchor_bbox"
-
-            if reason is not None:
-                orphans.add(cid)
-                entry = {
-                    "slide_id": slide_id,
-                    "callout_layer_id": cid,
-                    "anchor_layer_id": anchor_id,
-                    "reason": reason,
-                }
-                warnings.append(entry)
-                log("composite.callout_orphan_warning", **entry)
-
-    return orphans, warnings
+    """Report exactly the annotations excluded from the deck renderers."""
+    warnings = [
+        warning for slide in slides
+        for warning in _slide_callouts(slide, slide_w, slide_h)[1]
+    ]
+    for warning in warnings:
+        log("composite.callout_orphan_warning", **warning)
+    return {warning["callout_layer_id"] for warning in warnings}, warnings
 
 
 # v2.8.2 C3 — closing slot enforcer. Last slide of a deck must contain
@@ -3075,6 +3011,9 @@ def _composite_deck_html_first(spec: Any, ctx: ToolContext) -> ToolResultRecord:
         render_result = write_html_first_deck(spec, deck_html_path, ctx)
     except Exception as e:
         return obs_error(f"deck HTML write failed: {e}", category="api")
+    ctx.state["orphan_callouts"] = {
+        warning["callout_layer_id"] for warning in render_result.orphan_callout_warnings
+    }
 
     quality_payload = _lint_composite_html(
         deck_html_path,
@@ -3097,28 +3036,49 @@ def _composite_deck_html_first(spec: Any, ctx: ToolContext) -> ToolResultRecord:
     )
     frame_backend = frame_result.backend
     slide_pngs: list[Path] = list(frame_result.paths)
+    by_slide: dict[str, list[Any]] = {sid: [] for sid in render_result.slide_ids}
+    for placement in render_result.placements:
+        by_slide.setdefault(placement.slide_id, []).append(placement)
     if frame_result.warnings:
         frame_warnings.extend(frame_result.warnings)
-        # Browser screenshots failed. If legacy slide nodes exist, render a
-        # simplified preview; otherwise create plain slide screenshots so PDF
-        # and final links still complete deterministically.
+        # Use the resolved HTML layout, including implicit titles and hydrated
+        # source images. HTML-only decks have no legacy slide nodes to render.
         slide_pngs = []
-        if slides:
-            for idx, slide_node in enumerate(slides):
-                png_path = slides_dir / f"slide_{idx:02d}.png"
-                try:
-                    render_slide_preview_png(
-                        slide_node, slide_w, slide_h, png_path, ctx,
-                        hide_editable=False,
+        for idx, (slide_id, placements) in enumerate(by_slide.items()):
+            png_path = slides_dir / f"slide_{idx:02d}.png"
+            try:
+                children = [
+                    LayerNode(
+                        layer_id=p.block_id, name=p.role, bbox=p.bbox,
+                        kind=p.kind if p.kind == "image" or p.table_data else "text",
+                        z_index=5 if p.kind == "image" else 20,
+                        src_path=p.src_path, text=p.text,
+                        font_family=p.font_family, font_size_px=p.font_size_px,
+                        **(p.table_data or {}),
                     )
-                    slide_pngs.append(png_path)
-                except Exception as e:
-                    return obs_error(f"slide {idx} preview render failed: {e}", category="api")
-        else:
-            for idx in range(render_result.slide_count):
-                png_path = slides_dir / f"slide_{idx:02d}.png"
-                Image.new("RGB", (slide_w, slide_h), (250, 247, 240)).save(png_path)
+                    for p in placements
+                    if p.callout is None and not p.missing_source_visual and (
+                        p.kind == "image" or p.table_data or p.text.strip()
+                    )
+                ]
+                if not children:
+                    raise ValueError("slide has no renderable text or images")
+                slide_node = LayerNode(
+                    layer_id=slide_id, name=slide_id, kind="slide", z_index=idx, children=children,
+                )
+                render_slide_preview_png(
+                    slide_node, slide_w, slide_h, png_path, ctx,
+                    callouts=[p.callout for p in placements if p.callout is not None],
+                )
                 slide_pngs.append(png_path)
+            except Exception as e:
+                return obs_error(f"slide {idx} preview render failed: {e}", category="api")
+
+    if len(slide_pngs) != render_result.slide_count or not slide_pngs:
+        return obs_error(
+            f"deck has {render_result.slide_count} slides but produced {len(slide_pngs)} previews",
+            category="validation",
+        )
 
     try:
         build_deck_preview_grid(slide_pngs, preview_path)
@@ -3133,7 +3093,7 @@ def _composite_deck_html_first(spec: Any, ctx: ToolContext) -> ToolResultRecord:
         slide_pngs=slide_pngs,
     )
     pdf_warnings = list(pdf_result.warnings)
-    if not pdf_path.exists():
+    if pdf_result.backend == "pdf-unavailable" or not pdf_path.is_file():
         return obs_error(
             f"deck PDF export failed: {'; '.join(pdf_warnings) or 'unknown'}",
             category="api",
@@ -3147,9 +3107,6 @@ def _composite_deck_html_first(spec: Any, ctx: ToolContext) -> ToolResultRecord:
     deck_layout_p0_count = sum(1 for f in deck_layout_findings if f.get("severity") == "P0")
 
     manifest: list[dict[str, Any]] = []
-    by_slide: dict[str, list[Any]] = {}
-    for p in render_result.placements:
-        by_slide.setdefault(p.slide_id, []).append(p)
     for idx, (slide_id, placements) in enumerate(by_slide.items()):
         manifest.append({
             "layer_id": slide_id,
@@ -3240,7 +3197,7 @@ def _composite_deck_html_first(spec: Any, ctx: ToolContext) -> ToolResultRecord:
         # These legacy deck feedback channels remain in the payload shape as
         # empty lists so planner repair prompts and older tests degrade cleanly.
         "text_overlap_warnings": [],
-        "orphan_callout_warnings": [],
+        "orphan_callout_warnings": render_result.orphan_callout_warnings,
         "sanitizer_warnings": [],
         "alignment_warnings": [],
         "closing_warnings": [],
@@ -3341,18 +3298,8 @@ def _composite_deck_legacy_pptx(spec: Any, ctx: ToolContext) -> ToolResultRecord
         atomic_write_json(iter_dir / "provenance_report.json",
                           pv_report.to_dict())
 
-    # v2.7.5 — quarantine orphan callouts BEFORE write_pptx so the
-    # renderer never sees a callout pointing at empty space. The
-    # renderer also re-checks via `ctx.state["orphan_callouts"]` in
-    # pass-2 so the gate holds even if a downstream caller bypasses
-    # this composite entry point.
-    orphan_callout_ids, orphan_callout_warnings = _detect_orphan_callouts(
-        slides, slide_w=slide_w, slide_h=slide_h,
-    )
-    ctx.state["orphan_callouts"] = orphan_callout_ids
-
     # v2.8.2-C1 — strip placeholder text + debug-named empty shapes BEFORE
-    # write_pptx. The orphan-callout pass above only catches callouts that
+    # write_pptx. The orphan-callout pass below only catches callouts that
     # point at empty space; this pass catches callouts that *do* anchor a
     # real region but never had their label rewritten ("Annotation 12",
     # ``callout_05_a`` with empty text), plus title/body leaks like
@@ -3361,9 +3308,21 @@ def _composite_deck_legacy_pptx(spec: Any, ctx: ToolContext) -> ToolResultRecord
     from ..util.export_sanitizer import sanitize_design_spec
     spec, sanitizer_warnings = sanitize_design_spec(spec)
     ctx.state["sanitizer_warnings"] = sanitizer_warnings
+    # Paginate once before generating HTML, screenshots, slide IDs and PPTX.
+    authored_spec = spec
+    spec, wide_table_warnings = paginate_wide_tables(spec, ctx)
+    if spec is not authored_spec:
+        spec.deck_html = None
+        spec = canonicalize_design_spec(spec, prefer_html_artifact=False)
     # Refresh `slides` from the sanitized spec so downstream detectors,
     # write_pptx, and the manifest builder all walk the cleaned tree.
     slides = [n for n in spec.layer_graph if getattr(n, "kind", None) == "slide"]
+
+    # HTML and PPTX independently use the same per-slide anchor resolution.
+    orphan_callout_ids, orphan_callout_warnings = _detect_orphan_callouts(
+        slides, slide_w=slide_w, slide_h=slide_h,
+    )
+    ctx.state["orphan_callouts"] = orphan_callout_ids
 
     # Legacy layer-graph decks can omit bboxes. Resolve their persisted slot
     # geometry so collisions, unanchored text, and text-over-shape errors stay
@@ -3379,7 +3338,8 @@ def _composite_deck_legacy_pptx(spec: Any, ctx: ToolContext) -> ToolResultRecord
     # LLM call. Threshold-based warnings only — planner self-corrects on
     # next iteration. Generalizes across paper / blog / .docx etc.
     from ..util.slide_alignment import detect_alignment_warnings
-    alignment_warnings = detect_alignment_warnings(spec)
+    # Generated continuation titles are not claims the planner can revise.
+    alignment_warnings = detect_alignment_warnings(authored_spec)
     ctx.state["alignment_warnings"] = alignment_warnings
 
     # v2.8.2 C3 — closing-content enforcer. Warn the planner when the last
@@ -3387,7 +3347,7 @@ def _composite_deck_legacy_pptx(spec: Any, ctx: ToolContext) -> ToolResultRecord
     # content). Detection only — the renderer continues with the existing
     # spec; the warning surfaces in the tool_result payload so the planner
     # can populate real takeaways on the next iteration.
-    closing_warnings = _detect_closing_stub(spec)
+    closing_warnings = _detect_closing_stub(authored_spec)
     ctx.state["closing_warnings"] = closing_warnings
 
     deck_export_mode = (getattr(spec, "deck_export_mode", None) or "hybrid").lower()
@@ -3467,14 +3427,14 @@ def _composite_deck_legacy_pptx(spec: Any, ctx: ToolContext) -> ToolResultRecord
 
     try:
         if deck_export_mode == "editable":
-            slide_count = write_pptx(spec, pptx_path, ctx)
+            slide_count = write_pptx(spec, pptx_path, ctx, prepared=True)
         else:
             slide_count = write_pptx_hybrid(
                 spec,
                 pptx_path,
                 ctx,
                 slide_pngs=base_slide_pngs or slide_pngs,
-                export_mode=deck_export_mode,
+                export_mode=deck_export_mode, prepared=True,
             )
     except Exception as e:
         return obs_error(f"PPTX write failed: {e}", category="api")
@@ -3577,6 +3537,7 @@ def _composite_deck_legacy_pptx(spec: Any, ctx: ToolContext) -> ToolResultRecord
         # un-anchorable callouts before re-composing.
         "text_overlap_warnings": deck_text_overlaps,
         "orphan_callout_warnings": orphan_callout_warnings,
+        "wide_table_warnings": wide_table_warnings,
         # v2.8.2-C1 — placeholder + debug-named-empty shapes the export
         # sanitizer dropped before the compatibility PPTX write. Empty = clean.
         "sanitizer_warnings": sanitizer_warnings,

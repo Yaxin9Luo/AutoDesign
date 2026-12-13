@@ -1,17 +1,6 @@
-/**
- * Static catalog of providers + agents the UI knows about. Adding a new
- * provider here + a header line in `api_settings.ts.configHeaders` is
- * enough to expose it end-to-end — backend already routes through the
- * existing three SDK shells (anthropic / openai_compat / gemini).
- *
- * Model lists are intentionally curated: each provider exposes hundreds
- * to thousands of model ids, and we'd rather show a small, opinionated
- * list of the picks that have been shaken out on this codebase than
- * dump the full registry. Power users get a free-text "Custom…" entry
- * that round-trips any model id verbatim.
- */
-
-import type { AgentId, ProviderId } from "./api_settings";
+/** Provider metadata for Settings. Model lists document the supported
+ * defaults checked by the catalog tests. Pipeline overrides are free text. */
+import type { ProviderId } from "./api_settings";
 
 export interface ProviderSpec {
   id: ProviderId;
@@ -26,9 +15,6 @@ export interface ProviderSpec {
   /** Custom-OpenAI providers also need a base URL. */
   needs_base_url?: boolean;
   base_url_placeholder?: string;
-  /** Curated list of recommended models. The ":vision" suffix is a UI
-   *  marker (stripped before sending) so the agent picker can flag a
-   *  model as vision-capable. */
   models: string[];
 }
 
@@ -39,10 +25,6 @@ export const PROVIDERS: readonly ProviderSpec[] = [
     blurb: "Single key, hundreds of models. Recommended starting point.",
     docs_url: "https://openrouter.ai/keys",
     key_placeholder: "sk-or-v1-…",
-    // Curated as of 2026-05. Grouped roughly by family in
-    // BasePicker so the dropdown is scannable. Vision-capable
-    // entries are also listed in `VISION_MODELS` below — Critic
-    // / Ingest agents only show those.
     models: [
       // Anthropic
       "anthropic/claude-opus-4-8",
@@ -143,9 +125,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
   },
 ];
 
-/** Model ids that accept image inputs. The Critic + Ingest agents
- *  filter the dropdown to only these entries. Anything not in here is
- *  hidden when an agent's `vision: true` flag is set. */
+/** Vision-capable defaults in the provider catalog. */
 export const VISION_MODELS: readonly string[] = [
   // OpenAI-compatible / internal
   "gpt-5.4-nano",
@@ -180,89 +160,4 @@ export const VISION_MODELS: readonly string[] = [
   "gemini-3.1-pro-preview",
   "gemini-2.5-pro",
   "gemini-2.5-flash",
-];
-
-/** Image-generation model ids. Surfaced when the agent is `image`
- *  (which only runs through the image_backend, not the LLM backend). */
-export const IMAGE_MODELS: readonly string[] = [
-  "google/gemini-2.5-flash-image",
-  "openai/gpt-5-image-mini",
-  "bytedance-seed/seedream-4.5",
-  "gemini-2.5-flash-image",
-  "gpt-5-image-mini",
-];
-
-export interface AgentSpec {
-  id: AgentId;
-  /** Display label. */
-  label: string;
-  /** One-line role description. */
-  blurb: string;
-  /** True if the agent must be vision-capable (consumes images). */
-  vision: boolean;
-}
-
-export const AGENTS: readonly AgentSpec[] = [
-  {
-    id: "designer",
-    label: "Designer",
-    blurb: "Main API model for non-external design planning and tool calls.",
-    vision: false,
-  },
-  {
-    id: "enhancer",
-    label: "Prompt Enhancer",
-    blurb: "Refines the user brief before planning; fails open to the raw prompt.",
-    vision: false,
-  },
-  {
-    id: "claim_graph",
-    label: "Claim Graph Extractor",
-    blurb: "Extracts paper claims through API tool calls and quote validation.",
-    vision: false,
-  },
-  {
-    id: "deck_outline",
-    label: "Deck Outline Designer",
-    blurb: "Chooses slide count and outline after document ingest.",
-    vision: false,
-  },
-  {
-    id: "paper_memory",
-    label: "Paper Memory Curator",
-    blurb: "Builds validated source-backed evidence dossiers for paper posters.",
-    vision: false,
-  },
-  {
-    id: "ingest",
-    label: "Document Ingest",
-    blurb: "OCR, structure extraction, figure captions, and table parsing for attached documents.",
-    vision: true,
-  },
-  {
-    id: "critic",
-    label: "Critic",
-    blurb: "Reviews the rendered artifact. Must be vision-capable.",
-    vision: true,
-  },
-  {
-    id: "composer",
-    label: "Video Composer",
-    blurb: "Authors HyperFrames scene HTML for export_video. Only used "
-         + "when generating video.",
-    vision: false,
-  },
-  {
-    id: "image",
-    label: "Image Generator",
-    blurb: "Backgrounds, brand assets, figure illustrations. "
-         + "Image-generation model.",
-    vision: false,
-  },
-  {
-    id: "image_fallback",
-    label: "Image Fallback",
-    blurb: "Backup image-generation model used when the primary image endpoint is unavailable.",
-    vision: false,
-  },
 ];

@@ -80,6 +80,9 @@ def run_chat(resume_id: str | None = None) -> int:
         except FileNotFoundError:
             print(f"  session not found: {resume_id}", file=sys.stderr)
             return 2
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"  could not load session {resume_id}: {exc}", file=sys.stderr)
+            return 2
     else:
         session = ChatSession(session_id=new_session_id())
         print(f"\n{BANNER}"
@@ -328,10 +331,14 @@ def _cmd_load(arg: str, state: dict) -> bool:
     except FileNotFoundError:
         print(f"  session not found: {arg}")
         return True
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"  could not load session {arg}: {exc}")
+        return True
     if state["dirty"]:
         save_session(state["session"], state["sessions_dir"])
         print(f"  (auto-saved previous session {state['session'].session_id})")
     state["session"] = new
+    state["dirty"] = False
     print(f"  loaded {new.session_id}  ({len(new.artifacts)} artifact(s))")
     return True
 
@@ -383,7 +390,7 @@ def _cmd_tokens(arg: str, state: dict) -> bool:
     print(f"  session: {session.session_id}")
     print(f"  artifacts:   {len(session.artifacts)}")
     print(f"  total wall:  {session.total_wall_s()}s")
-    print(f"  per-artifact:")
+    print("  per-artifact:")
     for i, t in enumerate(session.artifacts, 1):
         print(f"    [{i}] {t.artifact_type.value}  "
               f"{t.n_layers} layers  "
@@ -486,6 +493,12 @@ def _cmd_export(arg: str, state: dict) -> bool:
         print("  nothing to export — no artifacts in this session")
         return True
     dest = Path(arg).expanduser() if arg else Path.home() / "Desktop" / session.session_id
+    for ref in session.artifacts:
+        source = Path(ref.run_dir).resolve()
+        target = (dest / ref.run_id).resolve()
+        if dest.resolve().is_relative_to(source) or source.is_relative_to(target):
+            print(f"  cannot export over a source run or inside it: {source}")
+            return True
     dest.mkdir(parents=True, exist_ok=True)
 
     # Save a fresh copy of the session JSON into dest
@@ -503,9 +516,7 @@ def _cmd_export(arg: str, state: dict) -> bool:
             print(f"  (skipped missing run dir: {src_run_dir})")
             continue
         dst_dir = dest / ref.run_id
-        if dst_dir.exists():
-            shutil.rmtree(dst_dir)
-        shutil.copytree(src_run_dir, dst_dir)
+        shutil.copytree(src_run_dir, dst_dir, dirs_exist_ok=True)
         copied += 1
     print(f"  copied {copied} artifact(s) → {dest}")
     return True

@@ -14,7 +14,12 @@ from fastapi import HTTPException, UploadFile
 from starlette.requests import Request
 
 from autodesign.agents.external_code_editor import ExternalCodeEditor
-from autodesign.artifact_edit_job import ArtifactEditJobError, run_artifact_edit_job
+from autodesign.artifact_edit_job import (
+    ArtifactEditJobError,
+    _apply_authored_paper_poster_edits,
+    _persist_palette_manifest,
+    run_artifact_edit_job,
+)
 from autodesign.run_control import CancellationToken
 from autodesign.schema import ApplyEditsResult
 from autodesign.tools._contract import ToolContext
@@ -2086,25 +2091,20 @@ class WebPosterPaletteCodeEditorTest(unittest.TestCase):
             source.write_text(_poster_html(required), encoding="utf-8")
             staged = root / "staged.html"
             staged.write_text(_poster_html(required), encoding="utf-8")
-            settings = SimpleNamespace(out_dir=root, poster_preview_max_edge=1024)
-            browser_result = SimpleNamespace(
-                backend="test",
-                warnings=[],
-                scale=1.0,
-                width_px=3072,
-                height_px=1536,
+            settings = SimpleNamespace(
+                repo_root=Path(__file__).resolve().parents[1], poster_preview_max_edge=1024,
             )
-            with (
-                patch.object(web_server, "new_run_id", return_value="edited"),
-                patch.object(web_server, "screenshot_html", return_value=browser_result),
-            ):
-                result = web_server._apply_authored_paper_poster_edits(
-                    source,
-                    staged,
-                    settings,
-                    "source",
-                    {},
-                    required_color_system=required,
+
+            def screenshot(_html, output, **kwargs):
+                output.write_bytes(b"edited")
+                return SimpleNamespace(
+                    backend="test", warnings=[], scale=1.0, width_px=3072, height_px=1536,
+                )
+
+            with patch("autodesign.artifact_edit_job.screenshot_html", side_effect=screenshot):
+                result = _apply_authored_paper_poster_edits(
+                    source, staged, settings, "edited", "source", {},
+                    work_dir=root / "edited", required_color_system=required,
                 )
             final_dir = Path(result.run_dir) / "final"
             manifest_path = final_dir / "authored_poster_edit_manifest.json"
@@ -2113,10 +2113,11 @@ class WebPosterPaletteCodeEditorTest(unittest.TestCase):
                 final_dir / "poster.html",
                 required,
             )
-            web_server._persist_apply_edits_palette_manifest(
-                Path(result.run_dir),
-                "plum_sage",
-                required,
+            _persist_palette_manifest(
+                final_dir,
+                pending_manifest=Path(result.run_dir) / "authored_poster_edit_manifest.pending.json",
+                palette_id="plum_sage",
+                required_color_system=required,
             )
             manifest = json.loads(
                 manifest_path.read_text(encoding="utf-8")

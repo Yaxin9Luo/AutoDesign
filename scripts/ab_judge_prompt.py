@@ -7,7 +7,7 @@ Two sequential phases (NEW then OLD) so the global prompt swap is race-free with
 phase. Run: uv run python scripts/ab_judge_prompt.py
 """
 from __future__ import annotations
-import statistics, sys, tempfile
+import argparse, statistics, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -51,14 +51,17 @@ Return a JSON object with:
 - judge_confidence: number in [0,1]"""
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args(argv)
     found = {n: (n, p, t) for n, p, t in _discover_poster_dirs(_REPO / "DesignAnything_Poster")}
     picks = []
     for frag in SAMPLE_FRAGS:
         hit = next((v for k, v in found.items() if frag in k), None)
         if hit:
             picks.append(hit)
-    work = Path(tempfile.mkdtemp(prefix="abjudge_"))
+    if not picks:
+        print("No matching posters with paper text found.", file=sys.stderr)
+        return 1
 
     def score_all(label):
         out = {}
@@ -71,24 +74,33 @@ def main() -> int:
                 n, s = fut.result(); out[n] = s
         return out
 
-    # NEW (current sharpened globals)
-    print("scoring with NEW (sharpened) prompt ...", flush=True)
-    new = score_all("new")
-    # OLD (swap globals, race-free between phases)
-    T._VLM_JUDGE_SYSTEM, T._VLM_JUDGE_USER = _OLD_SYSTEM, _OLD_USER
-    print("scoring with OLD (lenient) prompt ...", flush=True)
-    old = score_all("old")
+    with tempfile.TemporaryDirectory(prefix="abjudge_") as tmp:
+        work = Path(tmp)
+        print(f"scoring with NEW (sharpened) prompt, judge={T.DEFAULT_BENCHMARK_JUDGE_MODEL} ...", flush=True)
+        new = score_all("new")
+        current = T._VLM_JUDGE_SYSTEM, T._VLM_JUDGE_USER
+        try:
+            T._VLM_JUDGE_SYSTEM, T._VLM_JUDGE_USER = _OLD_SYSTEM, _OLD_USER
+            print("scoring with OLD (lenient) prompt ...", flush=True)
+            old = score_all("old")
+        finally:
+            T._VLM_JUDGE_SYSTEM, T._VLM_JUDGE_USER = current
 
     print(f"\n{'poster':40s} {'OLD':>6} {'NEW':>6} {'Δ':>6}  gold", flush=True)
     for n, _, _ in picks:
         o, nw = old.get(n), new.get(n)
         d = round(nw - o, 1) if (o is not None and nw is not None) else None
         g = "GOLD" if any(x in n for x in GOLD) else ""
-        print(f"  {n.split('/')[-1][:38]:40s} {o:>6} {nw:>6} {str(d):>6}  {g}", flush=True)
-    ov = [s for s in old.values() if s is not None]; nv = [s for s in new.values() if s is not None]
+        print(f"  {n.split('/')[-1][:38]:40s} {str(o):>6} {str(nw):>6} {str(d):>6}  {g}", flush=True)
+    paired = [n for n in new if new[n] is not None and old.get(n) is not None]
+    print(f"  Complete pairs: {len(paired)}/{len(picks)}", flush=True)
+    if not paired:
+        return 1
+    ov = [old[n] for n in paired]
+    nv = [new[n] for n in paired]
     print(f"\n  OLD mean={round(statistics.mean(ov),1)} std={round(statistics.pstdev(ov),1)} range={min(ov)}-{max(ov)}", flush=True)
     print(f"  NEW mean={round(statistics.mean(nv),1)} std={round(statistics.pstdev(nv),1)} range={min(nv)}-{max(nv)}", flush=True)
-    gold_new = [new[n] for n in new if any(x in n for x in GOLD) and new[n] is not None]
+    gold_new = [new[n] for n in paired if any(x in n for x in GOLD)]
     print(f"  GOLD under NEW: {gold_new} (should stay high, ~75+)", flush=True)
     return 0
 

@@ -12,9 +12,7 @@ v1.2 separates two concerns:
    `page.get_drawings()` + proximity clustering + 300 dpi rendering
    catches vector-drawn architecture diagrams. No VLM guessing.
 
-2. **Reading / matching** is still VLM work — but the default model
-   is now Qwen-VL-Max via OpenRouter (~5× cheaper and faster than
-   Claude Sonnet for this non-reasoning workload). Structure extraction
+2. **Reading / matching** uses the configured ingest model. Structure extraction
    is text-only by default and receives title / authors / abstract /
    sections / figures / tables JSON. `figures` now carries only
    `{caption, page, description}` — no bbox or idx (we already have
@@ -43,6 +41,7 @@ import shutil
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from zipfile import BadZipFile
 
 import fitz  # pymupdf
 from PIL import Image, ImageDraw, ImageFont
@@ -79,7 +78,6 @@ from ..util.poster_plan_contract import (
 from ..util.pdf import (
     PdfFigureCandidate,
     PdfTableCandidate,
-    ScannedPdfError,
     dedup_raster_vector,
     dedup_tables_against_figures,
     detect_scanned_pdf,
@@ -970,13 +968,20 @@ def ingest_document(args: dict[str, Any], *, ctx: ToolContext) -> ToolResultReco
                     },
                 )
 
-        cached = _cached_ingest_summary(fp, ctx.state.get("ingested") or [])
+        try:
+            source_sha = sha256_file(fp)
+        except OSError as exc:
+            return obs_error(f"cannot read {fp.name}: {exc}", category="parse_error")
+        cached = _cached_ingest_summary(
+            fp, [*(ctx.state.get("ingested") or []), *new_summaries], source_sha,
+        )
         cached_from_state = cached is not None
         if cached is None and ext == ".pdf":
-            cached = _cached_pdf_ingest_summary(fp, ctx)
+            cached = _cached_pdf_ingest_summary(fp, ctx, source_sha=source_sha)
         if cached is not None:
             if ext == ".pdf":
                 cached = _ensure_pdf_summary_paper_memory(fp, cached, ctx)
+            cached["source_sha256"] = source_sha
             summaries.append(cached)
             if not cached_from_state:
                 new_summaries.append(cached)
@@ -1006,17 +1011,26 @@ def ingest_document(args: dict[str, Any], *, ctx: ToolContext) -> ToolResultReco
                     ".png/.jpg/.jpeg/.webp",
                     category="unsupported_format",
                 )
-        except ScannedPdfError as e:
-            return obs_error(f"ingest failed on {fp.name}: {e}", category="parse_error")
-        except RuntimeError as e:
+        except (RuntimeError, UnicodeDecodeError, OSError) as e:
             return obs_error(f"ingest failed on {fp.name}: {e}", category="parse_error")
 
+        s["source_sha256"] = source_sha
         summaries.append(s)
         new_summaries.append(s)
         if ext == ".pdf":
-            _write_pdf_ingest_cache(fp, ctx, s)
+            _write_pdf_ingest_cache(fp, ctx, s, source_sha=source_sha)
 
-    ctx.state.setdefault("ingested", []).extend(new_summaries)
+    # Keep old layers for already authored artifacts, but never offer two
+    # revisions of one input as separate sources to the next planning step.
+    ingested = ctx.state.setdefault("ingested", [])
+    if new_summaries:
+        updated = {Path(s["file"]).resolve() for s in new_summaries}
+        ingested[:] = [
+            item for item in ingested
+            if not isinstance(item, dict) or not item.get("file")
+            or Path(str(item["file"])).expanduser().resolve() not in updated
+        ]
+        ingested.extend(new_summaries)
     log("ingest.done", files=len(summaries), new_files=len(new_summaries),
         total_figures=sum(len(s.get("registered_layer_ids", [])) for s in summaries))
 
@@ -1065,7 +1079,7 @@ def ingest_document(args: dict[str, Any], *, ctx: ToolContext) -> ToolResultReco
         f = Path(s["file"]).name
         t = s["type"]
         provenance_figure_ids = [
-            str(v) for v in list(s.get("registered_figure_ids") or s.get("registered_layer_ids") or [])
+            str(v) for v in (s.get("registered_figure_ids", s.get("registered_layer_ids")) or [])
             if str(v or "").strip()
         ]
         figure_ids = [
@@ -5607,8 +5621,12 @@ def _ingest_docx(fp: Path, ctx: ToolContext) -> dict[str, Any]:
     faithful.
     """
     from docx import Document
+    from docx.opc.exceptions import PackageNotFoundError
 
-    doc = Document(str(fp))
+    try:
+        doc = Document(str(fp))
+    except (PackageNotFoundError, BadZipFile, KeyError, ValueError, SyntaxError) as e:
+        raise RuntimeError(f"invalid Word document: {e}") from e
 
     body_paras: list[tuple[str, str]] = []  # (style_name, text)
     for para in doc.paragraphs:
@@ -5623,7 +5641,7 @@ def _ingest_docx(fp: Path, ctx: ToolContext) -> dict[str, Any]:
 
     registered_figure_ids: list[str] = []
     for rel_id, rel in doc.part.rels.items():
-        if rel.reltype and "image" in rel.reltype:
+        if rel.reltype and "image" in rel.reltype and not rel.is_external:
             try:
                 blob = rel.target_part.blob
                 mime = getattr(rel.target_part, "content_type", "") or ""
@@ -5677,7 +5695,7 @@ def _docx_pick_title(paras: list[tuple[str, str]]) -> str:
         if style.startswith("Title"):
             return text
     for style, text in paras:
-        if style.startswith("Heading 1") or style == "Heading 1":
+        if style.startswith("Heading 1"):
             return text
     for _style, text in paras:
         return text
@@ -5778,22 +5796,29 @@ def _ingest_pptx(fp: Path, ctx: ToolContext) -> dict[str, Any]:
     placeholders → section body; picture shapes → ingest_fig_NN layers.
     """
     from pptx import Presentation
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.exc import PackageNotFoundError
+    from pptx.shapes.picture import Picture
 
-    prs = Presentation(str(fp))
+    try:
+        prs = Presentation(str(fp))
+    except (PackageNotFoundError, BadZipFile, KeyError, ValueError, SyntaxError) as e:
+        raise RuntimeError(f"invalid PowerPoint presentation: {e}") from e
 
     sections: list[dict[str, Any]] = []
     registered_figure_ids: list[str] = []
+    raw_text: list[str] = []
     deck_title: str | None = None
 
     for slide_idx, slide in enumerate(prs.slides, start=1):
         slide_title: str | None = None
         body_parts: list[str] = []
         for shape in slide.shapes:
-            if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            # A filled picture placeholder has shape_type PLACEHOLDER.
+            if isinstance(shape, Picture):
                 try:
-                    blob = shape.image.blob
-                    mime = shape.image.content_type or ""
+                    image = shape.image
+                    blob = image.blob
+                    mime = image.content_type or ""
                     ext = _ext_for_image_mime(mime)
                     layer_id = _register_image_blob(
                         blob, ext, ctx,
@@ -5802,7 +5827,7 @@ def _ingest_pptx(fp: Path, ctx: ToolContext) -> dict[str, Any]:
                         source_ref=f"slide={slide_idx}",
                     )
                     registered_figure_ids.append(layer_id)
-                except (RuntimeError, OSError) as e:
+                except (RuntimeError, OSError, ValueError) as e:
                     log("ingest.pptx.image_skip",
                         slide=slide_idx, error=str(e))
                 continue
@@ -5811,11 +5836,8 @@ def _ingest_pptx(fp: Path, ctx: ToolContext) -> dict[str, Any]:
             text = (shape.text_frame.text or "").strip()
             if not text:
                 continue
-            is_title = (
-                hasattr(shape, "placeholder_format")
-                and shape.placeholder_format is not None
-                and shape.placeholder_format.idx == 0
-            )
+            raw_text.append(text)
+            is_title = shape.is_placeholder and shape.placeholder_format.idx == 0
             if is_title and slide_title is None:
                 slide_title = text
             else:
@@ -5850,6 +5872,7 @@ def _ingest_pptx(fp: Path, ctx: ToolContext) -> dict[str, Any]:
 
     return {
         "file": str(fp), "type": "pptx", "manifest": manifest,
+        "raw_text": "\n".join(raw_text),
         "registered_layer_ids": registered_figure_ids,
         "registered_figure_ids": registered_figure_ids,
         "registered_table_ids": [],
@@ -5875,12 +5898,7 @@ def _register_image_blob(
     from PIL import Image as _Image
     import io
 
-    # Sequential id — peek at rendered_layers to find next free index.
-    existing = [
-        k for k in ctx.state["rendered_layers"]
-        if k.startswith("ingest_fig_")
-    ]
-    next_idx = len(existing) + 1
+    next_idx = _next_ingest_layer_index(ctx, "ingest_fig_")
     layer_id = f"ingest_fig_{next_idx:02d}"
 
     dest = ctx.layers_dir / f"img_{layer_id}{ext}"
@@ -5950,14 +5968,13 @@ def _register_image_file(src: Path, ctx: ToolContext, *, name_hint: str) -> str:
         ext = ".jpg"
     layer_id = f"ingest_img_{sha[:8]}"
     dest = ctx.layers_dir / f"img_{layer_id}{ext}"
-    if not dest.exists():
-        shutil.copy2(src, dest)
-
     try:
-        with _Image.open(dest) as im:
+        with _Image.open(src) as im:
             w, h = im.size
     except Exception as e:
         raise RuntimeError(f"image not readable: {src} ({e})")
+    if not dest.exists():
+        shutil.copy2(src, dest)
 
     ctx.state["rendered_layers"][layer_id] = {
         "layer_id": layer_id,
@@ -7294,8 +7311,9 @@ def _filter_recommended_visual_buckets_for_planner(
 def _cached_ingest_summary(
     fp: Path,
     ingested: list[Any],
+    source_sha: str,
 ) -> dict[str, Any] | None:
-    """Return an existing ingest summary for the same absolute file path."""
+    """Only reuse the same revision. Legacy summaries without a digest miss."""
     try:
         target = fp.resolve()
     except OSError:
@@ -7310,7 +7328,7 @@ def _cached_ingest_summary(
             candidate = Path(str(raw_file)).expanduser().resolve()
         except OSError:
             candidate = Path(str(raw_file)).expanduser()
-        if candidate == target:
+        if candidate == target and item.get("source_sha256") == source_sha:
             return dict(item)
     return None
 
@@ -7400,9 +7418,13 @@ def _sanitize_pdf_summary_visuals(
     return summary
 
 
-def _cached_pdf_ingest_summary(fp: Path, ctx: ToolContext) -> dict[str, Any] | None:
-    key = _pdf_ingest_cache_key(fp, ctx)
-    if not key or not pipeline_cache_enabled("ingest_pdf"):
+def _cached_pdf_ingest_summary(
+    fp: Path, ctx: ToolContext, *, source_sha: str | None = None,
+) -> dict[str, Any] | None:
+    if not pipeline_cache_enabled("ingest_pdf"):
+        return None
+    key = _pdf_ingest_cache_key(fp, ctx, source_sha=source_sha)
+    if not key:
         return None
     entry_dir = cache_entry_dir(ctx.settings, "ingest_pdf", key)
     payload_path = entry_dir / "payload.json"
@@ -7416,6 +7438,11 @@ def _cached_pdf_ingest_summary(fp: Path, ctx: ToolContext) -> dict[str, Any] | N
     rendered_layers = _json_clone(payload.get("rendered_layers"))
     if not isinstance(summary, dict) or not isinstance(rendered_layers, dict):
         return None
+    # Cached ids are referenced throughout the summary. If another document
+    # owns any of them, ingest afresh before copying even the first asset.
+    if not rendered_layers.keys().isdisjoint(ctx.state.get("rendered_layers") or {}):
+        return None
+    source_sha = source_sha or payload.get("pdf_sha256") or _safe_sha256_file(fp)
     asset_files = payload.get("asset_files") if isinstance(payload.get("asset_files"), dict) else {}
     assets_dir = entry_dir / "assets"
     restored: dict[str, dict[str, Any]] = {}
@@ -7452,10 +7479,8 @@ def _cached_pdf_ingest_summary(fp: Path, ctx: ToolContext) -> dict[str, Any] | N
                     pass
             rec["source_file"] = str(fp)
             rec["source_pdf"] = fp.name
-            try:
-                rec["source_pdf_sha256"] = sha256_file(fp)
-            except Exception:
-                pass
+            if source_sha:
+                rec["source_pdf_sha256"] = source_sha
             _refresh_pdf_record_curation_from_current_rules(
                 layer_id=layer_key,
                 rec=rec,
@@ -7484,24 +7509,24 @@ def _cached_pdf_ingest_summary(fp: Path, ctx: ToolContext) -> dict[str, Any] | N
             rendered=restored,
             partial_ids=partial_ids,
         )
-    if restored:
-        state_rendered = ctx.state.get("rendered_layers")
-        if not isinstance(state_rendered, dict):
-            state_rendered = {}
-            ctx.state["rendered_layers"] = state_rendered
-        state_rendered.update(restored)
-
+    summary["contact_sheet_path"] = None
     contact_asset = str(payload.get("contact_sheet_file") or "").strip()
     if contact_asset:
         src = assets_dir / contact_asset
-        if src.exists():
-            dest = ctx.layers_dir / Path(contact_asset).name
+        if src.is_file():
+            dest = ctx.layers_dir / f"ingest_contact_sheet_{key[:16]}.png"
             try:
                 if src.resolve() != dest.resolve():
                     shutil.copy2(src, dest)
                 summary["contact_sheet_path"] = str(dest)
             except OSError:
                 return None
+    if restored:
+        state_rendered = ctx.state.get("rendered_layers")
+        if not isinstance(state_rendered, dict):
+            state_rendered = {}
+            ctx.state["rendered_layers"] = state_rendered
+        state_rendered.update(restored)
     summary["file"] = str(fp)
     log(
         "ingest.pdf.cache_hit",
@@ -7635,9 +7660,13 @@ def _summary_manifest_page_texts(manifest: dict[str, Any]) -> list[str]:
     return [text] if text else []
 
 
-def _write_pdf_ingest_cache(fp: Path, ctx: ToolContext, summary: dict[str, Any]) -> None:
-    key = _pdf_ingest_cache_key(fp, ctx)
-    if not key or not pipeline_cache_enabled("ingest_pdf"):
+def _write_pdf_ingest_cache(
+    fp: Path, ctx: ToolContext, summary: dict[str, Any], *, source_sha: str | None = None,
+) -> None:
+    if not pipeline_cache_enabled("ingest_pdf"):
+        return
+    key = _pdf_ingest_cache_key(fp, ctx, source_sha=source_sha)
+    if not key:
         return
     entry_dir = cache_entry_dir(ctx.settings, "ingest_pdf", key)
     assets_dir = entry_dir / "assets"
@@ -7661,7 +7690,7 @@ def _write_pdf_ingest_cache(fp: Path, ctx: ToolContext, summary: dict[str, Any])
         if not isinstance(rec_payload, dict):
             continue
         src_path = Path(str(rec.get("src_path") or ""))
-        if src_path.exists():
+        if src_path.is_file():
             asset_name = _cache_asset_name(layer_id, src_path)
             try:
                 shutil.copy2(src_path, assets_dir / asset_name)
@@ -7673,7 +7702,7 @@ def _write_pdf_ingest_cache(fp: Path, ctx: ToolContext, summary: dict[str, Any])
 
     contact_sheet_file = ""
     contact_sheet = Path(str(summary.get("contact_sheet_path") or ""))
-    if contact_sheet.exists():
+    if contact_sheet.is_file():
         contact_sheet_file = _cache_asset_name("contact_sheet", contact_sheet)
         try:
             shutil.copy2(contact_sheet, assets_dir / contact_sheet_file)
@@ -7683,7 +7712,7 @@ def _write_pdf_ingest_cache(fp: Path, ctx: ToolContext, summary: dict[str, Any])
     payload = {
         "version": 1,
         "cache_key": key,
-        "pdf_sha256": _safe_sha256_file(fp),
+        "pdf_sha256": source_sha or _safe_sha256_file(fp),
         "summary": _json_clone(summary),
         "rendered_layers": rendered_payload,
         "asset_files": asset_files,
@@ -7702,9 +7731,9 @@ def _write_pdf_ingest_cache(fp: Path, ctx: ToolContext, summary: dict[str, Any])
     )
 
 
-def _pdf_ingest_cache_key(fp: Path, ctx: ToolContext) -> str:
+def _pdf_ingest_cache_key(fp: Path, ctx: ToolContext, *, source_sha: str | None = None) -> str:
     try:
-        pdf_sha = sha256_file(fp)
+        pdf_sha = source_sha or sha256_file(fp)
     except Exception:
         return ""
     try:
@@ -7722,6 +7751,13 @@ def _pdf_ingest_cache_key(fp: Path, ctx: ToolContext) -> str:
         "harness_mode": _poster_harness_mode(ctx),
         "claim_graph_sha256": _claim_graph_cache_fingerprint(ctx.state.get("claim_graph")),
         "canvas_plan_sha256": _json_cache_fingerprint(ctx.state.get("canvas_plan")),
+        # Explicit candidate caps change which visuals reach the planner.
+        # Keep the existing cache key when using the harness defaults.
+        **{
+            name: cap
+            for name in ("INGEST_CAPTION_MAX_CANDIDATES", "INGEST_TABLE_PARSE_MAX_CANDIDATES")
+            if (cap := _int_env(name, 0)) > 0
+        },
         "prompts": {
             "structure": _hash_text(_INGEST_STRUCTURE_PROMPT),
             "caption": _hash_text(_CAPTION_MATCH_PROMPT),

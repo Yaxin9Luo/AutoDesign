@@ -52,16 +52,9 @@ def _runtime_command_version(
     return output.splitlines()[0] if output else ""
 
 
-def video_environment_profile(
-    *,
-    repo_root: Path | None = None,
-    path_env: str | None = None,
-) -> dict[str, Any]:
+def find_hyperframes_binary(repo_root: Path | None = None) -> tuple[Path | None, str]:
+    """Choose the same executable for diagnostics and rendering in a different cwd."""
     root = repo_root or _REPO_ROOT
-    search_path = os.environ.get("PATH", "") if path_env is None else path_env
-    node_binary = shutil.which("node", path=search_path)
-    ffmpeg_binary = shutil.which("ffmpeg", path=search_path)
-    ffprobe_binary = shutil.which("ffprobe", path=search_path)
     managed_hyperframes = (
         root / "runtime" / "video" / "node_modules" / ".bin" / "hyperframes"
     )
@@ -71,8 +64,6 @@ def video_environment_profile(
     configured_hyperframes = str(
         os.getenv("AUTODESIGN_HYPERFRAMES_BIN") or ""
     ).strip()
-    hyperframes_binary: Path | None = None
-    hyperframes_source = "missing"
     for candidate, source in (
         (
             Path(configured_hyperframes).expanduser()
@@ -84,9 +75,20 @@ def video_environment_profile(
         (development_hyperframes, "development_runtime"),
     ):
         if candidate is not None and candidate.is_file() and os.access(candidate, os.X_OK):
-            hyperframes_binary = candidate
-            hyperframes_source = source
-            break
+            return candidate.absolute(), source
+    return None, "missing"
+
+
+def video_environment_profile(
+    *,
+    repo_root: Path | None = None,
+    path_env: str | None = None,
+) -> dict[str, Any]:
+    search_path = os.environ.get("PATH", "") if path_env is None else path_env
+    node_binary = shutil.which("node", path=search_path)
+    ffmpeg_binary = shutil.which("ffmpeg", path=search_path)
+    ffprobe_binary = shutil.which("ffprobe", path=search_path)
+    hyperframes_binary, hyperframes_source = find_hyperframes_binary(repo_root)
 
     node_version = _runtime_command_version(
         node_binary,

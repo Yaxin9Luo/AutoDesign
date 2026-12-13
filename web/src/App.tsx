@@ -1,11 +1,14 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { languageDirection } from "@/lib/i18n";
 import { useApp } from "@/lib/store";
 import { Chat } from "./components/Chat";
-import { Canvas } from "./components/Canvas";
-import { Sidebar } from "./components/sidebar/Sidebar";
 import { HistorySidebar } from "./components/HistorySidebar";
-import { SettingsDrawer } from "./components/SettingsDrawer";
+
+const Canvas = lazy(() => import("./components/Canvas").then(({ Canvas }) => ({ default: Canvas })));
+const Sidebar = lazy(() => import("./components/sidebar/Sidebar").then(({ Sidebar }) => ({ default: Sidebar })));
+const SettingsDrawer = lazy(() => import("./components/SettingsDrawer").then(
+  ({ SettingsDrawer }) => ({ default: SettingsDrawer }),
+));
 
 export default function App() {
   const mode = useApp((s) => s.mode);
@@ -18,6 +21,8 @@ export default function App() {
   const loadBackendInfo = useApp((s) => s.loadBackendInfo);
   const loadServerHistory = useApp((s) => s.loadServerHistory);
   const language = useApp((s) => s.ui_language);
+  const settingsOpen = useApp((s) => s.settings_open);
+  const settings = settingsOpen && <Suspense fallback={null}><SettingsDrawer /></Suspense>;
 
   useEffect(() => {
     loadBackendInfo();
@@ -42,7 +47,7 @@ export default function App() {
           {history_open && <HistorySidebar />}
           <Chat variant="full" />
         </div>
-        <SettingsDrawer />
+        {settings}
       </>
     );
   }
@@ -69,11 +74,13 @@ export default function App() {
         {!focus && history_open && <HistorySidebar />}
         {!focus && <Chat variant="rail" />}
         <main className="relative h-full min-h-0 overflow-hidden">
-          <Canvas />
+          <Suspense fallback={<div className="h-full animate-pulse bg-surface-raised" aria-busy="true" />}>
+            <Canvas />
+          </Suspense>
         </main>
-        {properties_open && <Sidebar />}
+        {properties_open && <Suspense fallback={null}><Sidebar /></Suspense>}
       </div>
-      <SettingsDrawer />
+      {settings}
     </>
   );
 }

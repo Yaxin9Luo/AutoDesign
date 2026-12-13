@@ -38,6 +38,8 @@ const { Canvas } = await vite.ssrLoadModule("/src/components/Canvas.tsx") as
   typeof import("../src/components/Canvas.tsx");
 const { useApp } = await vite.ssrLoadModule("/src/lib/store.ts") as
   typeof import("../src/lib/store.ts");
+const { AttemptReconciliation } = await vite.ssrLoadModule("/src/components/AttemptInspector.tsx") as
+  typeof import("../src/components/AttemptInspector.tsx");
 await vite.close();
 
 function posterFrame(html: string): HTMLIFrameElement {
@@ -212,7 +214,9 @@ test("Cmd+C with chat text selected copies the text, not the selected canvas lay
   const mounted = await mountLayeredCanvas({ text: "Hello" });
   let layerCopies = 0;
   const copySelection = useApp.getState().copySelection;
-  useApp.setState({ selected_layer_ids: ["t1"], copySelection: () => { layerCopies += 1; } });
+  await act(async () => {
+    useApp.setState({ selected_layer_ids: ["t1"], copySelection: () => { layerCopies += 1; } });
+  });
   const chat = document.createElement("p");
   chat.textContent = "A chat reply worth copying";
   document.body.appendChild(chat);
@@ -233,19 +237,18 @@ test("Cmd+C with chat text selected copies the text, not the selected canvas lay
     assert.equal(layerCopies, 1);
     assert.equal(withoutText.defaultPrevented, true);
   } finally {
-    useApp.setState({ copySelection });
     chat.remove();
     await mounted.unmount();
+    useApp.setState({ copySelection });
   }
 });
 
 test("a bullet text layer shows its text once after an inline edit", async () => {
   const mounted = await mountLayeredCanvas({ text: "First point\nSecond point", list_style: "bullet" });
   const updateLayer = useApp.getState().updateLayer;
-  useApp.setState({ updateLayer: () => {} });
   try {
     await act(async () => {
-      useApp.setState({ selected_layer_ids: ["t1"] });
+      useApp.setState({ updateLayer: () => {}, selected_layer_ids: ["t1"] });
     });
     await act(async () => {
       mounted.layerEl().dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
@@ -261,7 +264,57 @@ test("a bullet text layer shows its text once after an inline edit", async () =>
     assert.equal(el.querySelectorAll("li").length, 2);
     assert.equal(el.textContent, "First pointSecond point");
   } finally {
-    useApp.setState({ updateLayer });
     await mounted.unmount();
+    useApp.setState({ updateLayer });
+  }
+});
+
+test("resolving interrupted delivery requires confirmation and never submits a new job", async () => {
+  const original = useApp.getState();
+  const originalFetch = globalThis.fetch;
+  const originalConfirm = window.confirm;
+  const calls: Array<[string, unknown]> = [];
+  const refreshed: string[] = [];
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    useApp.setState({
+      ui_language: "en",
+      loadRunAttempts: async (run) => { refreshed.push(run); },
+    });
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init?.method, "POST");
+      calls.push([String(url), JSON.parse(String(init?.body))]);
+      return Response.json({});
+    };
+    for (const present of [false, true]) {
+      await act(async () => {
+        root.render(React.createElement(AttemptReconciliation, {
+          runId: "run-1", disabled: false,
+          selection: {
+            candidate_id: "c1", source_attempt: 2, state: "reconciliation_required",
+            candidate_sha256: "f".repeat(64), idempotency_key: "original", delivery_present: present,
+          },
+        }));
+      });
+      const button = container.querySelector("button")!;
+      assert.equal(button.textContent, present ? "Confirm delivery" : "Confirm no delivery");
+      window.confirm = () => false;
+      await act(async () => { button.click(); });
+      assert.deepEqual(calls, []);
+      window.confirm = () => true;
+      await act(async () => { button.click(); });
+      assert.deepEqual(calls.splice(0), [["/api/runs/run-1/attempts/2/reconcile", {
+        expected_candidate_sha256: "f".repeat(64),
+        idempotency_key: "original",
+        decision: present ? "delivered" : "not_delivered",
+      }]]);
+      assert.deepEqual(refreshed.splice(0), ["run-1"]);
+    }
+  } finally {
+    await act(async () => { root.unmount(); });
+    useApp.setState(original);
+    globalThis.fetch = originalFetch;
+    window.confirm = originalConfirm;
   }
 });

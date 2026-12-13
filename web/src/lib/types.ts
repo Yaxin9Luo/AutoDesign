@@ -125,6 +125,8 @@ export type ViewFormat = "svg" | "html" | "mp4" | "png";
 export interface OpenResearchArtifactState {
   status: "running" | "submitted" | "error";
   job_id: string;
+  /** The browser stopped checking. The remote job may still be running. */
+  polling_paused?: boolean;
   result_url?: string | null;
   api_log_url?: string | null;
   project_id?: string | null;
@@ -692,16 +694,4 @@ export interface BackendOpenResearchProfile {
   repo_configured: boolean;
   api_url: string;
   api_token_configured: boolean;
-}
-
-export interface AppState {
-  mode: AppMode;
-  conversations: Record<string, Conversation>;
-  current_conversation_id: string;
-  selected_layer_id: string | null;
-  selected_layer_ids: string[];
-  /** Pre-selected artifact type from a quick-action card; cleared after first send. */
-  intent_type: ArtifactType | null;
-  /** Null until the first successful /api/health response. */
-  backend_info: BackendInfo | null;
 }

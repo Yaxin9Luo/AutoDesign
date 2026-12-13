@@ -975,8 +975,10 @@ html, body { margin: 0; }
   .paper-poster, .deck-slide {{ width: 320px; height: 180px; background: #123456; }}
 </style>
 <main class="paper-poster">
-  <section class="deck-slide">Routed document</section>
-  <img src="{network_origin}/escape.svg">
+  <section class="deck-slide">
+    Routed document
+    <img src="{network_origin}/escape.svg">
+  </section>
 </main>
 """,
                 encoding="utf-8",

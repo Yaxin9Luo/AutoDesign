@@ -40,6 +40,9 @@ def main(argv: list[str] | None = None) -> int:
         eval_returncode = None
     else:
         iteration_dir, eval_returncode = _run_quality_loop(args, out_dir=out_dir)
+        if eval_returncode:
+            print(f"Poster quality evaluation failed (exit {eval_returncode}). See {out_dir}", file=sys.stderr)
+            return eval_returncode
 
     metrics_path = iteration_dir / "metrics.json"
     metrics = _read_json(metrics_path)
@@ -72,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"autopilot iteration: {iteration_dir}")
     print(f"decision: {iteration_dir / 'autopilot_decision.md'}")
     print(f"primary target: {decision.get('primary_target')}")
-    return 0 if eval_returncode in (None, 0) else int(eval_returncode)
+    return 0
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:

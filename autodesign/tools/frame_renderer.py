@@ -14,9 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from ._contract import ToolContext
+from ._deck_callouts import Callout
+from ._deck_tables import table_data
 from ._font_embed import build_font_face_css
 from .pptx_renderer import (
     _is_title_child,
+    _slide_callouts,
     _with_legacy_bbox,
     _with_section_prefix,
 )
@@ -168,18 +171,6 @@ def _deck_css(slide_w: int, slide_h: int) -> str:
         letter-spacing: 0.08em;
         text-transform: uppercase;
       }}
-      .od-callout {{
-        border: 4px solid var(--od-accent);
-        background: transparent;
-      }}
-      .od-callout-label {{
-        border: 2px solid var(--od-accent);
-        background: rgba(250, 247, 240, 0.94);
-        color: var(--od-ink);
-        padding: 8px 12px;
-        font-size: 22px;
-        line-height: 1.15;
-      }}
     """
 
 
@@ -219,8 +210,8 @@ def _slide_html(
             parts.append(_text_layer_html(effective, slide_w, slide_h, ctx))
         elif kind == "table":
             parts.append(_table_layer_html(effective, slide_w, slide_h))
-        elif kind == "callout":
-            parts.append(_callout_layer_html(effective, slide_w, slide_h))
+    for callout in _slide_callouts(slide, slide_w, slide_h)[0]:
+        parts.append(_callout_layer_html(callout))
 
     parts.append("</section>")
     return "\n".join(p for p in parts if p)
@@ -272,21 +263,10 @@ def _text_layer_html(node: Any, slide_w: int, slide_h: int, ctx: ToolContext) ->
 
 
 def _table_layer_html(node: Any, slide_w: int, slide_h: int) -> str:
-    rows = list(getattr(node, "rows", None) or [])
-    headers = list(getattr(node, "headers", None) or [])
-    if not rows and not headers:
+    headers, norm_rows, _ = table_data(node)
+    if not headers:
         return ""
-    if not headers and rows:
-        headers = [str(v) for v in rows[0]]
-        rows = rows[1:]
-    n_cols = max(len(headers), max((len(r) for r in rows), default=0))
-    if n_cols <= 0:
-        return ""
-    headers = ([str(v) for v in headers] + [""] * n_cols)[:n_cols]
-    norm_rows = [([str(v) for v in r] + [""] * n_cols)[:n_cols] for r in rows]
-    bbox = _resolve_bbox(node, slide_w, slide_h)
-    if bbox is None:
-        return ""
+    bbox = _resolve_bbox(node, slide_w, slide_h, default_full=True)
     x, y, w, h = bbox
     body = [
         f'<div class="od-layer od-editable" {_data_attrs(node, "table")} '
@@ -305,24 +285,33 @@ def _table_layer_html(node: Any, slide_w: int, slide_h: int) -> str:
     return "".join(body)
 
 
-def _callout_layer_html(node: Any, slide_w: int, slide_h: int) -> str:
-    region = getattr(node, "callout_region", None)
-    if region is None:
-        return ""
-    try:
-        x, y, w, h = int(region.x), int(region.y), int(region.w), int(region.h)
-    except Exception:
-        return ""
-    style = (getattr(node, "callout_style", None) or "highlight").lower()
-    cls = "od-callout-label" if style == "label" else "od-callout"
-    text = html.escape(getattr(node, "callout_text", None) or "")
-    if style == "label":
-        w = max(w, 180)
-        h = max(h, 48)
+def _callout_layer_html(callout: Callout) -> str:
+    """Keep the overlay out of hybrid backgrounds so PPTX can edit it."""
+    node = callout.node
+    z = max(100, int(getattr(node, "z_index", 0) or 0))
+    style = getattr(node, "callout_style", None) or "highlight"
+    box = _style_box(*callout.box, z)
+    extra = "border:2px solid #7f1d1d;background:transparent;"
+    cls, text, line = "od-callout", "", ""
+    if style == "circle":
+        extra += "border-radius:50%;"
+    elif style == "label":
+        cls += " od-callout-label"
+        text = html.escape(getattr(node, "callout_text", None) or "")
+        extra = (
+            "border:1px solid #7f1d1d;background:#faf7f0;color:#0f172a;"
+            "padding:4px;font:16px/1.15 Inter,sans-serif;display:flex;align-items:center;"
+        )
+        if callout.connector:
+            x1, y1, x2, y2 = callout.connector
+            line = (
+                f'<svg aria-hidden="true" class="od-editable" '
+                f'style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:{z}">'
+                f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#7f1d1d"/></svg>'
+            )
     return (
-        f'<div class="od-layer {cls}" {_data_attrs(node, "callout")} '
-        f'style="{_style_box(x, y, w, h, getattr(node, "z_index", 20))}">'
-        f"{text}</div>"
+        f'{line}<div class="od-layer od-editable {cls}" {_data_attrs(node, "callout")} '
+        f'style="{box}{extra}">{text}</div>'
     )
 
 

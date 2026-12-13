@@ -8,6 +8,7 @@ import re
 __all__ = (
     "find_declaration_list_hash_tokens",
     "find_stylesheet_hash_tokens",
+    "parse_inline_style",
     "transform_declaration_list_values",
     "transform_stylesheet_declaration_values",
 )
@@ -44,6 +45,7 @@ class _CssDeclarationTransformer:
             if str(token) and not str(token).startswith("#")
         }
         self.semantic_hash_tokens: set[str] = set()
+        self.inline_declarations: dict[str, str] | None = None
 
     def transform_stylesheet(self) -> str:
         transformed = self._parse_rule_list(closing_block=False, depth=0)
@@ -193,6 +195,9 @@ class _CssDeclarationTransformer:
         except _NestedRuleDetected:
             self.index = start
             return self._parse_qualified_rule(depth=depth)
+        if self.inline_declarations is not None:
+            name = property_token if is_custom_property else property_token.lower()
+            self.inline_declarations[name] = value.removesuffix(";").strip()
         return head + value
 
     def _parse_declaration_value(
@@ -557,6 +562,28 @@ class _CssDeclarationTransformer:
 
     def _raise(self, detail: str) -> None:
         raise ValueError(f"malformed CSS at offset {self.index}: {detail}")
+
+
+def parse_inline_style(css: str) -> dict[str, str]:
+    """Read editable properties without splitting strings, functions or data URLs."""
+    if any(char in css for char in ("(", "{", "[", '"', "'", "\\", "/*")):
+        parser = _CssDeclarationTransformer(css, {}, max_nesting_depth=DEFAULT_MAX_NESTING_DEPTH)
+        parser.inline_declarations = {}
+        try:
+            parser.transform_declaration_list()
+        except ValueError:
+            pass  # Recover usable fields in malformed legacy markup below.
+        else:
+            return parser.inline_declarations
+
+    # Fast path for the simple layout declarations on most generated layers.
+    fields: dict[str, str] = {}
+    for part in css.split(";"):
+        name, separator, value = part.partition(":")
+        name = name.strip()
+        if separator and name:
+            fields[name if name.startswith("--") else name.lower()] = value.strip()
+    return fields
 
 
 def transform_stylesheet_declaration_values(

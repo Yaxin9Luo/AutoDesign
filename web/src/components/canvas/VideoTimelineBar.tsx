@@ -38,6 +38,7 @@ export function VideoTimelineBar({ art }: { art: Artifact }) {
   const updateSceneDuration = useApp((s) => s.updateVideoSceneDuration);
   const renderActiveVideo = useApp((s) => s.renderActiveVideo);
   const currentConversationId = useApp((s) => s.current_conversation_id);
+  const pending = useApp((s) => s.conversations[currentConversationId]?.pending);
   const progress = useApp((s) =>
     currentConversationId ? s.runs_progress[currentConversationId] : undefined
   );
@@ -127,7 +128,7 @@ export function VideoTimelineBar({ art }: { art: Artifact }) {
           onClick={() => {
             void renderActiveVideo();
           }}
-          disabled={rendering}
+          disabled={rendering || pending}
           className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-ink-900 px-3 text-[11px] font-medium uppercase text-ink-50 transition hover:bg-ink-700 disabled:cursor-wait disabled:opacity-55"
           style={{ letterSpacing: "0.13em" }}
         >

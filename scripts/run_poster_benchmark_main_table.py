@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import html as H
 import json
 import math
@@ -46,6 +45,7 @@ from autodesign.eval_protocol import (  # noqa: E402
     EVALUATOR_FINGERPRINT,
     VLM_PROMPT_FINGERPRINT,
     combine_fingerprints,
+    fingerprint_files,
     fingerprint_python_symbols,
     structured_fingerprint,
 )
@@ -58,6 +58,13 @@ from autodesign.evaluator.benchmark_calibration_report import (  # noqa: E402
     build_anonymous_system_contact_sheet,
     build_same_paper_comparison_section,
     render_system_explainability_fields,
+)
+from autodesign.evaluator.benchmark_evidence import (  # noqa: E402
+    BENCHMARK_REVISION,
+    JUDGE_IMAGE_NAME,
+    REQUIRED_DETECTORS,
+    detector_status,
+    verified_judge_image,
 )
 from autodesign.evaluator.quality_rubric import (  # noqa: E402
     academic_poster_aesthetics_cap_policy,
@@ -74,7 +81,7 @@ from autodesign.evaluator.tools import (  # noqa: E402
     tool_vlm_judge,
 )
 from autodesign.evaluator.vlm_benchmark import _extract_paper_text, _safe_name  # noqa: E402
-from autodesign.util.io import atomic_write_json  # noqa: E402
+from autodesign.util.io import atomic_write_json, sha256_file as _file_sha256  # noqa: E402
 
 
 DISCIPLINES = [
@@ -140,7 +147,6 @@ FORCEABLE_VLM_DIMS = {
     "layout_readability",
     "professional_aesthetics",
 }
-_LEGACY_DETERMINISTIC_EQUIVALENT_RUBRIC_VERSIONS = {"0.1.20"}
 _LEGACY_FINAL_EQUIVALENT_RUBRIC_VERSIONS = {"0.1.19", "0.1.20"}
 _LEGACY_VLM_EQUIVALENT_RUBRIC_VERSIONS = {"0.1.19", "0.1.20"}
 _LEGACY_UNCHANGED_TEXT_DIMENSION_RUBRIC_VERSIONS = {
@@ -171,9 +177,14 @@ _LEGACY_VLM_PROMPT_FINGERPRINTS = {
 }
 BENCHMARK_EVALUATOR_FINGERPRINT = combine_fingerprints(
     EVALUATOR_FINGERPRINT,
+    fingerprint_files(
+        [_REPO / "autodesign/evaluator/benchmark_evidence.py"],
+        namespace=f"{EVAL_PROTOCOL}:benchmark-evidence",
+    ),
     fingerprint_python_symbols(
         Path(__file__),
-        ["_complete_final_report", "_reaggregate_final_report"],
+        ["_complete_final_report", "_reaggregate_final_report", "_judge_image",
+         "_record_from_final", "_apply_batch_style_homogeneity"],
         namespace=f"{EVAL_PROTOCOL}:benchmark-scoring-code",
     ),
     namespace=f"{EVAL_PROTOCOL}:benchmark-evaluator",
@@ -373,7 +384,7 @@ def _clean_claude_key(stem: str) -> str:
 
 
 def _cases_for_discipline(paper_root: Path, discipline: str) -> list[str]:
-    return sorted(p.parent.name for p in (paper_root / discipline).glob("*/paper.pdf"))
+    return sorted(p.parent.name for p in (paper_root / discipline).glob("*/paper.pdf") if p.is_file())
 
 
 def _discover_jobs(
@@ -391,24 +402,24 @@ def _discover_jobs(
 ) -> tuple[list[CandidateJob], list[dict[str, Any]]]:
     jobs: list[CandidateJob] = []
     mapping_rows: list[dict[str, Any]] = []
-    opendesign_index = _opendesign_posterbench_index(opendesign_posterbench_root)
-    autodesign_index = _autodesign_links_index(autodesign_links_root)
+    opendesign_index = _opendesign_posterbench_index(opendesign_posterbench_root) if "opendesign_posterbench" in systems else {}
+    autodesign_index = _autodesign_links_index(autodesign_links_root) if "autodesign" in systems else {}
 
     def add_case_dir_system(system: str, root: Path, artifact_rel: Path, missing_note: str, cases: list[str], discipline: str) -> None:
         if system not in systems:
             return
         for case in cases:
             artifact = root / discipline / case / artifact_rel
-            status = "ready" if artifact.exists() else "missing_artifact"
+            status = "ready" if artifact.is_file() else "missing_artifact"
             job = CandidateJob(
                 system=system,
                 discipline=discipline,
                 case=case,
                 paper=paper_root / discipline / case / "paper.pdf",
-                artifact=artifact if artifact.exists() else None,
+                artifact=artifact if status == "ready" else None,
                 source_name=str(artifact),
                 status=status,
-                note="" if artifact.exists() else missing_note,
+                note="" if status == "ready" else missing_note,
             )
             jobs.append(job)
             mapping_rows.append(_mapping_row(job, "direct case directory"))
@@ -416,34 +427,21 @@ def _discover_jobs(
     for discipline in DISCIPLINES:
         cases = _cases_for_discipline(paper_root, discipline)
         case_set = set(cases)
-        if "designanything" in systems:
-            for case in cases:
-                artifact = design_root / discipline / case / "preview.png"
-                status = "ready" if artifact.exists() else "missing_artifact"
-                job = CandidateJob(
-                    system="designanything",
-                    discipline=discipline,
-                    case=case,
-                    paper=paper_root / discipline / case / "paper.pdf",
-                    artifact=artifact if artifact.exists() else None,
-                    source_name=str(artifact),
-                    status=status,
-                    note="" if artifact.exists() else "AutoDesign preview.png missing",
-                )
-                jobs.append(job)
-                mapping_rows.append(_mapping_row(job, "direct case directory"))
+        add_case_dir_system(
+            "designanything", design_root, Path("preview.png"), "AutoDesign preview.png missing", cases, discipline,
+        )
 
         if "opendesign_posterbench" in systems:
             for case in cases:
                 artifact_dir = opendesign_index.get((discipline, _case_key(case)))
                 artifact = artifact_dir / "poster.png" if artifact_dir else None
-                status = "ready" if artifact and artifact.exists() else "missing_artifact"
+                status = "ready" if artifact and artifact.is_file() else "missing_artifact"
                 job = CandidateJob(
                     system="opendesign_posterbench",
                     discipline=discipline,
                     case=case,
                     paper=paper_root / discipline / case / "paper.pdf",
-                    artifact=artifact if artifact and artifact.exists() else None,
+                    artifact=artifact if status == "ready" else None,
                     source_name=str(artifact_dir / "poster.html") if artifact_dir else "",
                     status=status,
                     note="" if status == "ready" else "OpenDesign PosterBench poster.png missing",
@@ -456,13 +454,13 @@ def _discover_jobs(
                 indexed = autodesign_index.get((discipline, _case_key(case)))
                 artifact = indexed[0] if indexed else None
                 source = indexed[1] if indexed else None
-                status = "ready" if artifact and artifact.exists() else "missing_artifact"
+                status = "ready" if artifact and artifact.is_file() else "missing_artifact"
                 job = CandidateJob(
                     system="autodesign",
                     discipline=discipline,
                     case=case,
                     paper=paper_root / discipline / case / "paper.pdf",
-                    artifact=artifact if artifact and artifact.exists() else None,
+                    artifact=artifact if status == "ready" else None,
                     source_name=str(source or artifact or ""),
                     status=status,
                     note="" if status == "ready" else "AutoDesign preview.png missing",
@@ -626,15 +624,14 @@ def _mapping_row(job: CandidateJob, mapping_method: str) -> dict[str, Any]:
 
 
 def _paper_text(job: CandidateJob, paper_cache_dir: Path, *, paper_sha256: str) -> str:
-    cache = paper_cache_dir / job.discipline / f"{job.case}.txt"
-    metadata_path = cache.with_suffix(".meta.json")
-    metadata = _load_json(metadata_path)
-    if cache.exists() and metadata and metadata.get("paper_sha256") == paper_sha256:
-        return cache.read_text(encoding="utf-8", errors="replace")
-    cache.parent.mkdir(parents=True, exist_ok=True)
+    # Multiple systems can score the same paper concurrently. Publish its text
+    # and input hash together so no worker can read another worker's partial file.
+    cache = paper_cache_dir / job.discipline / f"{job.case}.json"
+    cached = _load_json(cache)
+    if cached and cached.get("paper_sha256") == paper_sha256 and isinstance(cached.get("text"), str):
+        return cached["text"]
     text = _extract_paper_text(job.paper)
-    cache.write_text(text, encoding="utf-8")
-    atomic_write_json(metadata_path, {"paper_sha256": paper_sha256})
+    atomic_write_json(cache, {"paper_sha256": paper_sha256, "text": text})
     return text
 
 
@@ -646,11 +643,10 @@ def _paper_brief(
     paper_sha256: str,
 ) -> dict[str, Any]:
     path = brief_dir / job.discipline / f"{job.case}.json"
-    if path.exists():
-        cached = json.loads(path.read_text(encoding="utf-8"))
-        if cached.get("paper_sha256") == paper_sha256:
-            cached.pop("paper_path", None)
-            return cached
+    cached = _load_json(path)
+    if cached and cached.get("paper_sha256") == paper_sha256:
+        cached.pop("paper_path", None)
+        return cached
     cleaned = " ".join(text.split())
     head = cleaned[:5000]
     tail = cleaned[-1800:] if len(cleaned) > 7000 else ""
@@ -667,44 +663,47 @@ def _paper_brief(
     return brief
 
 
-def _judge_image(src: Path, cdir: Path) -> Path:
-    dst = cdir / "judge_input.jpg"
+def _judge_image(src: Path, cdir: Path, *, source_sha256: str | None = None) -> Path:
+    dst = cdir / JUDGE_IMAGE_NAME
     metadata_path = cdir / "judge_input.meta.json"
-    source_sha256 = _file_sha256(src)
+    source_sha256 = source_sha256 or _file_sha256(src)
+    policy = {
+        "judge_input_path": JUDGE_IMAGE_NAME,
+        "source_sha256": source_sha256,
+        "encoding": "JPEG",
+        "quality": 88,
+        "max_edge": 1800,
+    }
     metadata = _load_json(metadata_path)
     if (
         dst.exists()
         and dst.stat().st_size > 0
         and metadata
-        and metadata.get("source_sha256") == source_sha256
+        and all(metadata.get(key) == value for key, value in policy.items())
+        and metadata.get("judge_input_sha256") == _file_sha256(dst)
     ):
         return dst
     dst.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(src) as image:
         image = image.convert("RGB")
-        image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
-        image.save(dst, format="JPEG", quality=88, optimize=True)
+        image.thumbnail((policy["max_edge"], policy["max_edge"]), Image.Resampling.LANCZOS)
+        image.save(dst, format=policy["encoding"], quality=policy["quality"], optimize=True)
     atomic_write_json(metadata_path, {
+        **policy,
         "source": str(src),
-        "source_sha256": source_sha256,
+        "width": image.width,
+        "height": image.height,
         "judge_input_sha256": _file_sha256(dst),
     })
     return dst
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _load_json(path: Path) -> dict[str, Any] | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
         return None
+    return value if isinstance(value, dict) else None
 
 
 def _detector_preflight() -> dict[str, Any]:
@@ -728,18 +727,12 @@ def _detector_preflight() -> dict[str, Any]:
 
 
 def _matches_evaluator_fingerprint(data: dict[str, Any] | None) -> bool:
-    if not isinstance(data, dict):
-        return False
-    source_fingerprint = data.get("evaluator_fingerprint")
-    if source_fingerprint is not None:
-        return (
-            data.get("eval_protocol") == EVAL_PROTOCOL
-            and source_fingerprint in {
-                EVALUATOR_FINGERPRINT,
-                *_LEGACY_EVALUATOR_FINGERPRINTS,
-            }
-        )
-    return data.get("rubric_version") in _LEGACY_DETERMINISTIC_EQUIVALENT_RUBRIC_VERSIONS
+    return (
+        isinstance(data, dict)
+        and data.get("eval_protocol") == EVAL_PROTOCOL
+        and data.get("evaluator_fingerprint") == EVALUATOR_FINGERPRINT
+        and detector_status(data) == REQUIRED_DETECTORS
+    )
 
 
 def _valid_vlm_result(
@@ -766,17 +759,30 @@ def _valid_vlm_result(
     if current_prompt and expected_input_fingerprint is not None:
         if data.get("vlm_input_fingerprint") != expected_input_fingerprint:
             return False
-    if current_prompt and dimension is not None and data.get("dimension") != dimension:
+    if dimension is not None and (current_prompt or "dimension" in data) and data.get("dimension") != dimension:
         return False
     if judge_model is not None and data.get("model") != judge_model:
         return False
-    if data.get("status") != "ok":
+    if data.get("status") != "ok" or isinstance(data.get("score_0_10"), bool):
         return False
     try:
         score = float(data.get("score_0_10"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return math.isfinite(score) and 0.0 <= score <= 10.0
+
+
+def _missing_dimensions(dimensions: list[dict[str, Any]]) -> list[str]:
+    """A mixed dimension can retain a tool score even when its judge failed."""
+    by_id = {item.get("id"): item for item in dimensions if isinstance(item, dict)}
+    missing = []
+    for dimension in DIMENSIONS:
+        item = by_id.get(dimension.id) or {}
+        if item.get("score_0_10") is None or (
+            dimension.subjective and (item.get("status") == "needs_judge" or item.get("source") == "tools")
+        ):
+            missing.append(dimension.id)
+    return missing
 
 
 def _complete_final_report(
@@ -796,6 +802,8 @@ def _complete_final_report(
     }:
         return False
     if data.get("reaggregation_status") == "degraded":
+        return False
+    if data.get("verdict") == "incomplete" or _missing_dimensions(data.get("dimensions") or []):
         return False
     source_fingerprint = data.get("source_evaluator_fingerprint")
     legacy_source = data.get("legacy_source_rubric_version")
@@ -914,9 +922,12 @@ def _run_vlm_dim(
     force: bool,
     retries: int,
     call_limiter: _VLMCallLimiter | None = None,
+    image_sha256: str | None = None,
+    allow_legacy_cache: bool = True,
 ) -> dict[str, Any]:
     judge_model = model or DEFAULT_BENCHMARK_JUDGE_MODEL
     path = cdir / "vlm" / f"{dim}.json"
+    image_sha256 = image_sha256 or _file_sha256(image)
     grounding = None
     if dim in {"visual_evidence_use", "layout_readability", "professional_aesthetics"}:
         grounding = dict(deterministic.get("metric_bundles", {}) or {})
@@ -929,7 +940,7 @@ def _run_vlm_dim(
             "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
             "dimension": dim,
             "judge_model": judge_model,
-            "image_sha256": _file_sha256(image),
+            "image_sha256": image_sha256,
             "paper_brief": brief,
             "grounding_text": _format_grounding(dim, grounding),
         },
@@ -937,6 +948,8 @@ def _run_vlm_dim(
     )
     if not force:
         cached = _load_json(path)
+        if not allow_legacy_cache and cached and cached.get("vlm_prompt_fingerprint") != VLM_PROMPT_FINGERPRINT:
+            cached = None
         if _valid_vlm_result(
             cached,
             judge_model=judge_model,
@@ -971,6 +984,8 @@ def _run_vlm_dim(
         result["eval_protocol"] = EVAL_PROTOCOL
         result["vlm_prompt_fingerprint"] = VLM_PROMPT_FINGERPRINT
         result["vlm_input_fingerprint"] = input_fingerprint
+        result["judge_input_path"] = image.name
+        result["judge_input_sha256"] = image_sha256
         last = result
         atomic_write_json(path, result)
         if _valid_vlm_result(
@@ -1018,21 +1033,28 @@ def _score_job(
     final_path = cdir / "poster_quality_report.json"
     artifact_sha256 = _file_sha256(job.artifact)
     paper_sha256 = _file_sha256(job.paper)
+    image = _judge_image(job.artifact, cdir, source_sha256=artifact_sha256)
+    image_sha256 = _file_sha256(image)
     cached_final = _load_json(final_path) if final_path.exists() else None
-    artifact_changed = not cached_final or cached_final.get("artifact_sha256") != artifact_sha256
+    inputs_changed = (
+        not cached_final
+        or cached_final.get("artifact_sha256") != artifact_sha256
+        or cached_final.get("paper_sha256") != paper_sha256
+        or cached_final.get("benchmark_revision") != BENCHMARK_REVISION
+        or cached_final.get("judge_input_path") != JUDGE_IMAGE_NAME
+        or cached_final.get("judge_input_sha256") != image_sha256
+    )
     selected_force_vlm_dims = set(force_vlm_dims or ())
-    if final_path.exists() and not force and not force_vlm and not selected_force_vlm_dims:
+    if not inputs_changed and not force and not force_vlm and not selected_force_vlm_dims:
         if _complete_final_report(
             cached_final,
             artifact_sha256=artifact_sha256,
             paper_sha256=paper_sha256,
             judge_model=judge_model,
         ):
-            if cached_final.get("evaluator_fingerprint") in _LEGACY_BENCHMARK_EVALUATOR_FINGERPRINTS:
-                cached_final = _reaggregate_final_report(cached_final)
-                atomic_write_json(final_path, cached_final)
-                return _record_from_final(job, cached_final, "reaggregated")
-            return _record_from_final(job, cached_final, "cached")
+            record = _record_from_final(job, cached_final, "cached", candidate_dir=cdir)
+            if record["officially_eligible"]:
+                return record
 
     paper_text = _paper_text(
         job,
@@ -1047,7 +1069,7 @@ def _score_job(
     )
 
     det_path = cdir / "deterministic" / "deterministic_report.json"
-    deterministic = _load_json(det_path) if not force and not artifact_changed else None
+    deterministic = _load_json(det_path) if not force and not inputs_changed else None
     if not _matches_evaluator_fingerprint(deterministic):
         deterministic = None
     if not deterministic:
@@ -1058,7 +1080,6 @@ def _score_job(
             case_slug=job.case,
         )
 
-    image = _judge_image(job.artifact, cdir)
     dim_scores: dict[str, dict[str, Any]] = {}
     for dim in VLM_DIMS:
         result = _run_vlm_dim(
@@ -1068,7 +1089,11 @@ def _score_job(
             deterministic=deterministic,
             cdir=cdir,
             model=model,
-            force=force_vlm or artifact_changed or dim in selected_force_vlm_dims,
+            # Interrupted runs can reuse dimensions with matching input hashes.
+            # Legacy scores need the final report to confirm both source hashes.
+            force=force_vlm or dim in selected_force_vlm_dims,
+            allow_legacy_cache=not inputs_changed,
+            image_sha256=image_sha256,
             retries=retries,
             call_limiter=vlm_call_limiter,
         )
@@ -1076,6 +1101,7 @@ def _score_job(
             result,
             judge_model=judge_model,
             legacy_rubric_versions=_legacy_compatible_vlm_rubric_versions(dim),
+            dimension=dim,
         ):
             dim_scores[dim] = {
                 "score_0_10": result.get("score_0_10"),
@@ -1100,10 +1126,13 @@ def _score_job(
     final["vlm_prompt_fingerprint"] = VLM_PROMPT_FINGERPRINT
     final["artifact_sha256"] = artifact_sha256
     final["paper_sha256"] = paper_sha256
-    final["judge_input_sha256"] = _file_sha256(image)
+    final["benchmark_revision"] = BENCHMARK_REVISION
+    final["judge_input_path"] = image.name
+    final["judge_input_sha256"] = image_sha256
+    final["detector_status"] = detector_status(final)
     final["judge_model"] = judge_model
     atomic_write_json(final_path, final)
-    return _record_from_final(job, final, "scored")
+    return _record_from_final(job, final, "scored", candidate_dir=cdir)
 
 
 def _reaggregate_job(job: CandidateJob, *, out_dir: Path) -> dict[str, Any]:
@@ -1142,6 +1171,11 @@ def _reaggregate_job(job: CandidateJob, *, out_dir: Path) -> dict[str, Any]:
         source_integrity_errors.append("artifact_sha256_mismatch_or_missing")
     if final.get("paper_sha256") != expected_paper_sha256:
         source_integrity_errors.append("paper_sha256_mismatch_or_missing")
+    if verified_judge_image(final, cdir) is None:
+        source_integrity_errors.append("judge_input_incompatible_or_missing")
+    reaggregated["detector_status"] = detector_status(reaggregated)
+    if reaggregated["detector_status"] != REQUIRED_DETECTORS:
+        source_integrity_errors.append("required_detector_evidence_degraded_or_missing")
     if source_integrity_errors:
         reaggregated["reaggregation_status"] = "degraded"
         reaggregated["source_integrity"] = {
@@ -1163,13 +1197,19 @@ def _reaggregate_job(job: CandidateJob, *, out_dir: Path) -> dict[str, Any]:
         errors = source_integrity.setdefault("errors", [])
         if "reaggregated_report_incomplete_or_incompatible" not in errors:
             errors.append("reaggregated_report_incomplete_or_incompatible")
-    atomic_write_json(final_path, reaggregated)
     status = (
         "reaggregated"
         if reaggregated.get("reaggregation_status") == "ok"
         else "reaggregated_degraded"
     )
-    return _record_from_final(job, reaggregated, status)
+    # An offline reaggregation cannot turn legacy or incomplete measurements
+    # into current observations. Keep the original evidence intact for review.
+    if status == "reaggregated_degraded":
+        final_path = cdir / "poster_quality_report.reaggregated.json"
+    atomic_write_json(final_path, reaggregated)
+    record = _record_from_final(job, reaggregated, status, candidate_dir=cdir)
+    record["report_path"] = str(final_path)
+    return record
 
 
 def _reaggregate_final_report(final: dict[str, Any]) -> dict[str, Any]:
@@ -1336,7 +1376,8 @@ def _reaggregate_final_report(final: dict[str, Any]) -> dict[str, Any]:
         })
         new_dims.append(old)
 
-    overall = round(100.0 * weighted / scored_weight, 2) if scored_weight > 0 else None
+    incomplete = final.get("verdict") == "incomplete" or bool(_missing_dimensions(new_dims))
+    overall = round(100.0 * weighted / scored_weight, 2) if scored_weight > 0 and not incomplete else None
     layout_overall_ceiling = _finite_float(layout_cap_policy.get("overall_ceiling"))
     if overall is not None and layout_overall_ceiling is not None:
         overall = min(overall, layout_overall_ceiling)
@@ -1426,7 +1467,7 @@ def _reaggregate_final_report(final: dict[str, Any]) -> dict[str, Any]:
             final.get("vlm_prompt_fingerprint")
             or (f"legacy-rubric:{legacy_source_rubric_version}" if legacy_source_rubric_version else None)
         ),
-        "reaggregation_status": "ok" if source_is_compatible else "degraded",
+        "reaggregation_status": "ok" if source_is_compatible and not incomplete else "degraded",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "overall_score_0_100": overall,
         "gate_ceiling": ceiling if gate_triggered else None,
@@ -1560,7 +1601,13 @@ def _preserve_stricter_verdict(existing: Any, recomputed: str) -> str:
     return current if rank[current] < rank[recomputed] else recomputed
 
 
-def _record_from_final(job: CandidateJob, final: dict[str, Any], status: str) -> dict[str, Any]:
+def _record_from_final(
+    job: CandidateJob,
+    final: dict[str, Any],
+    status: str,
+    *,
+    candidate_dir: Path | None = None,
+) -> dict[str, Any]:
     dims = {}
     dim_status = {}
     dim_source = {}
@@ -1576,20 +1623,31 @@ def _record_from_final(job: CandidateJob, final: dict[str, Any], status: str) ->
             if isinstance(dim.get("metrics"), dict)
             else {}
         )
-    missing = [d for d in ALL_DIMS if dims.get(d) is None]
+    missing = _missing_dimensions(final.get("dimensions") or [])
     visual_metrics = dim_metrics.get("visual_evidence_use", {})
     readability_metrics = dim_metrics.get("layout_readability", {})
     legibility_cap = readability_metrics.get("poster_scale_legibility_cap") or {}
     trusted_layout = _trusted_layout_p1_summary(final.get("findings", []) or [])
     deterministic_report_path = str(final.get("deterministic_report_path") or "")
-    candidate_dir = (
-        Path(deterministic_report_path).parent.parent
-        if deterministic_report_path
-        else None
-    )
-    judge_input = candidate_dir / "judge_input.png" if candidate_dir else None
+    if candidate_dir is None and deterministic_report_path:
+        candidate_dir = Path(deterministic_report_path).parent.parent
+    judge_input = verified_judge_image(final, candidate_dir) if candidate_dir else None
+    detectors = detector_status(final)
     presentation_viability = _presentation_viability_record_fields(dims)
-    record_status = "incomplete" if missing else status
+    record_status = "incomplete" if missing or final.get("overall_score_0_100") is None else status
+    failures = [f"{name}={state}" for name, state in detectors.items() if state != "ok"]
+    notes = [job.note] if job.note else []
+    if missing:
+        notes.append(f"missing dimensions: {', '.join(missing)}")
+    if failures:
+        notes.append(f"required detectors: {', '.join(failures)}")
+    if not judge_input:
+        notes.append("missing or incompatible canonical judge image")
+    if record_status in {"scored", "cached", "reaggregated"}:
+        if failures:
+            record_status = "detectors_degraded"
+        elif not judge_input:
+            record_status = "judge_input_degraded"
     officially_eligible = (
         not missing
         and record_status in {"scored", "cached", "reaggregated"}
@@ -1597,10 +1655,7 @@ def _record_from_final(job: CandidateJob, final: dict[str, Any], status: str) ->
         and final.get("eval_protocol") == EVAL_PROTOCOL
         and final.get("evaluator_fingerprint") == BENCHMARK_EVALUATOR_FINGERPRINT
         and _compatible_final_vlm_prompt(final.get("vlm_prompt_fingerprint"))
-        and (
-            final.get("source_evaluator_fingerprint") is not None
-            or final.get("legacy_source_rubric_version") is not None
-        )
+        and final.get("source_evaluator_fingerprint") == EVALUATOR_FINGERPRINT
     )
     diagnostic_overall = final.get("overall_score_0_100")
     return {
@@ -1615,7 +1670,9 @@ def _record_from_final(job: CandidateJob, final: dict[str, Any], status: str) ->
         "paper_sha256": final.get("paper_sha256"),
         "candidate_name": final.get("candidate_name") or f"{job.system}::{job.discipline}/{job.case}",
         "status": record_status,
-        "note": f"missing dimensions: {', '.join(missing)}" if missing else job.note,
+        "note": " | ".join(notes),
+        "detector_status": detectors,
+        "benchmark_revision": final.get("benchmark_revision"),
         "overall": diagnostic_overall if officially_eligible else None,
         "diagnostic_overall": diagnostic_overall,
         "officially_eligible": officially_eligible,
@@ -1632,7 +1689,9 @@ def _record_from_final(job: CandidateJob, final: dict[str, Any], status: str) ->
         "trusted_layout_p1_source": trusted_layout.get("source"),
         "trusted_layout_p1_confidence": trusted_layout.get("confidence"),
         **presentation_viability,
-        "batch_style_artifact": str(judge_input) if judge_input and judge_input.exists() else str(job.artifact or ""),
+        "judge_input_path": str(judge_input) if judge_input else "",
+        "judge_input_sha256": final.get("judge_input_sha256"),
+        "batch_style_artifact": str(judge_input) if judge_input else "",
         "report_path": str(candidate_dir / "poster_quality_report.json") if candidate_dir else "",
         "eval_protocol": final.get("eval_protocol"),
         "evaluator_fingerprint": final.get("evaluator_fingerprint"),
@@ -1788,23 +1847,29 @@ def _apply_batch_style_homogeneity(
                 ),
             }
             continue
-        artifacts = [
-            Path(str(record.get("batch_style_artifact") or record.get("artifact")))
-            for record in system_records
-            if record.get("batch_style_artifact") or record.get("artifact")
-        ]
-        missing_artifacts = [str(path) for path in artifacts if not path.exists()]
-        if len(artifacts) != len(system_records) or missing_artifacts:
+        artifacts = []
+        invalid_artifacts = []
+        for record in system_records:
+            image = Path(record.get("judge_input_path") or "")
+            if (
+                image.name != JUDGE_IMAGE_NAME
+                or not image.is_file()
+                or _file_sha256(image) != record.get("judge_input_sha256")
+            ):
+                invalid_artifacts.append(str(image))
+            else:
+                artifacts.append(image)
+        if invalid_artifacts:
             results[system] = {
                 "status": "degraded",
                 "eval_protocol": EVAL_PROTOCOL,
                 "batch_style_fingerprint": BATCH_STYLE_FINGERPRINT,
                 "judge_model": judge_model,
-                "artifact_count": len(artifacts) - len(missing_artifacts),
+                "artifact_count": len(artifacts),
                 "expected_artifact_count": len(system_records),
                 "adjustment_points": 0.0,
-                "explanation": "Batch style input is incomplete; the system is not publishable.",
-                "missing_artifacts": missing_artifacts,
+                "explanation": "A required judge image is missing or changed. The system is not publishable.",
+                "invalid_artifacts": invalid_artifacts,
             }
             continue
         result = evaluate_batch_style_homogeneity(
@@ -1816,6 +1881,14 @@ def _apply_batch_style_homogeneity(
             force_judge=force_judge and not reaggregate_only,
         )
         result = dict(result)
+        if result.get("status") == "ok":
+            expected = sorted(record["judge_input_sha256"] for record in system_records)
+            if result.get("artifact_hashes") != expected:
+                result.update(
+                    status="degraded",
+                    adjustment_points=0.0,
+                    explanation="Batch image hashes disagree with the individual judgments.",
+                )
         if result.get("status") != "ok" and reaggregate_only:
             result["status"] = "degraded"
             result["explanation"] = (
@@ -1851,7 +1924,7 @@ def _aggregate(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         sorted({str(r.get("system")) for r in records if r.get("system") and r.get("system") not in systems})
     )
     for system in systems:
-        sys_records = [r for r in records if r.get("system") == system and _is_official_record(r)]
+        sys_records = [r for r in records if r.get("system") == system]
         rows.append(_aggregate_one(system, "all", sys_records))
         for discipline in DISCIPLINES:
             rows.append(_aggregate_one(system, discipline, [r for r in sys_records if r.get("discipline") == discipline]))
@@ -1859,6 +1932,12 @@ def _aggregate(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _aggregate_one(system: str, discipline: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    total = len(records)
+    detector_exclusions = sum(
+        record.get("detector_status") != REQUIRED_DETECTORS
+        for record in records
+        if "detector_status" in record or record.get("overall") is not None
+    )
     records = [record for record in records if _is_official_record(record)]
     trusted_p1_count = sum(
         1
@@ -1875,6 +1954,8 @@ def _aggregate_one(system: str, discipline: str, records: list[dict[str, Any]]) 
         "discipline": discipline,
         "discipline_label": DISCIPLINE_LABELS.get(discipline, discipline),
         "n": len(records),
+        "excluded_count": total - len(records),
+        "detector_excluded_count": detector_exclusions,
         "overall": _mean([r.get("overall") for r in records]),
         "raw_professional_aesthetics": _mean([r.get("raw_professional_aesthetics") for r in records]),
         "adjusted_professional_aesthetics": _mean([r.get("adjusted_professional_aesthetics") for r in records]),
@@ -1918,11 +1999,13 @@ def _aggregate_one(system: str, discipline: str, records: list[dict[str, Any]]) 
 
 
 def _is_official_record(record: dict[str, Any]) -> bool:
-    if record.get("overall") is None:
-        return False
-    if "officially_eligible" in record:
-        return record.get("officially_eligible") is True
-    return record.get("status") in {None, "scored", "cached", "reaggregated"}
+    return (
+        record.get("overall") is not None
+        and record.get("officially_eligible") is True
+        and record.get("status") in {"scored", "cached", "reaggregated"}
+        and record.get("benchmark_revision") == BENCHMARK_REVISION
+        and record.get("detector_status") == REQUIRED_DETECTORS
+    )
 
 
 def _write_scores_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
@@ -1936,7 +2019,8 @@ def _write_scores_csv(path: Path, records: list[dict[str, Any]]) -> None:
     fields = [
         "system_label", "discipline_label", "case", "overall", "diagnostic_overall",
         "officially_eligible", "verdict", "status", "artifact", "paper",
-        "artifact_sha256", "paper_sha256",
+        "artifact_sha256", "paper_sha256", "judge_input_path", "judge_input_sha256",
+        "benchmark_revision", "ocr_status", "cv_status", "layout_status", "note",
         "eval_protocol", "evaluator_fingerprint", "source_evaluator_fingerprint",
         "legacy_source_rubric_version", "vlm_prompt_fingerprint", "judge_model",
         "reaggregation_status", "batch_style_fingerprint", "batch_style_judge_model",
@@ -1953,6 +2037,8 @@ def _write_scores_csv(path: Path, records: list[dict[str, Any]]) -> None:
         writer.writeheader()
         for record in sorted(records, key=lambda r: (r.get("system", ""), r.get("discipline", ""), r.get("case", ""))):
             row = {k: record.get(k) for k in fields}
+            for detector in REQUIRED_DETECTORS:
+                row[f"{detector}_status"] = (record.get("detector_status") or {}).get(detector)
             for dim in ALL_DIMS:
                 row[dim] = (record.get("dimensions") or {}).get(dim)
             writer.writerow(row)
@@ -1984,14 +2070,6 @@ def _system_row_class(system: str | None) -> str:
     return f"system-{safe}" if safe else "system-unknown"
 
 
-def _sort_value(value: Any) -> float:
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return math.inf
-    return out if math.isfinite(out) else math.inf
-
-
 def _descending_sort_value(value: Any) -> float:
     out = _finite_float(value)
     return -out if out is not None else math.inf
@@ -2015,7 +2093,7 @@ def _sort_rows_by_overall(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(
         rows,
         key=lambda row: (
-            _sort_value(system_overall.get(row.get("system"))),
+            _descending_sort_value(system_overall.get(row.get("system"))),
             str(row.get("system_label") or row.get("system") or ""),
             _discipline_sort_value(row.get("discipline")),
         ),
@@ -2024,7 +2102,7 @@ def _sort_rows_by_overall(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _main_table(rows: list[dict[str, Any]]) -> str:
     headers = [
-        "系统", "学科", "n", "Overall<br><span>0-100</span>",
+        "系统", "学科", "n", "排除总数", "其中检测降级", "Overall<br><span>0-100</span>",
         *[f"{H.escape(DIM_LABELS[d])}<br><span>0-10</span>" for d in ALL_DIMS],
     ]
     out = ["<table class='main-table'><thead><tr>"]
@@ -2036,6 +2114,8 @@ def _main_table(rows: list[dict[str, Any]]) -> str:
         out.append(f"<td><b>{H.escape(row['system_label'])}</b></td>")
         out.append(f"<td>{H.escape(row['discipline_label'])}</td>")
         out.append(f"<td class='num'>{row['n']}</td>")
+        out.append(f"<td class='num'>{row.get('excluded_count', 0)}</td>")
+        out.append(f"<td class='num'>{row.get('detector_excluded_count', 0)}</td>")
         out.append(f"<td class='num'><b>{_fmt(row['overall'])}</b></td>")
         for dim in ALL_DIMS:
             out.append(f"<td class='num'>{_fmt(row.get(dim))}</td>")
@@ -2054,7 +2134,7 @@ def _overall_only_table(rows: list[dict[str, Any]]) -> str:
     )
     out = ["<table class='main-table overall-only-table'><thead><tr>"]
     headers = [
-        "系统", "n", "Overall<br><span>0-100</span>",
+        "系统", "n", "排除总数", "其中检测降级", "Overall<br><span>0-100</span>",
         *[f"{H.escape(DIM_LABELS[dim])}<br><span>0-10</span>" for dim in ALL_DIMS],
     ]
     for header in headers:
@@ -2065,6 +2145,8 @@ def _overall_only_table(rows: list[dict[str, Any]]) -> str:
         out.append(f"<tr class='{cls}'>")
         out.append(f"<td><b>{H.escape(row['system_label'])}</b></td>")
         out.append(f"<td class='num'>{row['n']}</td>")
+        out.append(f"<td class='num'>{row.get('excluded_count', 0)}</td>")
+        out.append(f"<td class='num'>{row.get('detector_excluded_count', 0)}</td>")
         out.append(f"<td class='num'><b>{_fmt(row['overall'])}</b></td>")
         for dim in ALL_DIMS:
             out.append(f"<td class='num'>{_fmt(row.get(dim))}</td>")
@@ -2073,42 +2155,49 @@ def _overall_only_table(rows: list[dict[str, Any]]) -> str:
     return "".join(out)
 
 
-def _delta_table(rows: list[dict[str, Any]]) -> str:
-    by_key = {(r["system"], r["discipline"]): r for r in rows}
-    competitors = [
-        s for s in SYSTEM_ORDER
-        if s != "designanything" and any(r.get("system") == s for r in rows)
-    ]
-    competitors.extend(
-        sorted({str(r.get("system")) for r in rows if r.get("system") not in {"designanything", *competitors}})
-    )
-    out = ["<table><thead><tr><th>对比</th><th>学科</th><th>Overall Δ</th>"]
+def _delta_table(records: list[dict[str, Any]]) -> str:
+    """Compare only papers with eligible scores from both systems."""
+    by_system: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+    for record in records:
+        cases = by_system.setdefault(record["system"], {})
+        if _is_official_record(record):
+            key = (record["discipline"], record["case"], record.get("paper_sha256") or "")
+            cases[key] = record
+    baseline = by_system.pop("designanything", {})
+    competitors = [system for system in SYSTEM_ORDER if system in by_system]
+    competitors.extend(sorted(by_system.keys() - set(competitors)))
+    out = ["<table><thead><tr><th>对比</th><th>学科</th><th>配对数</th><th>Overall Δ</th>"]
     out.extend(f"<th>{H.escape(DIM_LABELS[d])} Δ</th>" for d in ALL_DIMS)
     out.append("</tr></thead><tbody>")
     for competitor in competitors:
+        comparison = by_system[competitor]
+        shared = baseline.keys() & comparison.keys()
         for discipline in ["all", *DISCIPLINES]:
-            da = by_key.get(("designanything", discipline), {})
-            other = by_key.get((competitor, discipline), {})
+            pairs = [(baseline[key], comparison[key]) for key in shared if discipline == "all" or key[0] == discipline]
             out.append("<tr>")
             out.append(
-                f"<td>AutoDesign - {H.escape(SYSTEM_LABELS.get(competitor, competitor))}</td>"
+                f"<td>{H.escape(SYSTEM_LABELS['designanything'])} - {H.escape(SYSTEM_LABELS.get(competitor, competitor))}</td>"
             )
             out.append(f"<td>{H.escape(DISCIPLINE_LABELS.get(discipline, discipline))}</td>")
-            out.append(f"<td class='num'><b>{_delta(da.get('overall'), other.get('overall'))}</b></td>")
+            out.append(f"<td class='num'>{len(pairs)}</td>")
+            out.append(f"<td class='num'><b>{_paired_delta(pairs, 'overall')}</b></td>")
             for dim in ALL_DIMS:
-                out.append(f"<td class='num'>{_delta(da.get(dim), other.get(dim))}</td>")
+                out.append(f"<td class='num'>{_paired_delta(pairs, dim)}</td>")
             out.append("</tr>")
     out.append("</tbody></table>")
     return "".join(out)
 
 
-def _delta(a: Any, b: Any) -> str:
-    try:
-        value = float(a) - float(b)
-    except (TypeError, ValueError):
-        return "—"
-    sign = "+" if value >= 0 else ""
-    return f"{sign}{value:.2f}"
+def _paired_delta(pairs: list[tuple[dict[str, Any], dict[str, Any]]], metric: str) -> str:
+    differences = []
+    for left, right in pairs:
+        if metric != "overall":
+            left, right = left.get("dimensions") or {}, right.get("dimensions") or {}
+        a, b = _finite_float(left.get(metric)), _finite_float(right.get(metric))
+        if a is not None and b is not None:
+            differences.append(a - b)
+    value = _mean(differences)
+    return "—" if value is None else f"{value:+.2f}"
 
 
 def _case_rows(records: list[dict[str, Any]]) -> str:
@@ -2143,8 +2232,9 @@ def _write_html_report(
     missing = [r for r in records if not _is_official_record(r)]
     generated = time.strftime("%Y-%m-%d %H:%M:%S %Z")
     delta_section = ""
-    if any(row.get("system") == "designanything" for row in rows):
-        delta_section = f"<h2>AutoDesign Delta</h2>\n{_delta_table(rows)}"
+    systems = {row.get("system") for row in rows}
+    if "designanything" in systems and len(systems) > 1:
+        delta_section = f"<h2>{H.escape(SYSTEM_LABELS['designanything'])} · 同一论文的配对平均分差</h2>\n{_delta_table(records)}"
     missing_items = "".join(
         f"<li><b>{H.escape(str(r.get('system_label')))}</b> / {H.escape(str(r.get('discipline_label')))} / "
         f"<code>{H.escape(str(r.get('case')))}</code>: {H.escape(str(r.get('note') or r.get('status')))}</li>"
@@ -2236,12 +2326,13 @@ ul{{margin-top:8px}}
 <p class="sub">5 个学科 poster benchmark；Overall 为 0-100，7 个 metric 为 0-10。生成时间：{H.escape(generated)}。</p>
 <div class="note">
 评分口径：deterministic 维度走当前 Python 规则；source/layout/visual evidence 与 paper coverage/professional aesthetics 走当前单维 VLM judge；
-最终分数由 <code>aggregate_final</code> 按现有权重计算。各系统按实际可评分 poster 计入 n。
+最终分数由 <code>aggregate_final</code> 按现有权重计算。评测版本为 <code>{BENCHMARK_REVISION}</code>。
+单项及批量评审共用同一张 JPEG。仅计入 OCR、计算机视觉及布局检测均成功且证据完整的候选海报。
 </div>
 <div class="kpis">
   <div class="kpi"><div class="v">{len(scored)}</div><div class="l">已评分 poster</div></div>
   <div class="kpi"><div class="v">{len(records)}</div><div class="l">发现候选记录</div></div>
-  <div class="kpi"><div class="v">{len(missing)}</div><div class="l">missing / incomplete</div></div>
+  <div class="kpi"><div class="v">{len(missing)}</div><div class="l">排除总数</div></div>
   <div class="kpi"><div class="v">{round(wall_s / 60, 1)}m</div><div class="l">本次 wall time</div></div>
 </div>
 <h2>Overall Main Table</h2>
@@ -2283,7 +2374,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--systems",
         default="designanything,claude_design,codex_native,codex_posterly,codex_posterskill,codex_pptxposterskill",
-        help="Comma-separated systems to run.",
+        help=f"Comma-separated systems to run. Options: {', '.join(SYSTEM_ORDER)}.",
     )
     parser.add_argument(
         "--system-label",
@@ -2326,11 +2417,16 @@ def parse_args() -> argparse.Namespace:
         help="Allow benchmark scoring when optional OCR/CV detector dependencies are unavailable. Not for official benchmark runs.",
     )
     args = parser.parse_args()
+    systems = {s.strip() for s in args.systems.split(",") if s.strip()}
+    if not systems or not systems.issubset(SYSTEM_ORDER):
+        parser.error(f"--systems must select one or more of: {', '.join(SYSTEM_ORDER)}")
+    if args.limit < 0:
+        parser.error("--limit cannot be negative")
     for raw in args.system_label:
         key, separator, label = raw.partition("=")
         key = key.strip()
         label = label.strip()
-        if not separator or not key or not label:
+        if not separator or key not in SYSTEM_ORDER or not label:
             parser.error(f"invalid --system-label {raw!r}; expected KEY=LABEL")
         SYSTEM_LABELS[key] = label
     return args
@@ -2406,17 +2502,14 @@ def main() -> int:
         )
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-        futures = [ex.submit(run, job) for job in ready]
+        futures = {ex.submit(run, job): job for job in ready}
         for i, fut in enumerate(as_completed(futures), 1):
             try:
                 record = fut.result()
             except Exception as exc:  # noqa: BLE001
+                job = futures[fut]
                 record = {
-                    "system": "unknown",
-                    "system_label": "unknown",
-                    "discipline": "",
-                    "discipline_label": "",
-                    "case": "",
+                    **_mapping_row(job, "scoring error"),
                     "status": "error",
                     "note": f"{type(exc).__name__}: {exc}",
                     "overall": None,
@@ -2444,7 +2537,7 @@ def main() -> int:
         system_records = [
             {
                 **record,
-                "artifact": record.get("batch_style_artifact") or record.get("artifact"),
+                "artifact": record["judge_input_path"],
             }
             for record in records
             if record.get("system") == system and _is_official_record(record)
@@ -2459,7 +2552,7 @@ def main() -> int:
         [
             {
                 **record,
-                "artifact": record.get("batch_style_artifact") or record.get("artifact"),
+                "artifact": record["judge_input_path"],
             }
             for record in records
             if _is_official_record(record)
@@ -2477,6 +2570,11 @@ def main() -> int:
     })
     summary = {
         "eval_protocol": EVAL_PROTOCOL,
+        "benchmark_revision": BENCHMARK_REVISION,
+        "required_detectors": list(REQUIRED_DETECTORS),
+        "detector_excluded_count": sum(
+            row["detector_excluded_count"] for row in rows if row["discipline"] == "all"
+        ),
         "evaluator_fingerprint": BENCHMARK_EVALUATOR_FINGERPRINT,
         "vlm_prompt_fingerprint": (
             vlm_prompt_fingerprints[0] if len(vlm_prompt_fingerprints) == 1 else None
@@ -2517,7 +2615,7 @@ def main() -> int:
     )
     print(f"wrote {args.out_dir / 'benchmark_main_table_zh.html'}", flush=True)
     print(f"scored {summary['ready_scored']}/{len(records)} records in {round(wall)}s", flush=True)
-    return 0
+    return 1 if any(record.get("status") == "error" for record in records) else 0
 
 
 if __name__ == "__main__":

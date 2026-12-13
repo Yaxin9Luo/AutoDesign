@@ -341,7 +341,7 @@ def _compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
     out = {
         "file": summary.get("file"),
         "type": summary.get("type"),
-        "n_registered_figures": len(summary.get("registered_figure_ids") or summary.get("registered_layer_ids") or []),
+        "n_registered_figures": len(summary.get("registered_figure_ids", summary.get("registered_layer_ids")) or []),
         "n_registered_tables": len(summary.get("registered_table_ids") or []),
         "recommended_figures": summary.get("recommended_figures"),
         "figure_catalog_summary": summary.get("figure_catalog_summary"),

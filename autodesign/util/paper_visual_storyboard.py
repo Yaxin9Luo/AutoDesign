@@ -613,10 +613,6 @@ def _already_selected(selected: list[dict[str, Any]], asset_id: str) -> bool:
     return any(str(item.get("asset_id") or "") == asset_id for item in selected)
 
 
-def _duplicates_visual_group(selected: list[dict[str, Any]], asset: dict[str, Any]) -> bool:
-    return _duplicate_visual_group_index(selected, asset) is not None
-
-
 def _duplicate_visual_group_index(selected: list[dict[str, Any]], asset: dict[str, Any]) -> int | None:
     for idx, item in enumerate(selected):
         if _is_duplicate_visual(item, asset):
@@ -636,26 +632,6 @@ def _is_duplicate_visual(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if _perceptual_hashes_match(a, b):
         return True
     return _near_duplicate_visual_crop(a, b)
-
-
-def _visual_group_key(asset: dict[str, Any]) -> str:
-    keys = sorted(_visual_group_keys(asset))
-    if keys:
-        return keys[0]
-    page = _safe_int(asset.get("source_page"), -1)
-    if page >= 0:
-        bbox = asset.get("source_bbox_pdf_points")
-        if isinstance(bbox, list) and len(bbox) >= 4:
-            try:
-                x0, y0, x1, y1 = [float(v) for v in bbox[:4]]
-                return (
-                    f"page:{page}:bbox:"
-                    f"{round(x0 / 40)}:{round(y0 / 40)}:{round(x1 / 40)}:{round(y1 / 40)}"
-                )
-            except (TypeError, ValueError):
-                pass
-        return f"page:{page}"
-    return ""
 
 
 def _visual_group_keys(asset: dict[str, Any]) -> set[str]:
@@ -947,11 +923,6 @@ def _caption_text(asset: dict[str, Any], score: dict[str, Any] | None = None) ->
 
 def _normalized_identity_text(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "").lower()).strip()
-
-
-def _is_table_asset(asset: dict[str, Any]) -> bool:
-    asset_id = str(asset.get("asset_id") or asset.get("layer_id") or "")
-    return str(asset.get("kind") or "").lower() == "table" or asset_id.startswith("ingest_table_")
 
 
 def _bbox_tuple(value: Any) -> tuple[float, float, float, float] | None:

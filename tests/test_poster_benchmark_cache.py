@@ -32,6 +32,23 @@ CURRENT_FINAL_METADATA = {
     "source_evaluator_fingerprint": EVALUATOR_FINGERPRINT,
     "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
 }
+ELIGIBLE_RECORD = {
+    "benchmark_revision": benchmark.BENCHMARK_REVISION,
+    "detector_status": {"ocr": "ok", "cv": "ok", "layout": "ok"},
+    "officially_eligible": True,
+    "status": "scored",
+}
+VALID_LAYOUT = {
+    "status": "warning",
+    "metrics": {
+        "available": True,
+        "status": "warning",
+        "detector_coverage": {
+            "ocr_status": "ok", "cv_status": "ok", "blind": False,
+            "reduced_confidence_reasons": [],
+        },
+    },
+}
 CURRENT_VLM_METADATA = {
     "eval_protocol": EVAL_PROTOCOL,
     "vlm_prompt_fingerprint": VLM_PROMPT_FINGERPRINT,
@@ -45,13 +62,13 @@ PRE_RENAME_BENCHMARK_EVALUATOR_FINGERPRINT = (
 
 
 class PosterBenchmarkCacheTest(unittest.TestCase):
-    def test_pre_rename_evaluator_fingerprint_is_read_compatible(self) -> None:
+    def test_previous_detector_results_require_remeasurement(self) -> None:
         report = {
             "eval_protocol": EVAL_PROTOCOL,
             "evaluator_fingerprint": PRE_RENAME_EVALUATOR_FINGERPRINT,
         }
 
-        self.assertTrue(benchmark._matches_evaluator_fingerprint(report))
+        self.assertFalse(benchmark._matches_evaluator_fingerprint(report))
 
     def test_pre_rename_benchmark_report_is_read_compatible(self) -> None:
         report = {
@@ -66,7 +83,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
         }
         self.assertTrue(benchmark._complete_final_report(report))
 
-    def test_score_job_normalizes_pre_rename_benchmark_report_before_reuse(self) -> None:
+    def test_offline_reaggregation_preserves_legacy_report_as_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             artifact = root / "poster.png"
@@ -105,22 +122,16 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                 "findings": [],
             }), encoding="utf-8")
 
-            record = benchmark._score_job(
-                job,
-                out_dir=root,
-                model=None,
-                force=False,
-                force_vlm=False,
-                retries=1,
-            )
-            normalized = json.loads(final_path.read_text(encoding="utf-8"))
+            original = final_path.read_bytes()
+            record = benchmark._reaggregate_job(job, out_dir=root)
+            self.assertEqual(original, final_path.read_bytes())
+            self.assertNotEqual(final_path, Path(record["report_path"]))
+            self.assertTrue(Path(record["report_path"]).is_file())
 
-        self.assertEqual(record["status"], "reaggregated")
-        self.assertTrue(record["officially_eligible"])
-        self.assertEqual(
-            normalized["evaluator_fingerprint"],
-            benchmark.BENCHMARK_EVALUATOR_FINGERPRINT,
-        )
+        self.assertEqual(record["status"], "reaggregated_degraded")
+        self.assertFalse(record["officially_eligible"])
+        self.assertEqual(record["diagnostic_overall"], 80.0)
+        self.assertIsNone(record["overall"])
 
     def test_reaggregation_rewrites_pre_rename_fingerprint_to_current(self) -> None:
         report = {
@@ -166,6 +177,163 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
         self.assertEqual(revised, "revised paper")
         self.assertEqual(extract.call_count, 2)
 
+    def test_revised_paper_invalidates_deterministic_and_legacy_judge_scores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paper, poster = root / "paper.txt", root / "poster.png"
+            paper.write_text("revised paper")
+            Image.new("RGB", (20, 10), "red").save(poster)
+            job = benchmark.CandidateJob("system", "discipline", "case", paper, poster, poster.name)
+            cdir = root / "candidates" / job.system / job.discipline / job.case
+            (cdir / "deterministic").mkdir(parents=True)
+            # A stale PNG and the original poster must never enter the style pass.
+            Image.new("RGB", (20, 10), "green").save(cdir / "judge_input.png")
+            (cdir / "poster_quality_report.json").write_text(json.dumps({
+                "artifact_sha256": _file_sha256(poster), "paper_sha256": "old",
+            }))
+            (cdir / "deterministic" / "deterministic_report.json").write_text(json.dumps({
+                "eval_protocol": EVAL_PROTOCOL, "evaluator_fingerprint": EVALUATOR_FINGERPRINT,
+            }))
+            (cdir / "vlm").mkdir()
+            (cdir / "vlm" / "paper_coverage.json").write_text(json.dumps({
+                "rubric_version": "0.1.17", "status": "ok", "score_0_10": 1.0,
+                "model": DEFAULT_BENCHMARK_JUDGE_MODEL,
+            }))
+
+            def judge(*, dimension, model, **kwargs):
+                self.assertEqual(kwargs["image"], cdir / "judge_input.jpg")
+                return {"dimension": dimension, "model": model, "status": "ok", "score_0_10": 8.0}
+
+            deterministic = {"dimension_components": {
+                dim.id: {"score_0_10": 8.0} for dim in DIMENSIONS
+            }}
+            deterministic["dimension_components"]["basic_layout_integrity"].update(VALID_LAYOUT)
+            with patch.object(benchmark, "compute_deterministic_report", return_value=deterministic) as compute, \
+                    patch.object(benchmark, "tool_vlm_judge", side_effect=judge):
+                record = benchmark._score_job(job, out_dir=root, model=None, force=False, force_vlm=False, retries=1)
+            compute.assert_called_once()
+            self.assertEqual(record["dimensions"]["paper_coverage"], 8.0)
+            self.assertEqual(record["overall"], 80.0)
+            image = cdir / "judge_input.jpg"
+            self.assertEqual(record["judge_input_path"], str(image))
+            self.assertEqual(record["judge_input_sha256"], _file_sha256(image))
+            with patch.object(benchmark, "tool_vlm_judge") as cached_judge:
+                cached = benchmark._score_job(job, out_dir=root, model=None, force=False, force_vlm=False, retries=1)
+            cached_judge.assert_not_called()
+            self.assertEqual(cached["status"], "cached")
+            self.assertEqual(cached["judge_input_path"], str(image))
+            reaggregated = benchmark._reaggregate_job(job, out_dir=root)
+            self.assertEqual(reaggregated["judge_input_sha256"], _file_sha256(image))
+            self.assertTrue(reaggregated["officially_eligible"])
+            image.write_bytes(b"changed")
+            self.assertFalse(benchmark._reaggregate_job(job, out_dir=root)["officially_eligible"])
+            (cdir / "poster_quality_report.json").unlink()
+            with patch.object(benchmark, "compute_deterministic_report", return_value=deterministic), \
+                    patch.object(benchmark, "tool_vlm_judge") as repeated_judge:
+                resumed = benchmark._score_job(job, out_dir=root, model=None, force=False, force_vlm=False, retries=1)
+            repeated_judge.assert_not_called()
+            self.assertEqual(resumed["overall"], 80.0)
+
+    def test_failed_blind_or_missing_per_candidate_detectors_exclude_otherwise_complete_scores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            poster = root / "poster.png"
+            Image.new("RGB", (100, 50), "white").save(poster)
+            job = benchmark.CandidateJob("test", "biomed_health", "case", None, poster, poster.name)
+            image = _judge_image(poster, root)
+            records = []
+            for change in ({}, {"ocr_status": "error"}, {"cv_status": "unavailable"},
+                           {"blind": True}, {"reduced_confidence_reasons": ["warning"]}, None):
+                metrics = dict(VALID_LAYOUT["metrics"])
+                metrics["detector_coverage"] = (
+                    {**metrics["detector_coverage"], **change} if change is not None else {}
+                )
+                dimensions = [{"id": dim, "score_0_10": 8.0} for dim in benchmark.ALL_DIMS]
+                layout = next(dim for dim in dimensions if dim["id"] == "basic_layout_integrity")
+                layout.update(status="warning", metrics=metrics)
+                final = {
+                    **CURRENT_FINAL_METADATA,
+                    "benchmark_revision": benchmark.BENCHMARK_REVISION,
+                    "judge_input_path": image.name,
+                    "judge_input_sha256": _file_sha256(image),
+                    "overall_score_0_100": 80.0,
+                    "dimensions": dimensions,
+                    "detector_status": benchmark.REQUIRED_DETECTORS,  # stale cached claim
+                }
+                record = benchmark._record_from_final(job, final, "scored", candidate_dir=root)
+                records.append(record)
+                self.assertEqual(record["officially_eligible"], change == {})
+                if change != {}:
+                    self.assertIsNone(record["overall"])
+                    self.assertEqual(record["diagnostic_overall"], 80.0)
+                    self.assertEqual(record["status"], "detectors_degraded")
+                self.assertEqual(benchmark._matches_evaluator_fingerprint({
+                    "eval_protocol": EVAL_PROTOCOL,
+                    "evaluator_fingerprint": EVALUATOR_FINGERPRINT,
+                    "dimension_components": {"basic_layout_integrity": layout},
+                }), change == {})
+            rows = benchmark._aggregate(records)
+            for row in (r for r in rows if r["discipline"] in {"all", job.discipline}):
+                self.assertEqual((row["n"], row["excluded_count"], row["detector_excluded_count"]), (1, 5, 5))
+                self.assertEqual(row["overall"], 80.0)
+            self.assertIn("检测降级", benchmark._main_table(rows))
+
+    def test_missing_mixed_judge_never_becomes_publishable_on_reaggregation(self) -> None:
+        deterministic = {"dimension_components": {
+            dim.id: {"score_0_10": 8.0} for dim in DIMENSIONS
+        }}
+        judge = {"dimension_scores": {
+            dim.id: {"score_0_10": 8.0} for dim in DIMENSIONS if dim.id != "layout_readability"
+        }}
+        final = aggregate_final(
+            deterministic, judge, mode="benchmark", candidate_name="poster", artifact="poster.png", paper="paper.pdf",
+        ).to_dict()
+        final.update(CURRENT_FINAL_METADATA)
+        job = benchmark.CandidateJob("system", "discipline", "case", Path("paper.pdf"), Path("poster.png"), "poster.png")
+        self.assertFalse(benchmark._record_from_final(job, final, "scored")["officially_eligible"])
+        reaggregated = benchmark._reaggregate_final_report(final)
+        self.assertIsNone(reaggregated["overall_score_0_100"])
+        self.assertFalse(benchmark._complete_final_report(reaggregated))
+        self.assertEqual(reaggregated["verdict"], "incomplete")
+        # Old runs may already have a numeric overall from the broken reaggregation.
+        final.update(overall_score_0_100=80.0, verdict="pass")
+        self.assertFalse(benchmark._complete_final_report(final))
+        self.assertIsNone(benchmark._reaggregate_final_report(final)["overall_score_0_100"])
+
+    def test_worker_error_remains_attached_to_its_case(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case = root / "biomed_health" / "paper"
+            case.mkdir(parents=True)
+            (case / "paper.pdf").write_bytes(b"paper")
+            (case / "poster.png").write_bytes(b"poster")
+            argv = ["prog", "--systems", "codex_native", "--paper-root", tmp,
+                    "--codex-native-root", tmp, "--out-dir", tmp]
+            with patch.object(sys, "argv", argv), \
+                    patch.object(benchmark, "_detector_preflight", return_value={"status": "ok"}), \
+                    patch.object(benchmark, "_score_job", side_effect=RuntimeError("failed")):
+                self.assertEqual(1, benchmark.main())
+            record = json.loads((root / "scores.jsonl").read_text())
+            self.assertEqual(record["status"], "error")
+            self.assertEqual(record["system"], "codex_native")
+            self.assertEqual(record["discipline"], "biomed_health")
+            self.assertEqual(record["case"], "paper")
+
+    def test_paired_delta_excludes_missing_failed_and_different_papers(self) -> None:
+        def record(system: str, case: str, overall: float, **extra) -> dict:
+            return {**ELIGIBLE_RECORD, "system": system, "discipline": "biomed_health", "case": case, "overall": overall,
+                    "dimensions": {"paper_coverage": overall / 10}, **extra}
+
+        table = benchmark._delta_table([
+            record("designanything", "shared", 80), record("codex_native", "shared", 75),
+            record("designanything", "unpaired", 10),
+            record("designanything", "failed", 50), record("codex_native", "failed", 0, officially_eligible=False),
+            record("designanything", "revised", 90, paper_sha256="a"),
+            record("codex_native", "revised", 30, paper_sha256="b"),
+        ])
+        self.assertEqual(2, table.count("<td class='num'>1</td><td class='num'><b>+5.00</b></td>"))
+        self.assertEqual(2, table.count("<td class='num'>+0.50</td>"))
+
     def test_paper_brief_excludes_absolute_path_from_vlm_input(self) -> None:
         job = benchmark.CandidateJob(
             system="system",
@@ -199,13 +367,20 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
 
             report = run_poster_benchmark(
                 paper=paper,
-                candidates=[PosterCandidate(name="candidate", artifact=poster)],
+                candidates=[PosterCandidate(name=name, artifact=poster) for name in ("A", "B")],
                 out_dir=root / "out",
-                pairwise=False,
+                pairwise=True,
                 dry_run=True,
             )
 
+            for filename in ("candidate_scores.csv", "pairwise_results.csv"):
+                self.assertIn("poster-vlm-diagnostic-v1,False", (root / "out" / filename).read_text())
+            self.assertIn("Standalone", (root / "out" / "benchmark_report.md").read_text())
+
         self.assertEqual(report["model"], DEFAULT_BENCHMARK_JUDGE_MODEL)
+        for item in [report, *report["candidates"], *report["pairwise"]]:
+            self.assertEqual(item["eval_protocol"], "poster-vlm-diagnostic-v1")
+            self.assertIs(item["officially_eligible"], False)
 
     def test_vlm_judge_defaults_to_benchmark_model_not_generation_critic(self) -> None:
         calls: list[tuple[object, str, str]] = []
@@ -294,6 +469,8 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
 
             self.assertNotEqual(first_judge_hash, second_judge_hash)
             self.assertEqual(metadata["source_sha256"], _file_sha256(source))
+            judge.write_bytes(b"partial image")
+            self.assertEqual(second_judge_hash, _file_sha256(_judge_image(source, candidate_dir)))
 
     def test_vlm_cache_requires_current_prompt_fingerprint(self) -> None:
         self.assertFalse(benchmark._valid_vlm_result({
@@ -1379,6 +1556,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
             original_report = {"professional_aesthetics": 8.0, "overall": 80.0}
             report_path.write_text(json.dumps(original_report), encoding="utf-8")
             record = {
+                **ELIGIBLE_RECORD,
                 "system": "anonymous-system",
                 "system_label": "Anonymous system",
                 "case": "paper-1",
@@ -1413,6 +1591,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
 
     def test_degraded_batch_result_does_not_upgrade_existing_verdict(self) -> None:
         record = {
+            **ELIGIBLE_RECORD,
             "overall": 75.0,
             "verdict": "revise",
             "gate_triggered": False,
@@ -1457,6 +1636,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
         viability = benchmark._presentation_viability_record_fields(dimensions)
         self.assertFalse(viability["presentation_viability_triggered"])
         record = {
+            **ELIGIBLE_RECORD,
             "overall": 75.0,
             "verdict": "pass",
             "gate_triggered": False,
@@ -1477,6 +1657,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
 
     def test_aggregate_tolerates_non_numeric_trusted_confidence(self) -> None:
         records = [{
+            **ELIGIBLE_RECORD,
             "system": "anonymous-system",
             "overall": 70.0,
             "dimensions": {dim: 7.0 for dim in benchmark.ALL_DIMS},
@@ -1490,6 +1671,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
 
     def test_official_aggregate_excludes_degraded_and_incomplete_records(self) -> None:
         base = {
+            **ELIGIBLE_RECORD,
             "system": "anonymous-system",
             "discipline": "all",
             "dimensions": {dim: 8.0 for dim in benchmark.ALL_DIMS},
@@ -1541,7 +1723,13 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
             status="ready",
         )
 
-        record = benchmark._record_from_final(job, final, "cached")
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / benchmark.JUDGE_IMAGE_NAME
+            Image.new("RGB", (32, 16), "white").save(image)
+            final.update(benchmark_revision=benchmark.BENCHMARK_REVISION,
+                         judge_input_path=image.name, judge_input_sha256=_file_sha256(image))
+            next(d for d in final["dimensions"] if d["id"] == "basic_layout_integrity").update(VALID_LAYOUT)
+            record = benchmark._record_from_final(job, final, "cached", candidate_dir=Path(tmp))
         row = benchmark._aggregate_one("anonymous-system", "all", [record])
 
         self.assertEqual(record["presentation_viability"], 5.75)
@@ -1567,26 +1755,40 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
         self.assertIn("batch_style_cache_status", header)
         self.assertIn("batch_style_source", header)
 
+    @staticmethod
+    def _batch_records(root: Path, count: int = 20) -> list[dict]:
+        records = []
+        for index in range(count):
+            source = root / f"poster-{index:02d}.png"
+            Image.new("RGB", (32, 16), (index * 10, 40, 80)).save(source)
+            image = _judge_image(source, root / source.stem)
+            Image.new("RGB", (32, 16), "white").save(image.with_suffix(".png"))
+            records.append({
+                **ELIGIBLE_RECORD,
+                "system": "anonymous-system",
+                "case": source.stem,
+                "artifact": str(source),
+                "judge_input_path": str(image),
+                "judge_input_sha256": _file_sha256(image),
+                "overall": 80.0,
+                "dimensions": {dim: 8.0 for dim in benchmark.ALL_DIMS},
+            })
+        return records
+
     def test_batch_style_cache_does_not_pass_manual_versions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            records = []
-            for index in range(20):
-                artifact = root / f"poster-{index:02d}.png"
-                Image.new("RGB", (32, 16), "white").save(artifact)
-                records.append({
-                    "system": "anonymous-system",
-                    "artifact": str(artifact),
-                    "overall": 80.0,
-                    "dimensions": {dim: 8.0 for dim in benchmark.ALL_DIMS},
-                })
+            records = self._batch_records(root)
 
             with patch.object(
                 benchmark,
                 "evaluate_batch_style_homogeneity",
-                return_value={"status": "ok", "adjustment_points": 0.0},
+                return_value={
+                    "status": "ok", "adjustment_points": 0.0,
+                    "artifact_hashes": sorted(row["judge_input_sha256"] for row in records),
+                },
             ) as evaluate:
-                benchmark._apply_batch_style_homogeneity(
+                adjusted, results = benchmark._apply_batch_style_homogeneity(
                     records,
                     out_dir=root / "out",
                     judge_model="judge-v1",
@@ -1594,23 +1796,31 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
                     force_judge=False,
                 )
 
+        self.assertEqual(results["anonymous-system"]["status"], "ok")
+        self.assertTrue(all(row["officially_eligible"] for row in adjusted))
+        self.assertEqual(evaluate.call_args.args[0], [Path(row["judge_input_path"]) for row in records])
         self.assertNotIn("rubric_version", evaluate.call_args.kwargs)
         self.assertNotIn("module_version", evaluate.call_args.kwargs)
+
+    def test_cached_batch_with_conflicting_hashes_is_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = self._batch_records(root)
+            with patch.object(benchmark, "evaluate_batch_style_homogeneity", return_value={
+                "status": "ok", "artifact_hashes": ["different"] * len(records),
+            }):
+                adjusted, results = benchmark._apply_batch_style_homogeneity(
+                    records, out_dir=root, judge_model="mock", reaggregate_only=True, force_judge=False,
+                )
+        self.assertEqual(results["anonymous-system"]["status"], "degraded")
+        self.assertTrue(all(row["overall"] is None for row in adjusted))
 
     def test_missing_batch_artifact_degrades_entire_publishable_system(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            records = []
-            for index in range(20):
-                artifact = root / f"poster-{index:02d}.png"
-                if index:
-                    Image.new("RGB", (32, 16), "white").save(artifact)
-                records.append({
-                    "system": "anonymous-system",
-                    "artifact": str(artifact),
-                    "overall": 80.0,
-                    "dimensions": {dim: 8.0 for dim in benchmark.ALL_DIMS},
-                })
+            records = self._batch_records(root)
+            Path(records[0]["judge_input_path"]).unlink()
+            Path(records[1]["judge_input_path"]).write_bytes(b"changed")
 
             with patch.object(benchmark, "evaluate_batch_style_homogeneity") as evaluate:
                 adjusted, results = benchmark._apply_batch_style_homogeneity(
@@ -1624,21 +1834,13 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
         self.assertEqual(results["anonymous-system"]["status"], "degraded")
         self.assertTrue(all(record["overall"] is None for record in adjusted))
         self.assertTrue(all(record["officially_eligible"] is False for record in adjusted))
+        self.assertEqual(len(results["anonymous-system"]["invalid_artifacts"]), 2)
         evaluate.assert_not_called()
 
     def test_small_batch_is_not_applicable_and_remains_publishable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            records = []
-            for index in range(10):
-                artifact = root / f"poster-{index:02d}.png"
-                Image.new("RGB", (32, 16), "white").save(artifact)
-                records.append({
-                    "system": "anonymous-system",
-                    "artifact": str(artifact),
-                    "overall": 80.0,
-                    "dimensions": {dim: 8.0 for dim in benchmark.ALL_DIMS},
-                })
+            records = self._batch_records(root, count=10)
 
             with patch.object(benchmark, "evaluate_batch_style_homogeneity") as evaluate:
                 adjusted, results = benchmark._apply_batch_style_homogeneity(
@@ -1681,18 +1883,7 @@ class PosterBenchmarkCacheTest(unittest.TestCase):
     def test_reaggregate_only_without_batch_cache_is_explicitly_degraded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            records = []
-            for index in range(20):
-                artifact = root / f"poster-{index:02d}.png"
-                Image.new("RGB", (32, 16), "white").save(artifact)
-                records.append({
-                    "system": "anonymous-system",
-                    "system_label": "Anonymous system",
-                    "case": f"paper-{index:02d}",
-                    "artifact": str(artifact),
-                    "overall": 80.0,
-                    "dimensions": {dim: 8.0 for dim in benchmark.ALL_DIMS},
-                })
+            records = self._batch_records(root)
 
             with patch.object(
                 benchmark,

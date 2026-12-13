@@ -46,6 +46,7 @@ from .tools.paper_poster_renderer import (
     AUTHORED_PAPER_POSTER_REQUIRED_STATE_KEY,
     is_academic_paper_poster_context,
 )
+from .util.artifact_intent import current_request_text, infer_artifact_type
 from .util.canvas_planner import (
     apply_canvas_plan_prologue,
     plan_canvas,
@@ -130,6 +131,7 @@ class PipelineRunner:
         # resumed run (web retry) forks: the resumed run's payload is copied
         # into the new run directory and the parent is never written.
         resume_ctx: dict[str, Any] | None = None
+        run_dir: Path | None = None
         if resume_run:
             resume_path = resolve_run_dir(self.settings.out_dir, resume_run)
             fork_dir = (
@@ -149,6 +151,7 @@ class PipelineRunner:
                 return resume_ctx
             if fork_dir is None:
                 run_id = resume_path.name
+                run_dir = resume_path
             palette_id = _resume_palette_id(resume_ctx)
             canvas_preset_id = _resume_canvas_preset_id(resume_ctx)
             active_settings, refusal_reason = _settings_for_external_author_resume(
@@ -179,12 +182,13 @@ class PipelineRunner:
         # SSE channel can filter by run without explicit plumbing through
         # tools (composite, critic, etc. don't all carry run_id today).
         active_runner = self if active_settings is self.settings else PipelineRunner(active_settings)
-        run_dir = active_settings.out_dir / "runs" / run_id
+        run_dir = run_dir or active_settings.out_dir / "runs" / run_id
         with run_context(run_id, run_dir=run_dir):
             return active_runner._run_inner(
                 brief, attachments, template, skip_enhancer,
                 no_claim_graph, run_id, reuse_ingest_run,
                 resume_ctx, reference_poster, reference_page_index,
+                run_dir=run_dir,
                 palette_id=palette_id,
                 canvas_preset_id=canvas_preset_id,
                 cancellation_token=token,
@@ -204,10 +208,11 @@ class PipelineRunner:
                    palette_id: str | None = None,
                    canvas_preset_id: str | None = None,
                    cancellation_token: CancellationToken | None = None,
-                   supervised: bool = False) -> RunResult:
+                   supervised: bool = False,
+                   run_dir: Path | None = None) -> RunResult:
         token = cancellation_token or CancellationToken.never(run_id)
         token.raise_if_cancelled("runner.before_run_directory")
-        run_dir = self.settings.out_dir / "runs" / run_id
+        run_dir = run_dir or self.settings.out_dir / "runs" / run_id
         layers_dir = run_dir / "layers"
         ensure_dirs(run_dir, layers_dir)
         token.raise_if_cancelled("runner.after_run_directory")
@@ -231,12 +236,7 @@ class PipelineRunner:
             ]
             attachments = [path for path in persisted_attachments if path.exists()]
             persisted_reference = str(persisted_state.get("reference_poster") or "").strip()
-            metadata_path = run_dir / "reference_poster" / "reference_source_metadata.json"
-            reference_metadata = (
-                json.loads(metadata_path.read_text(encoding="utf-8"))
-                if metadata_path.exists()
-                else {}
-            )
+            reference_metadata = resume_ctx.get("reference_metadata") or {}
             expected_sha = str(reference_metadata.get("source_sha256") or "")
             staged_name = str(reference_metadata.get("staged_source") or "").strip()
             if not staged_name:
@@ -1273,9 +1273,11 @@ def _load_runtime_skill_snapshot(run_dir: Path) -> dict[str, Any] | None:
     path = run_dir / "runtime_skills" / "snapshot.json"
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict) or int(payload.get("version") or 0) != 2:
+        if not isinstance(payload, dict) or int(payload.get("version") or 0) != 2:
+            return None
+        if not isinstance(payload.get("selected", []), list):
+            return None
+    except (OSError, TypeError, ValueError, OverflowError):
         return None
     return payload
 
@@ -1622,13 +1624,13 @@ def _resume_terminal_status(source_dir: Path) -> str:
     if not events_path.exists():
         return terminal_status
     try:
-        with events_path.open("r", encoding="utf-8") as handle:
+        with events_path.open("rb") as handle:
             for line in handle:
-                if "run.done" not in line and "pipeline.finished" not in line:
+                if b"run.done" not in line and b"pipeline.finished" not in line:
                     continue
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
                 if (
                     isinstance(event, dict)
@@ -1906,12 +1908,30 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
             "run_brief.json or resume_state.json missing (predates resume support).",
         )
 
+    def _read_metadata(path: Path) -> dict[str, Any]:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"{path.name}: {exc}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{path.name} must contain a JSON object")
+        return value
+
     try:
-        run_brief_json = json.loads(run_brief_path.read_text(encoding="utf-8"))
-        resume_state_json = json.loads(resume_state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+        run_brief_json = _read_metadata(run_brief_path)
+        resume_state_json = _read_metadata(resume_state_path)
+        version = int(run_brief_json.get("version") or 1)
+        for field in ("attachments", "skill_bundle_ids"):
+            values = resume_state_json.get(field, [])
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ValueError(f"resume_state.json field {field} must be a list of strings")
+        if "reference_page_index" in resume_state_json:
+            resume_state_json["reference_page_index"] = int(resume_state_json["reference_page_index"] or 0)
+        metadata_path = source_dir / "reference_poster" / "reference_source_metadata.json"
+        reference_metadata = _read_metadata(metadata_path) if metadata_path.exists() else {}
+    except (ValueError, TypeError, OverflowError) as e:
         return _err("metadata_unreadable", str(e))
-    if int(run_brief_json.get("version") or 1) >= 2:
+    if version >= 2:
         if _load_runtime_skill_snapshot(source_dir) is None:
             return _err(
                 "missing_runtime_skill_snapshot",
@@ -1924,12 +1944,12 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
             "missing_canvas_plan",
             "canvas_plan.json missing under the resume target.",
         )
-    canvas_plan = json.loads(canvas_plan_path.read_text(encoding="utf-8"))
     deck_plan_path = source_dir / "deck_plan.json"
-    deck_plan = (
-        json.loads(deck_plan_path.read_text(encoding="utf-8"))
-        if deck_plan_path.exists() else {}
-    )
+    try:
+        canvas_plan = _read_metadata(canvas_plan_path)
+        deck_plan = _read_metadata(deck_plan_path) if deck_plan_path.exists() else {}
+    except ValueError as e:
+        return _err("metadata_unreadable", str(e))
     artifact_type = _resume_artifact_type(
         canvas_plan=canvas_plan,
         resume_state=resume_state_json,
@@ -1990,7 +2010,7 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
                 continue
             try:
                 feedback = json.loads(feedback_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 continue
             if isinstance(feedback, dict):
                 return feedback
@@ -2001,8 +2021,8 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
         invocation: dict[str, Any] = {}
         if log_path is not None and log_path.exists():
             try:
-                invocation = json.loads(log_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                invocation = _read_metadata(log_path)
+            except ValueError:
                 invocation = {}
         invocation_by_attempt[attempt_index] = invocation
         attempt_records.append({
@@ -2031,7 +2051,7 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
             vf_path = adir / "validation_feedback.json"
             try:
                 vf = json.loads(vf_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 continue
             if isinstance(vf, dict) and _feedback_matches_validated_attempt(
                 vf,
@@ -2099,6 +2119,7 @@ def _load_resume_state(source_dir: Path) -> "dict[str, Any] | RunResult":
         "source_run_dir": str(source_dir),
         "run_brief_json": run_brief_json,
         "resume_state_json": resume_state_json,
+        "reference_metadata": reference_metadata,
         "canvas_plan": canvas_plan,
         "deck_plan": deck_plan,
         "artifact_type": artifact_type,
@@ -2592,17 +2613,6 @@ def _dogfood_report_only_mode(ctx: ToolContext) -> bool:
     return effective_poster_harness_mode(ctx.settings) == "dogfood"
 
 
-def _dogfood_env_repair_skip_reason(ctx: ToolContext) -> str:
-    composite_payload = ctx.state.get("last_composite_payload") or {}
-    if (
-        composite_payload.get("preview_sha256")
-        or composite_payload.get("preview_relative_path")
-        or composite_payload.get("html_relative_path")
-    ):
-        return "dogfood_report_only_after_current_composite"
-    return "dogfood_report_only_after_design_feedback"
-
-
 def _dogfood_latest_critic_budget_exhausted(ctx: ToolContext, settings: Settings) -> bool:
     if effective_poster_harness_mode(settings) != "dogfood":
         return False
@@ -3046,30 +3056,13 @@ def _strip_attachment_prologue_for_repair(brief: str) -> str:
 
 
 def _infer_skill_artifact_hint(brief: str) -> str | None:
-    text = (brief or "").lower()
-    explicit = re.search(
-        r"(?m)^\s*artifact_type\s*:\s*(poster|deck|landing|video)\s*$",
-        text,
-    )
-    if explicit:
-        return explicit.group(1)
-    # Control prologues inserted by the runner are stronger than content words
-    # in the user's brief. A paper poster about video or animation is still a
-    # poster and needs poster runtime skills.
-    if any(t in text for t in ("artifact_type: poster", "type: poster", "poster", "海报")):
-        return "poster"
-    if any(t in text for t in ("type: deck", "deck", "slides", "slide deck", "ppt", "pptx", "powerpoint", "keynote", "演示", "幻灯片")):
-        return "deck"
-    if any(t in text for t in ("type: landing", "landing", "web page", "website", "网页", "网站", "着陆页")):
-        return "landing"
-    if any(t in text for t in ("type: video", "video", "mp4", "animated", "视频", "动画")):
-        return "video"
-    return None
+    return infer_artifact_type(brief)
 
 
 def _brief_requests_video(brief: str) -> bool:
-    head = brief[:500].lower()
-    return "type: video" in head or "export_video" in head
+    request = current_request_text(brief.lower())
+    kind = infer_artifact_type(request)
+    return kind == "video" if kind else "export_video" in request[:500]
 
 
 def _state_requests_video(ctx: ToolContext, brief: str) -> bool:

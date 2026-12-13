@@ -233,6 +233,22 @@ class EventLogTests(unittest.TestCase):
             self.assertEqual(decode.call_count, 0)
             self.assertEqual(len(event_log.read_jsonl_events(path)), 51)
 
+    def test_evicted_event_file_recovers_sequence_and_duplicate_ids(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(event_log._event_file_cache, clear=True),
+            mock.patch.object(event_log, "_EVENT_FILE_CACHE_LIMIT", 2),
+        ):
+            append = event_log.append_jsonl_event
+            first = Path(tmp) / "first.jsonl"
+            original = append(first, {"event": "start"}, event_id="id")
+            for name in ("second", "third"):
+                append(Path(tmp) / f"{name}.jsonl", {"event": "other"})
+            self.assertNotIn(str(first.resolve()), event_log._event_file_cache)
+            self.assertEqual(append(first, {"event": "repeat"}, event_id="id"), original)
+            self.assertEqual(append(first, {"event": "next"})["seq"], 2)
+            self.assertEqual(len(event_log.read_jsonl_events(first)), 2)
+
 
 class EditableHtmlOrderTests(unittest.TestCase):
     def test_text_ids_follow_document_order(self) -> None:

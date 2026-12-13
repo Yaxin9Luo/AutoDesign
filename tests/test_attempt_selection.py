@@ -1633,8 +1633,8 @@ class AttemptSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             for state, expected in (
-                ("promoting", "in_progress"),
-                ("delivering", "in_progress"),
+                ("promoting", "reconciliation_required"),
+                ("delivering", "reconciliation_required"),
                 ("complete", "complete"),
             ):
                 with self.subTest(state=state):
@@ -1654,7 +1654,7 @@ class AttemptSelectionTests(unittest.TestCase):
                     )
                     if state == "promoting":
                         # A promoting journal without a started transaction
-                        # is resumed; one with it is an in-flight promotion.
+                        # is resumed. A started transaction needs confirmation.
                         write_selection_adapter_transaction(
                             run_dir,
                             {
@@ -2001,11 +2001,11 @@ class AttemptSelectionTests(unittest.TestCase):
                 ),
             )
 
-            self.assertEqual(first_outcome, "in_progress")
+            self.assertEqual(first_outcome, "reconciliation_required")
             self.assertEqual(retry.status, "run_not_selectable")
-            self.assertEqual(second_outcome, "in_progress")
+            self.assertEqual(second_outcome, "reconciliation_required")
             self.assertEqual(promoter_calls, [candidate.candidate_id])
-            self.assertEqual(load_selection_journal(run_dir).state, "promoting")
+            self.assertEqual(load_selection_journal(run_dir).state, "reconciliation_required")
             transaction = load_selection_adapter_transaction(run_dir)
             self.assertIsNotNone(transaction)
             self.assertEqual(transaction.get("phase"), "started")

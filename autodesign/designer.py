@@ -698,14 +698,6 @@ def _dogfood_blocking_composite_needs_system_repair(blocking: list[Any]) -> bool
     return False
 
 
-def _dogfood_inline_repair_blocker_limit() -> int:
-    raw = os.getenv("DOGFOOD_INLINE_REPAIR_MAX_BLOCKERS", "5").strip()
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return 5
-
-
 def _dogfood_inline_blocking_repair_enabled() -> bool:
     return os.getenv(_DOGFOOD_INLINE_BLOCKING_REPAIR_ENV, "").strip().lower() in (
         "1",

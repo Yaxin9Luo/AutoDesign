@@ -113,7 +113,7 @@ class ToolContext:
         if restored is None:
             return None
         try:
-            spec = DesignSpec.model_validate(restored.design_spec)
+            spec = DesignSpec.model_validate(restored.design_spec, context={"saved_design": True})
             if spec.artifact_type.value != restored.artifact_type:
                 raise ValueError(
                     "DesignSpec envelope artifact_type does not match design_spec"

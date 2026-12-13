@@ -1671,6 +1671,7 @@ function ArtifactCard({
       && paperBundleBlocksPptxExport(parent.paper_bundle);
   });
   const submitOpenResearchProject = useApp((s) => s.submitOpenResearchProject);
+  const checkOpenResearchStatus = useApp((s) => s.checkOpenResearchStatus);
   const language = useApp((s) => s.ui_language);
   const t = (text: string) => translate(language, text);
   const [paperIdDraft, setPaperIdDraft] = useState("");
@@ -1749,11 +1750,13 @@ function ArtifactCard({
             </a>
           ) : showResearch ? (
             <button
-              onClick={() => void submitOpenResearchProject(artifact_id)}
-              disabled={research?.status === "running"}
+              onClick={() => void (research?.polling_paused
+                ? checkOpenResearchStatus(artifact_id)
+                : submitOpenResearchProject(artifact_id))}
+              disabled={research?.status === "running" && !research.polling_paused}
               className="inline-flex items-center gap-1.5 rounded-sm border border-ink-300 bg-paper px-2.5 py-1.5 text-[10px] font-medium uppercase text-ink-700 transition hover:border-ink-500 hover:text-ink-900 disabled:cursor-wait disabled:opacity-60"
               style={{ letterSpacing: "0.14em" }}
-              title={research?.error || research?.gui_submitter_error || t("Submit to OpenResearch")}
+              title={researchMessage || (research?.polling_paused ? reportLabel : t("Submit to OpenResearch"))}
             >
               <I.Report width={11} height={11} />
               {reportLabel}

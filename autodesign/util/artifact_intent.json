@@ -1,0 +1,18 @@
+{
+  "currentRequest": "[user's current request:]",
+  "directive": "^[ \\t]*(?:artifact_)?type[ \\t]*:[ \\t]*(?:slide[ \\t]+)?(poster|deck|landing|video)(?![a-z])",
+  "outputs": [
+    "(?<![a-z])(?:into|to|as)(?![a-z])\\s+(?:(?:an?|the|[0-9]+[- ]slide|short|academic|research|conference|single-page)\\s+)*|(?:转成|转换为|制成|做成|转为|导出为|生成|制作)(?:一[个份张段套])?(?:(?:介绍|关于|讲解)[^，。！？]{1,60}的)?",
+    "(?<![a-z])(?:make|create|build|produce|generate|design|export)\\s+(?:(?:me|an?|the|[0-9]+[- ]slide|short|academic|research|conference|single-page)\\s+)*"
+  ],
+  "formats": {
+    "video": "(?<![a-z])(?:videos?|mp4|movies?|animations?)(?![a-z]| (?:game )?(?:posters?|flyers?)(?![a-z]))|讲解视频|演示视频|动画|视频",
+    "deck": "(?<![a-z])(?:slide decks?|slides?|slideshows?|decks?|pptx?|powerpoint|keynotes?|presentations?)(?![a-z])|幻灯片|演示文稿|演讲稿|演示(?!视频)|汇报|路演",
+    "landing": "(?<![a-z])(?:landing(?: pages?)?|(?:project |paper |web ?|home ?)pages?|(?:web)?sites?|one-pager)(?![a-z])|网页|页面|网站|官网|主页|项目页|介绍页|着陆页",
+    "poster": "(?<![a-z])(?:posters?|flyers?)(?![a-z])|海报|主视觉|宣传图"
+  },
+  "fallbacks": {
+    "landing": "(?<![a-z])pages?(?![a-z])",
+    "video": "(?<![a-z])animated(?![a-z])"
+  }
+}

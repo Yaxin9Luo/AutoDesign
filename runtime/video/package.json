@@ -7,5 +7,10 @@
   },
   "dependencies": {
     "hyperframes": "0.7.86"
+  },
+  "overrides": {
+    "hyperframes": {
+      "puppeteer-core": "25.7.0"
+    }
   }
 }

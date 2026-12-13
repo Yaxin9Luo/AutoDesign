@@ -189,7 +189,7 @@ export interface HealthInfo extends BackendInfo {
 
 /**
  * One-shot probe of the FastAPI shim. Used at boot to populate
- * `AppState.backend_info` so the empty-hero footer can name the actual
+ * `backend_info` so the empty-hero footer can name the actual
  * designer model.
  */
 export async function fetchHealth(): Promise<HealthInfo | null> {
@@ -445,12 +445,13 @@ export async function fetchServerHistoryConversation(
 export async function deleteServerConversation(
   conversation_id: string,
 ): Promise<void> {
-  const res = await fetch(`/api/history/conversations/${conversation_id}`, {
+  const path = `/api/history/conversations/${encodeURIComponent(conversation_id)}`;
+  const res = await fetch(path, {
     method: "DELETE",
     headers: keyHeaders(),
   });
   if (!res.ok) {
-    throw await asApiError(res, `/api/history/conversations/${conversation_id}`);
+    throw await asApiError(res, path);
   }
 }
 
@@ -1698,6 +1699,24 @@ export async function selectRunAttempt(
   return normalizeRunAttemptState(await res.json());
 }
 
+export async function reconcileRunAttempt(
+  run_id: string,
+  attempt: number,
+  expected_candidate_sha256: string,
+  idempotency_key: string,
+  decision: "delivered" | "not_delivered",
+): Promise<void> {
+  const res = await fetch(
+    `/api/runs/${encodeURIComponent(run_id)}/attempts/${attempt}/reconcile`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...keyHeaders() },
+      body: JSON.stringify({ expected_candidate_sha256, idempotency_key, decision }),
+    },
+  );
+  if (!res.ok) throw await asApiError(res, "attempt reconciliation");
+}
+
 export async function publishRunAttempt(
   run_id: string,
   attempt: number,
@@ -1837,9 +1856,13 @@ export async function startOpenResearchProject(
   return (await res.json()) as OpenResearchProjectAck;
 }
 
-export async function fetchOpenResearchProject(job_id: string): Promise<OpenResearchProjectResult> {
-  const res = await fetch(`/api/openresearch/projects/${job_id}`, {
+export async function fetchOpenResearchProject(
+  job_id: string,
+  signal?: AbortSignal,
+): Promise<OpenResearchProjectResult> {
+  const res = await fetch(`/api/openresearch/projects/${encodeURIComponent(job_id)}`, {
     headers: keyHeaders(),
+    signal,
   });
   if (!res.ok) {
     throw await asApiError(res, `/api/openresearch/projects/${job_id}`);
@@ -2061,6 +2084,16 @@ export function runIdFromMessageId(message_id: string): string {
 }
 
 const RUN_ID_RE = /^\d{8}-\d{6}-[a-f0-9]{8}$/i;
+
+/** History import and deletion need a run associated with the message.
+ *  Unlike retry, neither should guess from the body or a client placeholder. */
+export function historyRunIdFromMessage(message: Message): string | undefined {
+  if (message.run_id) return message.run_id;
+  if (message.role !== "assistant") return;
+  if (message.failure?.run_id) return message.failure.run_id;
+  const fromId = runIdFromMessageId(message.id);
+  return RUN_ID_RE.test(fromId) ? fromId : undefined;
+}
 
 /** Prefer the explicit backend `run_id`, but recover old persisted
  *  FailureCard messages whose id was accidentally replaced with a

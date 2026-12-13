@@ -505,7 +505,7 @@ def _run_poster_code_edit(request: Any, cancellation: Any) -> dict[str, Any]:
     )
     if not source_poster.is_relative_to(parent_dir):
         raise RuntimeError("poster edit source is outside its parent run")
-    run_dir = _validated_direct_run_dir(
+    _validated_direct_run_dir(
         runs_dir,
         request.run_id,
         require_existing=False,

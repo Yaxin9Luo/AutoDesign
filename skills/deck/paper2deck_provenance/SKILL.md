@@ -8,32 +8,32 @@ Expand the paper into a source-aware narrative without repeating thesis, mechani
 
 ## Stage: plan
 
-Ingest first; plan claims, source slots, and speaker notes before slide markup. Author editable slide frames with stable provenance metadata. Read `visual_policy`.
+Ingest first. Plan claims, source slots and speaker notes before markup. Use editable frames with stable provenance metadata. Read `visual_policy`.
 
-For the default 18-slide academic deck, use this evidence-conditioned arc:
+For the default 18-slide academic deck, follow the evidence:
 
-1. Cover: paper identity only.
-2. Outline: preview the talk chapters without presenting conclusions early.
-3. Research problem and scope: define the question, not the answer twice.
-4. Source-supported motivation.
-5. Prior work and unresolved gap.
-6. Contributions: separate the supported claims.
-7. Method overview: one complete system-level method claim.
-8. Mechanism detail: explain how the method works without restating slide 7.
-9. Algorithm, objective, or architecture detail when evidenced.
-10. Experiment setup or evaluation protocol when evidenced.
-11. Primary results with a local reading of the strongest evidence.
-12. Secondary or robustness results when evidenced.
-13. Ablation or analysis when the source contains it.
-14. Qualitative behavior when the source contains it.
-15. Limitations, failure modes, or boundary conditions when evidenced.
-16. Implications and synthesis without repeating the thesis.
-17. Distinct takeaways.
-18. Closing and discussion prompt.
+1. Cover with paper identity only.
+2. Outline the chapters without early conclusions.
+3. Define the research question and scope.
+4. Motivate the problem with source evidence.
+5. Identify prior work and the gap.
+6. Separate the supported contributions.
+7. State one complete system-level method claim.
+8. Explain the mechanism without repeating slide 7.
+9. Detail the algorithm, objective or architecture.
+10. Explain the experiment setup or evaluation protocol.
+11. Interpret the strongest primary result locally.
+12. Present secondary or robustness results.
+13. Examine ablations or analysis.
+14. Show qualitative behavior.
+15. Identify limitations, failures or boundary conditions.
+16. Synthesize implications without repeating the thesis.
+17. Give distinct takeaways.
+18. Close with a discussion prompt.
 
-Merge unsupported conditional slots into adjacent evidenced sections or replace them with other source-supported analysis. Never invent an experiment setup, ablation, limitation, number, formula, or causal claim to fill the arc.
+Merge unsupported slots into adjacent evidenced sections or substitute other supported analysis. Never invent setups, ablations, limitations, numbers, formulas or causal claims.
 
-Each planned slide carries chapter, communication job, assertion title, scope, layout family, evidence refs, and speaker-note intent. A full formal profile uses 20-26 slides and may add chapter checkpoints, architecture detail, datasets/metrics, implementation detail, and efficiency analysis. Keep `[Sources]` and `[Talk]` guidance in hidden speaker-note metadata.
+Plan each slide's chapter, communication job, assertion title, scope, layout family, evidence refs and speaker-note intent. Keep `[Sources]` and `[Talk]` in hidden notes. A full formal talk uses 20-26 slides and may add chapter checkpoints, architecture, datasets/metrics, implementation and efficiency analysis.
 
 ## Stage: critique
 

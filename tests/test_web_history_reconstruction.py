@@ -3086,7 +3086,7 @@ class WebHistoryReconstructionTest(unittest.TestCase):
         }
         with (
             patch.object(web_server, "_RUN_ACCESS_CONTROL", False),
-            patch.object(web_server, "_load_web_history_summaries", return_value=stored),
+            patch.object(web_server, "_load_web_history_index", return_value=(stored, set())) as load_index,
             patch.object(
                 web_server,
                 "_import_history_from_server_events",
@@ -3096,6 +3096,7 @@ class WebHistoryReconstructionTest(unittest.TestCase):
             result = web_server.history(SimpleNamespace(), limit=1)
 
         self.assertEqual(list(result["conversations"]), ["server_run_new"])
+        load_index.assert_called_once_with()
         self.assertIsNone(import_history.call_args.kwargs["limit"])
 
     def test_history_detail_keeps_full_editable_conversation(self) -> None:

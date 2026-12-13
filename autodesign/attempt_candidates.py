@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Literal
 from urllib.parse import quote, unquote_to_bytes, urlsplit
 import uuid
+import weakref
 
 from pydantic import ValidationError
 
@@ -50,7 +51,7 @@ _INDEX_RELATIVE_PATH = Path("attempt_candidates/index.json")
 _SELECTION_RELATIVE_PATH = Path("attempt_candidates/selection.json")
 _CONTROL_DIRECTORY_NAME = "attempt_candidates"
 _SELECTION_TRANSACTION_NAME = "selection_adapter_transaction.json"
-_STORE_LOCKS: dict[str, threading.RLock] = {}
+_STORE_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _STORE_LOCKS_GUARD = threading.Lock()
 _SECURE_DIR_FD_AVAILABLE = os.name == "posix" and os.open in os.supports_dir_fd
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -2747,13 +2748,6 @@ def _write_control_json(run_dir: Path, name: str, payload: dict[str, Any]) -> No
     with _opened_control_context(run_dir, create=True) as context:
         assert context is not None
         context.write_json(name, payload)
-
-
-def _delete_control_file(run_dir: Path, name: str) -> None:
-    with _opened_control_context(run_dir, create=False) as context:
-        if context is None:
-            return
-        context.delete_file(name)
 
 
 def _windows_named_mutex_name(

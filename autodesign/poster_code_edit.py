@@ -17,6 +17,7 @@ from .agents.external_code_editor import ExternalCodeEditor
 from .config import Settings
 from .run_control import CancellationToken
 from .util.browser_render import screenshot_html
+from .util.css_declaration_transform import parse_inline_style
 from .util.io import atomic_write_json
 from .util.logging import log
 
@@ -471,7 +472,7 @@ def _authored_paper_poster_size(path: Path) -> tuple[int, int]:
     data_height = _positive_int(root.get("data-h"))
     if data_width and data_height:
         return (data_width, data_height)
-    style = _style_map(str(root.get("style") or ""))
+    style = parse_inline_style(str(root.get("style") or ""))
     width = _positive_int(style.get("width"))
     height = _positive_int(style.get("height"))
     if width and height:
@@ -498,15 +499,6 @@ def _positive_int(raw: Any) -> int | None:
     clean = str(raw).strip().lower().removesuffix("px").strip()
     try:
         value = int(float(clean))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return value if value > 0 else None
-
-
-def _style_map(raw_style: str) -> dict[str, str]:
-    style: dict[str, str] = {}
-    for part in str(raw_style).split(";"):
-        key, separator, value = part.partition(":")
-        if separator:
-            style[key.strip().lower()] = value.strip()
-    return style

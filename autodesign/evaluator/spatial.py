@@ -533,7 +533,10 @@ def basic_layout_integrity(
                 edge_occ,
             )
 
-    cv = _cv_layout_regions(rgb, text_regions=text_regions, heading_y=heading_y)
+    try:
+        cv = _cv_layout_regions(rgb, text_regions=text_regions, heading_y=heading_y)
+    except Exception as exc:  # Optional native detectors can fail on a single raster.
+        cv = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
     panel_regions = cv.get("panels", [])
     visual_regions = cv.get("visuals", [])
     heading_visual_regions = cv.get("heading_visuals", [])
@@ -691,7 +694,7 @@ def basic_layout_integrity(
         text_regions=text_regions,
         visual_regions=visual_regions,
         panel_regions=panel_regions,
-        visual_mask=cv.get("visual_mask"),
+        visual_mask=cv.get("overlap_mask"),
     )
     for item in overlap_metrics.get("findings", []):
         add_finding(
@@ -713,6 +716,8 @@ def basic_layout_integrity(
         effective_section_count=len(effective_sections),
         occupancy=occupancy,
     )
+    if cv.get("error"):
+        detector_coverage["cv_error"] = cv["error"]
     if detector_coverage.get("blind"):
         add_finding(
             "basic-layout-detector-blind",
@@ -726,8 +731,8 @@ def basic_layout_integrity(
     score = round(max(0.0, min(10.0, 10.0 - penalty_total)), 2)
     p1_count = sum(1 for finding in findings if finding["severity"] == "P1")
     p2_count = sum(1 for finding in findings if finding["severity"] == "P2")
-    only_blind = bool(findings) and all(finding["id"] == "basic-layout-detector-blind" for finding in findings)
-    status = "degraded" if only_blind or (not findings and detector_coverage.get("reduced_confidence_reasons")) else ("warning" if findings else "ok")
+    degraded = detector_coverage["blind"] or detector_coverage["reduced_confidence_reasons"]
+    status = "degraded" if degraded else ("warning" if findings else "ok")
     payload = {
         "available": True,
         # Raw per-pixel visual-content mask (non-background pixels: figures, charts,
@@ -994,21 +999,23 @@ def _cv_layout_regions(
     heading_visual_mask = raw_visual_mask.copy()
     heading_visual_mask[text_mask > 0] = 0
     heading_visual_mask[int(heading_y):, :] = 0
-    visual_mask = raw_visual_mask.copy()
-    visual_mask[text_mask > 0] = 0
-    visual_mask[: int(heading_y), :] = 0
+    raw_visual_mask[: int(heading_y), :] = 0
     panels = _detect_panel_regions_cv(gray, edges, heading_y=heading_y)
     heading_dividers = _detect_heading_dividers(edges, heading_y=heading_y)
     frame_thickness = max(4, k * 3)
     for panel in panels:
         rect = panel["rect"]
         cv2.rectangle(
-            visual_mask,
+            raw_visual_mask,
             (max(0, int(rect["x0"])), max(0, int(rect["y0"]))),
             (min(w - 1, int(rect["x1"])), min(h - 1, int(rect["y1"]))),
             0,
             thickness=frame_thickness,
         )
+    # Segment independent figures without OCR ink. Measuring the overlap
+    # on that mask would always sample the holes we just cut for the text.
+    visual_mask = raw_visual_mask.copy()
+    visual_mask[text_mask > 0] = 0
     visual_mask = cv2.morphologyEx(visual_mask, cv2.MORPH_OPEN, kernel, iterations=1)
 
     visuals = _connected_regions_from_mask(
@@ -1052,6 +1059,7 @@ def _cv_layout_regions(
         "heading_visuals": heading_visuals[:30],
         "heading_dividers": heading_dividers,
         "visual_mask": visual_mask,
+        "overlap_mask": raw_visual_mask,
         "available": True,
     }
 
@@ -2386,6 +2394,8 @@ def _text_visual_overlap_samples(text_regions: list[dict[str, Any]], visual_regi
     h, w = visual_mask.shape[:2]
     for text in text_regions:
         rect = text["rect"]
+        # Limit the rule to prominent body text at the reference resolution.
+        # Small labels inside plots are normally part of the source figure.
         if float(text.get("height_ref_px") or 0.0) < 42.0:
             continue
         x0, y0, x1, y1 = _int_box(rect, w, h)
@@ -2400,9 +2410,12 @@ def _text_visual_overlap_samples(text_regions: list[dict[str, Any]], visual_regi
             bbox_ratio = _intersection_area(rect, vrect) / max(1.0, _rect_area(rect))
             if bbox_ratio < 0.45:
                 continue
-            # Most chart/table labels are tiny OCR boxes inside a large visual; keep
-            # the deterministic rule focused on larger text pasted over a visual.
-            if _rect_area(vrect) > _rect_area(rect) * 25 and float(text.get("height_ref_px") or 0.0) < 22.0:
+            # A dense label on a white plot can fill its own box. Require
+            # neighboring visual content across the text as well.
+            pad = max(1, round((y1 - y0) * 0.25))
+            above = visual_mask[max(0, y0 - 2 * pad):max(0, y0 - pad), x0:x1]
+            below = visual_mask[y1 + pad:y1 + 2 * pad, x0:x1]
+            if any(strip.size == 0 or (strip > 0).mean() < 0.2 for strip in (above, below)):
                 continue
             samples.append({"text_id": text["id"], "visual_id": visual["id"], "mask_overlap_ratio": round(overlap_ratio, 3), "bbox_overlap_ratio": round(bbox_ratio, 3), "rect": _round_rect_f(_union_rect(rect, vrect))})
             if len(samples) >= 10:

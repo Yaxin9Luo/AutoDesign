@@ -131,8 +131,8 @@ def fingerprint_local_python_symbol_closure(
         for symbol in symbols
     ]
     requested: dict[Path, set[str]] = {}
-    trees: dict[Path, ast.Module] = {}
     definitions: dict[Path, dict[str, ast.AST]] = {}
+    imports: dict[Path, dict[str, tuple[Path, str | None]]] = {}
 
     while pending:
         path, symbol = pending.pop()
@@ -140,12 +140,12 @@ def fingerprint_local_python_symbol_closure(
             raise ValueError(f"fingerprint entry is outside package root: {path}")
         if symbol in requested.setdefault(path, set()):
             continue
-        tree = trees.setdefault(
-            path,
-            ast.parse(path.read_text(encoding="utf-8"), filename=str(path)),
-        )
-        file_definitions = definitions.setdefault(path, _top_level_definitions(tree))
-        import_bindings = _local_import_bindings(tree, path=path, package_root=root)
+        if path not in definitions:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            definitions[path] = _top_level_definitions(tree)
+            imports[path] = _local_import_bindings(tree, path=path, package_root=root)
+        file_definitions = definitions[path]
+        import_bindings = imports[path]
         if symbol not in file_definitions:
             binding = import_bindings.get(symbol)
             if binding is None or binding[1] is None:

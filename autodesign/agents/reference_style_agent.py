@@ -2252,29 +2252,6 @@ def _top_level_sections_for_region(region: Tag) -> list[Tag]:
     return sections
 
 
-def _normalize_blueprint_major_sections(regions: list[Tag], expected_per_region: list[int]) -> None:
-    if len(regions) != len(expected_per_region):
-        return
-    for region, expected in zip(regions, expected_per_region):
-        sections = _top_level_sections_for_region(region)
-        if len(sections) <= expected:
-            continue
-        target = sections[max(0, expected - 1)]
-        for extra in sections[expected:]:
-            heading = extra.find(attrs={"data-style-role": "section-heading"})
-            if isinstance(heading, Tag):
-                heading.name = "h3"
-                heading["data-style-role"] = "subsection-heading"
-                heading_classes = [
-                    str(item) for item in (heading.get("class") or [])
-                    if str(item) != "section-heading"
-                ]
-                heading["class"] = _append_class(heading_classes, "subsection-heading")
-            for child in list(extra.contents):
-                target.append(child.extract() if hasattr(child, "extract") else child)
-            extra.decompose()
-
-
 def _append_class(value: Any, class_name: str) -> list[str]:
     classes = [str(item) for item in value] if isinstance(value, list) else str(value or "").split()
     if class_name not in classes:

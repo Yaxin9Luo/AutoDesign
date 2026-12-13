@@ -285,12 +285,17 @@ def export_deck_pdf(
     image PDF assembled from per-slide PNGs so deterministic smoke can still
     verify a real PDF artifact.
     """
+    def fallback_pdf(warning: str) -> BrowserRenderResult:
+        result = _image_pdf_fallback(
+            pdf_path, slide_pngs or [], deck_size_px=(slide_w, slide_h),
+        )
+        result.warnings.insert(0, warning)
+        return result
+
     try:
         from playwright.sync_api import sync_playwright
     except Exception as e:
-        fallback = _image_pdf_fallback(pdf_path, slide_pngs or [])
-        fallback.warnings.insert(0, f"playwright_unavailable: {type(e).__name__}: {e}")
-        return fallback
+        return fallback_pdf(f"playwright_unavailable: {type(e).__name__}: {e}")
 
     try:
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
@@ -334,11 +339,19 @@ def export_deck_pdf(
                     )
             finally:
                 browser.close()
+        if slide_pngs:
+            import fitz
+
+            # An interactive deck can print just its active slide. Reject
+            # a partial printout even when Chromium reports success.
+            with fitz.open(pdf_path) as document:
+                page_count = document.page_count
+            if page_count != len(slide_pngs):
+                pdf_path.unlink(missing_ok=True)
+                return fallback_pdf(f"deck_pdf_page_count={page_count}, expected={len(slide_pngs)}")
         return BrowserRenderResult(backend="playwright-pdf", paths=[pdf_path])
     except Exception as e:
-        fallback = _image_pdf_fallback(pdf_path, slide_pngs or [])
-        fallback.warnings.insert(0, f"playwright_pdf_failed: {type(e).__name__}: {e}")
-        return fallback
+        return fallback_pdf(f"playwright_pdf_failed: {type(e).__name__}: {e}")
 
 
 def export_html_pdf(
@@ -607,6 +620,7 @@ def _image_pdf_fallback(
     *,
     page_width: str | None = None,
     page_height: str | None = None,
+    deck_size_px: tuple[int, int] | None = None,
 ) -> BrowserRenderResult:
     if not slide_pngs:
         return BrowserRenderResult(
@@ -614,45 +628,43 @@ def _image_pdf_fallback(
             warnings=["pdf_fallback_no_slide_pngs"],
         )
     try:
-        existing_images = [path for path in slide_pngs if path.exists()]
-        if not existing_images:
+        if any(not path.is_file() for path in slide_pngs):
             return BrowserRenderResult(
                 backend="pdf-unavailable",
-                warnings=["pdf_fallback_no_readable_slide_pngs"],
+                warnings=["pdf_fallback_missing_slide_png"],
             )
+        if deck_size_px is not None:
+            page_width, page_height = f"{deck_size_px[0]}px", f"{deck_size_px[1]}px"
         if page_width is not None and page_height is not None:
             import fitz
 
             width_pt, height_pt = _pdf_page_size_points(page_width, page_height)
             pdf_path.parent.mkdir(parents=True, exist_ok=True)
-            pdf_path.unlink(missing_ok=True)
-            document = fitz.open()
-            page = document.new_page(width=width_pt, height=height_pt)
-            page.insert_image(page.rect, filename=str(existing_images[0]), keep_proportion=False)
-            document.save(pdf_path)
-            document.close()
-            _verify_single_page_pdf(pdf_path, page_width=page_width, page_height=page_height)
+            with fitz.open() as document:
+                for image in (slide_pngs if deck_size_px else slide_pngs[:1]):
+                    page = document.new_page(width=width_pt, height=height_pt)
+                    page.insert_image(page.rect, filename=str(image), keep_proportion=False)
+                document.save(pdf_path, deflate=True)
+            if not deck_size_px:
+                _verify_single_page_pdf(pdf_path, page_width=page_width, page_height=page_height)
             return BrowserRenderResult(
-                backend="pymupdf-single-page-fallback",
+                backend="pymupdf-deck-fallback" if deck_size_px else "pymupdf-single-page-fallback",
                 warnings=["playwright_pdf_unavailable_used_image_pdf"],
                 paths=[pdf_path],
             )
 
         from PIL import Image
 
-        images = []
-        for path in existing_images:
-            images.append(Image.open(path).convert("RGB"))
-        if not images:
-            return BrowserRenderResult(
-                backend="pdf-unavailable",
-                warnings=["pdf_fallback_no_readable_slide_pngs"],
-            )
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        first, rest = images[0], images[1:]
-        first.save(pdf_path, "PDF", save_all=True, append_images=rest, resolution=96.0)
-        for image in images:
-            image.close()
+        images = []
+        try:
+            for path in slide_pngs:
+                with Image.open(path) as source:
+                    images.append(source.convert("RGB"))
+            images[0].save(pdf_path, "PDF", save_all=True, append_images=images[1:], resolution=96.0)
+        finally:
+            for image in images:
+                image.close()
         return BrowserRenderResult(
             backend="pillow-pdf-fallback",
             warnings=["playwright_pdf_unavailable_used_image_pdf"],

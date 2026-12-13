@@ -11,7 +11,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from .util.english_text import is_substantially_english
 
@@ -394,6 +394,7 @@ AttemptSelectionState = Literal[
     "terminating",
     "promoting",
     "delivering",
+    "reconciliation_required",
     "complete",
     "failed",
 ]
@@ -544,6 +545,22 @@ class SafeZone(BaseModel):
         return v
 
 
+class CalloutRegion(SafeZone):
+    """Slide pixels measured from the anchor box, or the slide for old exports."""
+
+    space: Literal["anchor", "slide"] = "anchor"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _restore_coordinate_space(cls, value: Any, info: ValidationInfo) -> Any:
+        if isinstance(value, SafeZone) and not isinstance(value, cls):
+            value = value.model_dump()
+        if isinstance(value, dict) and "space" not in value and (info.context or {}).get("saved_design"):
+            # Before the space tag, HTML and validation used slide coordinates.
+            return {**value, "space": "slide"}
+        return value
+
+
 class TextEffect(BaseModel):
     stroke: dict[str, Any] | None = None     # {color: "#hex", width: int}
     shadow: dict[str, Any] | None = None     # {color: "#hex", dx: int, dy: int, blur: int}
@@ -656,15 +673,9 @@ class LayerNode(BaseModel):
                                   # label     = text box with thin border
                                   # circle    = ellipse outline
     callout_text: str | None = None  # label content (label style only)
-    callout_region: SafeZone | None = None
-                                  # sub-region within anchor.bbox to point
-                                  # at, in image-pixel coords (top-left
-                                  # origin relative to the anchor's bbox
-                                  # top-left). If None, callout points at
-                                  # the anchor's full bbox.
-    arrow: bool = False           # if True + style=label, draw a thin
-                                  # connector from label center to the
-                                  # callout_region's nearest edge.
+    callout_region: CalloutRegion | None = None  # None targets the whole anchor.
+    arrow: bool = False           # For labels, draw a thin connector between
+                                  # the nearest label and target edges.
 
     # v2.7 Provenance — text-only; required when `text` contains a
     # significant numeric token (>=4 digits, decimal, or K/M/T/B/% suffix).

@@ -4008,10 +4008,6 @@ def _default_generation_case_timeout_seconds(harness_mode: str) -> int:
     return 720
 
 
-def _env_truthy(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _generated_candidate_should_be_evaluated(status: dict[str, Any], *, harness_mode: str) -> bool:
     if not isinstance(status, dict):
         return False

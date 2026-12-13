@@ -134,8 +134,8 @@ AutoDesign은 저장소 체크아웃에서 실행하세요. 프롬프트, 스킬
 ```bash
 uv sync
 uv run python scripts/install_playwright_browsers.py
-cd runtime/video && npm ci --omit=dev
-cd ../../web && npm install
+npm --prefix runtime/video ci --omit=dev
+npm --prefix web ci
 ```
 
 Provider 키는 `.env`에 설정하거나 Web UI의 Settings 패널에 입력하세요. 업데이트할 때 기존 `.env`를 덮어쓰지 마세요.
@@ -445,6 +445,10 @@ PosterBench는 인간 선호와 양의 관계를 보이지만 완전히 동일�
 ## <img src="./assets/readme/icons/terminal.svg" width="26" alt="" align="absmiddle"> 인터페이스와 출력
 
 Web UI는 Paper All-in-One 생성, 모델 및 제공자 설정, 진행 상황 스트리밍, 취소와 재시도, 서버 기반 기록, 지원되는 HTML-first 결과물의 직접 편집 기능을 제공합니다.
+
+다운로드 전에 보류 중인 편집 내용이 저장됩니다. 전달 확인 전에 작업이 중단되면 선택한 시도 버전의 전달 여부를 확인하세요. 미전달을 확인한 뒤에만 재시도할 수 있습니다. **상태 확인**으로 기존 OpenResearch 작업에 다시 연결하면 중복 제출을 피할 수 있습니다.
+
+서버는 기본적으로 종료된 작업을 메모리에 최소 24시간 보관합니다. `AUTODESIGN_JOB_RETENTION_HOURS`에 양의 정수를 시간 단위로 지정하여 보관 기간을 변경할 수 있습니다. 기간이 만료되거나 서버가 재시작되면 메모리에 있는 재시도 정보가 사라질 수 있습니다. 디스크에 저장된 결과물과 작업 기록은 유지됩니다.
 
 대화형 CLI를 시작합니다.
 

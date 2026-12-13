@@ -114,6 +114,53 @@ test("deleting a conversation records it and its run-backed history ids on the s
   }
 });
 
+test("deletion ignores client message ids and run paths quoted in a user prompt", async () => {
+  resetStore([
+    conversation("conv-keep"),
+    conversation("conv-drop", {
+      messages: [
+        { id: "msg_1_local", role: "user", text: "Look at out/runs/20260710-120000-aaaaaaaa/", ts: 1 },
+        { id: "msg_2_local", role: "assistant", text: "Not started", status: "error", ts: 2 },
+        { id: "msg_20260710-130000-bbbbbbbb", role: "assistant", text: "Done", status: "done", ts: 3 },
+      ],
+    }),
+  ]);
+  const fetchMock = installFetch(() => jsonResponse({ ok: true }));
+  try {
+    useApp.getState().deleteConversation("conv-drop");
+    assert.deepEqual(fetchMock.calls.map((call) => call.url).sort(), [
+      "/api/history/conversations/conv-drop",
+      "/api/history/conversations/server_run_20260710-130000-bbbbbbbb",
+    ]);
+  } finally {
+    fetchMock.restore();
+  }
+});
+
+test("deleting the current chat opens the next summary with its messages loaded", async () => {
+  resetStore([
+    conversation("conv-drop"),
+    conversation("next", { history_summary: true, history_message_count: 1 }),
+  ]);
+  const fetchMock = installFetch((call) => {
+    if (call.method === "DELETE") return jsonResponse({ ok: true });
+    assert.equal(call.url, "/api/history/conversations/next");
+    return jsonResponse({
+      conversation: conversation("next", {
+        messages: [{ id: "hello", role: "user", text: "My other draft", ts: 1 }],
+      }),
+    });
+  });
+  try {
+    useApp.getState().deleteConversation("conv-drop");
+    await settle();
+    assert.equal(useApp.getState().current_conversation_id, "next");
+    assert.equal(useApp.getState().conversations.next.messages[0]?.text, "My other draft");
+  } finally {
+    fetchMock.restore();
+  }
+});
+
 test("a deleted conversation does not come back as its run-backed server entry", async () => {
   resetStore([
     conversation("conv-keep", { updated_at: 20 }),

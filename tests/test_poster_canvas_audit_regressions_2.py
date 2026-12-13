@@ -24,6 +24,21 @@ from scripts import web_server
 class CanvasIntentContentWordsTest(unittest.TestCase):
     """Orientation/template words count only when they describe the canvas."""
 
+    def test_web_artifact_type_does_not_match_words_inside_the_subject(self) -> None:
+        for brief, expected in (
+            ("Poster about representation learning", "poster"),
+            ("A poster for composite materials", "poster"),
+            ("type: poster\nA review of video models", "poster"),
+            ("artifact_type: landing\nAn introduction to presentations", "landing"),
+            ("Make a PowerPoint about genetics", "deck"),
+            ("生成12张PPT幻灯片", "deck"),
+            ("再给这个paper生成一个page", "landing"),
+            ("Export the slides to MP4", "video"),
+        ):
+            with self.subTest(brief=brief):
+                self.assertEqual(web_server._coerce_artifact_type(None, brief=brief), expected)
+        self.assertEqual(web_server._coerce_artifact_type("poster", brief="type: video"), "poster")
+
     def test_content_layout_words_do_not_conflict_with_canvas_orientation(self) -> None:
         cases = (
             ("landscape poster with three vertical columns", "landscape"),

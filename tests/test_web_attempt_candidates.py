@@ -29,8 +29,8 @@ from autodesign.candidate_publish import (
 )
 from autodesign.attempt_selection import complete_source_run_with_candidate_fork
 from autodesign.agents.atomic_artifact_promotion import publish_artifact_directory
-from autodesign.attempt_selection import request_attempt_selection
-from autodesign.artifact_edit_job import run_artifact_edit_job
+from autodesign.attempt_selection import request_attempt_selection, transition_selection
+from autodesign.artifact_edit_job import _apply_authored_paper_poster_edits, run_artifact_edit_job
 from autodesign.run_control import CancellationToken, RunCancelled, RunControlStore
 from autodesign.run_supervisor import TerminalReconciliation
 from autodesign.schema import ToolResultRecord
@@ -155,6 +155,64 @@ class WebAttemptCandidateTests(unittest.TestCase):
         self.assertNotIn("source_relative_path", candidate)
         self.assertNotIn("dependency_relative_paths", candidate)
         self.assertNotIn("validation_summary_relative_path", candidate)
+
+    def test_delivery_resolution_is_bound_to_selection_and_requires_matching_output(self):
+        for delivered in (False, True):
+            with self.subTest(delivered=delivered), tempfile.TemporaryDirectory() as raw:
+                runs_dir = Path(raw)
+                run_dir, candidate = self._landing_candidate(runs_dir)
+                store = RunControlStore(runs_dir)
+                record = store.reserve(run_dir.name, "landing")
+                record = store.transition(run_dir.name, record, "queued")
+                store.transition(run_dir.name, record, "running")
+                selection = dict(
+                    run_dir=run_dir, run_id=run_dir.name, attempt=1,
+                    expected_candidate_sha256=candidate.source_sha256,
+                )
+                request_attempt_selection(**selection, idempotency_key="original")
+                transition_selection(run_dir, "promoting")
+                transition_selection(run_dir, "delivering")
+                if delivered:
+                    (run_dir / "final").mkdir()
+                    shutil.copyfile(run_dir / candidate.source_relative_path, run_dir / "final/index.html")
+
+                def resolve(decision, key="original"):
+                    req = web_server.AttemptReconciliationRequest(
+                        expected_candidate_sha256=candidate.source_sha256,
+                        idempotency_key=key,
+                        decision=decision,
+                    )
+                    return asyncio.run(web_server.reconcile_run_attempt(run_dir.name, 1, req, _request()))
+
+                with (
+                    patch.object(web_server, "RUNS_DIR", runs_dir),
+                    patch.object(web_server, "_schedule_attempt_selection_recovery") as schedule,
+                ):
+                    web_server._complete_attempt_selection_sync(
+                        run_dir.name, web_server._runtime_only_settings(),
+                    )
+                    payload = asyncio.run(web_server.run_attempts(run_dir.name, _request()))
+                    self.assertEqual(payload["selection"]["state"], "reconciliation_required")
+                    self.assertIs(payload["selection"]["delivery_present"], delivered)
+                    correct = "delivered" if delivered else "not_delivered"
+                    with self.assertRaises(web_server.HTTPException) as stale:
+                        resolve(correct, key="stale")
+                    self.assertEqual(stale.exception.status_code, 409)
+                    with self.assertRaises(web_server.HTTPException) as mismatch:
+                        resolve("not_delivered" if delivered else "delivered")
+                    self.assertEqual(mismatch.exception.status_code, 409)
+                    resolved = resolve(correct)["selection"]
+                    with self.assertRaises(web_server.HTTPException):
+                        resolve(correct)
+                    schedule.assert_not_called()
+                    retry = request_attempt_selection(**selection, idempotency_key="retry")
+                    if delivered:
+                        self.assertEqual(resolved["state"], "complete")
+                        self.assertEqual(resolved["artifact_id"], "art_run-source")
+                        self.assertEqual(retry.status, "run_not_selectable")
+                    else:
+                        self.assertEqual(resolved["error_code"], "attempt_delivery_confirmed_absent")
+                        self.assertEqual(retry.status, "selection_accepted")
 
     def test_background_selection_recovery_rolls_back_when_run_is_cancelled(
         self,
@@ -2121,7 +2179,7 @@ class WebAttemptCandidateTests(unittest.TestCase):
                     "ExternalDesignerAuthor._direct_final_validation_feedback",
                     return_value=None,
                 ),
-                patch.object(web_server, "screenshot_html"),
+                patch("autodesign.candidate_publish.screenshot_html"),
             ):
                 blockers = web_server._validate_candidate_draft(
                     run_dir,
@@ -2347,7 +2405,7 @@ class WebAttemptCandidateTests(unittest.TestCase):
                     "ExternalDesignerAuthor._direct_final_validation_feedback",
                     return_value=feedback,
                 ),
-                patch.object(web_server, "screenshot_html"),
+                patch("autodesign.candidate_publish.screenshot_html"),
             ):
                 blockers = web_server._validate_candidate_draft(
                     run_dir,
@@ -2433,20 +2491,15 @@ class WebAttemptCandidateTests(unittest.TestCase):
                 repo_root=Path(__file__).resolve().parents[1],
                 poster_preview_max_edge=2048,
             )
-            with (
-                patch.object(web_server, "new_run_id", return_value="poster-edited"),
-                patch.object(
-                    web_server,
-                    "screenshot_html",
-                    side_effect=fake_screenshot,
-                ),
-            ):
-                result = web_server._apply_authored_paper_poster_edits(
+            with patch("autodesign.artifact_edit_job.screenshot_html", side_effect=fake_screenshot):
+                result = _apply_authored_paper_poster_edits(
                     source_html,
                     staged_html,
                     settings,
+                    "poster-edited",
                     "poster-draft",
                     {"title": {"text": "Edited"}},
+                    work_dir=out_dir / "runs" / "poster-edited",
                     required_color_system={"palette_id": "academic_blue"},
                 )
 

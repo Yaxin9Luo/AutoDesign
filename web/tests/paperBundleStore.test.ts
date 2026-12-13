@@ -7617,11 +7617,15 @@ test("lost video render /start acknowledgement reconciles the reserved render wi
     throw new Error(`Unexpected fetch: ${url}`);
   }) as typeof fetch;
 
-  await useApp.getState().renderActiveVideo();
+  const rendering = useApp.getState().renderActiveVideo();
+  const slotClaimedBeforeAck = useApp.getState().conversations.ordinary.pending;
+  await rendering;
 
   const state = useApp.getState();
   const latestRender = state.conversations.ordinary.artifacts[source.artifact_id]
     .video_project?.latest_render;
+  assert.equal(slotClaimedBeforeAck, true);
+  assert.equal(state.conversations.ordinary.pending, false);
   assert.equal(renderReservations, 1);
   assert.equal(startRequests, 1);
   assert.equal(statusReads, 1);
@@ -7629,6 +7633,15 @@ test("lost video render /start acknowledgement reconciles the reserved render wi
   assert.equal(latestRender?.mp4_url, rendered.native_file_url);
   assert.equal(latestRender?.error, undefined);
   assert.equal(state.conversations.ordinary.run_id, undefined);
+
+  useApp.setState({
+    conversations: {
+      ordinary: { ...state.conversations.ordinary, pending: true, run_id: "another-run" },
+    },
+  });
+  await assert.rejects(useApp.getState().renderActiveVideo(), /current run.*still active/i);
+  assert.equal(renderReservations, 1);
+  assert.equal(useApp.getState().conversations.ordinary.run_id, "another-run");
 });
 
 test("persisted PPTX export recovery uses task_type without artifact_type and retains download semantics", async () => {
@@ -10775,6 +10788,22 @@ test("Step4d ordinary attempt-fork cancel settles acknowledged and pre-ACK desce
     }
     if (url === `/api/runs/${sourceRunId}/artifact`) {
       reloadSourceReads += 1;
+      // The initial recovery probe races the stream. Once run.error arrives
+      // the server has a terminal response, so finish the recovery before
+      // replacing the mock for the next scenario.
+      if (reloadSourceReads > 1) {
+        return jsonResponse({
+          message: {
+            id: sourceMessageId,
+            role: "assistant",
+            run_id: sourceRunId,
+            ts: 5,
+            text: "Run failed",
+            status: "error",
+          },
+          artifact: null,
+        });
+      }
       return jsonResponse({ detail: "source still running" }, 404);
     }
     if (url === `/api/runs/${forkRunId}/artifact`) {
@@ -10803,7 +10832,10 @@ test("Step4d ordinary attempt-fork cancel settles acknowledged and pre-ACK desce
   };
   step4dEventSource(sourceRunId)?.emit("run.error");
   step4dEventSource(forkRunId)?.emit("run.error");
-  await settleStep4dTicks();
+  await waitFor(
+    () => !useApp.getState().conversations[conversationId].pending,
+    "reloaded source did not settle after its terminal event",
+  );
 
   const preAckConversationId = "step4d_fork_cancel_pre_ack";
   const preAckSourceRunId = "run_step4d_fork_cancel_source_pre_ack";

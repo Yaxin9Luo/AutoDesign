@@ -22,6 +22,12 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from autodesign.eval_protocol import EVAL_PROTOCOL  # noqa: E402
+from autodesign.evaluator.benchmark_evidence import (  # noqa: E402
+    BENCHMARK_REVISION,
+    REQUIRED_DETECTORS,
+    detector_status,
+    verified_judge_image,
+)
 from autodesign.evaluator.poster_rubric import DIMENSIONS as RUBRIC_DIMENSIONS  # noqa: E402
 
 
@@ -107,6 +113,12 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
         (item["system_key"], item["case"]): item
         for item in manifest["items"]
     }
+    if len(input_items) != len(manifest["items"]):
+        raise ValueError("duplicate system and case in the input manifest")
+    if len({system["key"] for system in manifest["systems"]}) != len(manifest["systems"]):
+        raise ValueError("duplicate system key in the input manifest")
+    reference_cases = None
+    paper_hashes: dict[str, str] = {}
     records: list[dict[str, Any]] = []
     protocols: set[str] = set()
     fingerprints: set[str] = set()
@@ -122,6 +134,8 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
         summary_fingerprint = str(benchmark.get("evaluator_fingerprint") or "")
         if summary_protocol != EVAL_PROTOCOL:
             raise ValueError(f"unsupported eval protocol in benchmark summary: {summary_path}")
+        if benchmark.get("benchmark_revision") != BENCHMARK_REVISION:
+            raise ValueError(f"missing or incompatible benchmark revision: {summary_path}")
         if not _is_sha256_fingerprint(summary_fingerprint):
             raise ValueError(f"invalid evaluator fingerprint in benchmark summary: {summary_path}")
         batch_style_fingerprint = str(benchmark.get("batch_style_fingerprint") or "")
@@ -158,15 +172,43 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
         expected = int(system.get("items") or 0)
         if len(scored) != expected:
             raise ValueError(f"{key} has {len(scored)} publishable posters; expected {expected}")
+        cases = {row["case"] for row in scored}
+        if len(cases) != len(scored):
+            raise ValueError(f"duplicate scored case for {key}")
+        if cases != {case for system_key, case in input_items if system_key == key}:
+            raise ValueError(f"scored cases disagree with the input manifest for {key}")
+        if reference_cases is None:
+            reference_cases = cases
+        elif cases != reference_cases:
+            raise ValueError("systems scored different case sets")
         for row in scored:
             case = row["case"]
-            input_item = input_items.get((key, case))
-            if input_item is None:
-                raise ValueError(f"score has no staged input manifest entry: {key}/{case}")
+            input_item = input_items[key, case]
+            if input_item.get("discipline") != row.get("discipline"):
+                raise ValueError(f"score discipline disagrees with the input manifest for {key}/{case}")
             report_path = Path(row["report_path"])
             if not report_path.exists():
                 raise FileNotFoundError(f"missing poster quality report: {report_path}")
             report = _read_json(report_path)
+            if (
+                row.get("benchmark_revision") != BENCHMARK_REVISION
+                or row.get("detector_status") != REQUIRED_DETECTORS
+                or detector_status(report) != REQUIRED_DETECTORS
+            ):
+                raise ValueError(f"missing or degraded detector evidence: {report_path}")
+            image = verified_judge_image(report, report_path.parent)
+            if (
+                image is None
+                or str(image) != row.get("judge_input_path")
+                or report["judge_input_sha256"] != row.get("judge_input_sha256")
+            ):
+                raise ValueError(f"missing or mismatched canonical judge image: {report_path}")
+            paper_hash = report.get("paper_sha256")
+            if paper_hash and (
+                row.get("paper_sha256", paper_hash) != paper_hash
+                or paper_hashes.setdefault(case, paper_hash) != paper_hash
+            ):
+                raise ValueError(f"paper hash mismatch for {key}/{case}")
             if report.get("reaggregation_status") == "degraded":
                 raise ValueError(f"degraded reaggregation is not publishable: {report_path}")
             judge_model = str(report.get("judge_model") or "").strip()
@@ -241,8 +283,8 @@ def _load_records(suite_dir: Path, manifest: dict[str, Any]) -> list[dict[str, A
                 "judge_model": judge_model,
                 "artifact": input_item["staged"],
                 "artifact_sha256": input_item["sha256"],
-                "artifact_uri": Path(input_item["staged"]).as_uri(),
-                "report_uri": report_path.as_uri(),
+                "artifact_uri": Path(input_item["staged"]).resolve().as_uri(),
+                "report_uri": report_path.resolve().as_uri(),
                 "eval_protocol": protocol,
                 "evaluator_fingerprint": fingerprint,
                 "source_evaluator_fingerprint": source_fingerprint or None,
@@ -325,6 +367,8 @@ def _validate_batch_provenance(
     expected_status = str(result.get("status") or "degraded")
     if expected_status not in {"ok", "not_applicable"}:
         raise ValueError(f"non-publishable batch-style result: {report_path}")
+    if expected_status == "ok" and row["judge_input_sha256"] not in (result.get("artifact_hashes") or []):
+        raise ValueError(f"canonical judge image missing from batch-style result: {report_path}")
     expected = {
         "batch_style_status": expected_status,
         "batch_style_fingerprint": batch_style_fingerprint,
@@ -582,7 +626,8 @@ def _write_combined_csv(path: Path, records: list[dict[str, Any]]) -> None:
         "batch_style_fingerprint", "batch_style_status", "batch_style_judge_model",
         "batch_style_cache_status", "batch_style_source", "homogeneity_adjustment",
         "reaggregation_status", "judge_model", "artifact", "artifact_sha256",
-        "paper_sha256", "report_path",
+        "paper_sha256", "report_path", "benchmark_revision", "judge_input_path", "judge_input_sha256",
+        "ocr_status", "cv_status", "layout_status",
         *[dimension for dimension, _ in DIMENSIONS], "finding_ids",
     ]
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
@@ -591,6 +636,7 @@ def _write_combined_csv(path: Path, records: list[dict[str, Any]]) -> None:
         for record in records:
             writer.writerow({
                 **{field: record.get(field) for field in fields},
+                **{f"{name}_status": value for name, value in record["detector_status"].items()},
                 **record["dimensions"],
                 "finding_ids": "|".join(record["finding_ids"]),
             })

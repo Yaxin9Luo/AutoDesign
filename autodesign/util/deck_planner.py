@@ -262,7 +262,7 @@ def build_document_signals(
     n_sections = 0
     figure_catalog_summary: list[dict[str, Any]] = []
     for summary in summaries:
-        figure_ids.extend(list(summary.get("registered_figure_ids") or summary.get("registered_layer_ids") or []))
+        figure_ids.extend(summary.get("registered_figure_ids", summary.get("registered_layer_ids")) or [])
         table_ids.extend(list(summary.get("registered_table_ids") or []))
         manifest = summary.get("manifest") or {}
         if isinstance(manifest, dict):

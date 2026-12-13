@@ -503,6 +503,40 @@ test("explicit resume joins an already-pending canvas catalog load before genera
   }
 });
 
+test("resume cannot replace a run started during canvas preset validation", async () => {
+  const conversationId = resetStore();
+  installFailedPosterResume(conversationId, { canvas_preset_id: "poster-classic-4x3" });
+  const originalFetch = globalThis.fetch;
+  const catalog = deferred<Response>();
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return urls.length === 1 ? catalog.promise : new Response("unexpected", { status: 500 });
+  };
+  try {
+    const resume = useApp.getState().resumeRun("resume-failure");
+    useApp.setState((s) => ({
+      conversations: {
+        [conversationId]: { ...s.conversations[conversationId], pending: true, run_id: "live" },
+      },
+    }));
+    catalog.resolve(Response.json({
+      version: 1,
+      kind: "poster_canvas_presets",
+      default_preset_id: "cvpr-landscape",
+      presets: canvasPresets,
+    }));
+    await assert.rejects(resume, /already running/);
+    assert.deepEqual(urls, ["/api/canvas-presets?artifact_type=poster"]);
+    const current = useApp.getState().conversations[conversationId];
+    assert.equal(current.run_id, "live");
+    assert.equal(current.pending, true);
+    assert.equal(current.messages.at(-1)?.id, "resume-failure");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("resume stops with visible validation when an explicit canvas catalog cannot load", async () => {
   const conversationId = resetStore();
   installFailedPosterResume(conversationId, {

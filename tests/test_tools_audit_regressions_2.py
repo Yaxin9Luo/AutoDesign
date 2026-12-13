@@ -137,6 +137,14 @@ def _deck_blocks() -> list[dict[str, object]]:
     ]
 
 
+class TableHighlightTests(unittest.TestCase):
+    def test_non_finite_values_never_win_or_count_as_competitors(self) -> None:
+        from autodesign.util.table_png import _compute_winner_rows
+
+        rows = [["NaN", "-inf", "95"], ["42", "3", "NaN"], ["52", "1", "—"]]
+        self.assertEqual(_compute_winner_rows(rows, ["max", "min", "max"]), {0: 2, 1: 2})
+
+
 class DeckDefaultLayoutTests(unittest.TestCase):
     theme = {"display_font": "Inter", "body_font": "Inter"}
 
@@ -171,6 +179,37 @@ class DeckDefaultLayoutTests(unittest.TestCase):
                     self.assertAlmostEqual(
                         p.font_size_px, base[block_id].font_size_px * 2 / 3, delta=1,
                     )
+
+    def test_default_layouts_fit_content_without_overlapping_adjacent_blocks(self) -> None:
+        from itertools import combinations
+
+        from autodesign.tools.deck_html_renderer import _LAYOUTS
+
+        for layout in sorted(_LAYOUTS):
+            with self.subTest(layout=layout):
+                placements = self._layout(layout, 1920, 1080)
+                for placement in placements:
+                    box = placement.bbox
+                    self.assertLessEqual(box["x"] + box["w"], 1920, placement.block_id)
+                    self.assertLessEqual(box["y"] + box["h"], 1080, placement.block_id)
+                # A cover's first visual intentionally fills the entire slide.
+                foreground = placements[1:] if layout == "full_bleed_cover" else placements
+                for left, right in combinations(foreground, 2):
+                    a, b = left.bbox, right.bbox
+                    self.assertTrue(
+                        a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"]
+                        or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"],
+                        (left.block_id, right.block_id),
+                    )
+
+    def test_empty_quote_is_a_placeholder(self) -> None:
+        from autodesign.tools.deck_html_renderer import _layout_implicit_blocks
+
+        quote, = _layout_implicit_blocks(
+            "s1", "editorial_split", [{"block_id": "q", "kind": "quote", "text": ""}],
+            slide_w=1920, slide_h=1080, theme=self.theme,
+        )
+        self.assertTrue(quote.content_placeholder)
 
 
 class PptxArchetypeTextTests(unittest.TestCase):
