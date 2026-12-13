@@ -8,6 +8,7 @@
 
 | 날짜 | 업데이트 |
 | :--- | :--- |
+| **2026-12-13** | [내보내기 전에 변경 사항을 자동으로 저장하고, PowerPoint에서 넓은 표의 모든 열을 유지합니다. 진행 중인 OpenResearch 작업에 다시 연결할 수 있으며, PosterBench는 모든 필수 검사 결과가 있는 경우에만 공식 점수에 반영합니다.](https://github.com/Yaxin9Luo/AutoDesign/commit/cd44fdd73a2e78a01c3f3ace1861e3c59e970c21) |
 | **2026-12-02** | [저장소 전체 점검: 평가 차원이 빠지거나 judge 호출이 실패하면 `pass` 대신 `incomplete`로 판정, Web 재시도·롤백·실행 취소 시 작업 손실 수정, 로그인된 Claude Code를 작성 에이전트로 바로 사용 가능, Python 3.12 이상 필요](https://github.com/Yaxin9Luo/AutoDesign/pull/9) |
 | **2026-08-19** | [포스터 캔버스 제어: 프롬프트의 템플릿·가로세로 비율·정확한 픽셀 크기를 우선 적용하고 Web UI에 학술 포스터 프리셋 추가](https://github.com/Yaxin9Luo/AutoDesign/compare/51dc4212c86f850bb7915d0e1e7096c1a29cd040...55b18da6bff0e541e6d204c525b0f9d715fc17da) |
 | **2026-08-19** | [Agent Skills v0.2.0: Poster Agent-first PDF 수집과 네 가지 Skill의 흰색 기본 캔버스](./agent_skills/README.md#agent-skills-v0-2-0) |

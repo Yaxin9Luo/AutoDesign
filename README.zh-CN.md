@@ -8,6 +8,7 @@
 
 | 日期 | 更新 |
 | :--- | :--- |
+| **2026-12-13** | [导出前自动保存最新修改，PPT 宽表保留全部列，OpenResearch 任务断线后可重新连接。PosterBench 仅将检测结果完整的样本计入正式评分。](https://github.com/Yaxin9Luo/AutoDesign/commit/cd44fdd73a2e78a01c3f3ace1861e3c59e970c21) |
 | **2026-12-02** | [全仓库审计修复：评分缺维度或 judge 调用失败时判为 `incomplete`，不再给出 `pass`；Web 重试、回滚与撤销不再丢失工作；已登录的 Claude Code 可直接作为作者 Agent；最低 Python 版本升至 3.12](https://github.com/Yaxin9Luo/AutoDesign/pull/9) |
 | **2026-08-19** | [海报画布控制：Prompt 中的模板、宽高比与精确像素尺寸优先执行，Web UI 新增常用学术海报预设](https://github.com/Yaxin9Luo/AutoDesign/compare/51dc4212c86f850bb7915d0e1e7096c1a29cd040...55b18da6bff0e541e6d204c525b0f9d715fc17da) |
 | **2026-08-19** | [Agent Skills v0.2.0：Poster Agent-first PDF 摄取与四个 Skills 的白色主画布](./agent_skills/README.zh-CN.md#agent-skills-v0-2-0) |
